@@ -2,6 +2,7 @@
 
 require_relative 'core'
 require_relative 'run_store'
+require_relative 'assessment_source_formats'
 require_relative '../adapters/kotlin_watch'
 require 'cgi'
 require 'rubygems/version'
@@ -243,6 +244,9 @@ module Maintenance
       gaps << 'source_interval_file_limit' if files.size >= 300
       gaps << 'source_interval_diverged' unless %w[ahead identical].include?(data['status']) && data.dig('base_commit', 'sha') == before && data.dig('merge_base_commit', 'sha') == before
       gaps << 'source_interval_patch_missing' if files.any? { |f| !f['patch'].is_a?(String) }
+      # These formats need whole endpoint files even when all diff hunks fit in
+      # the compare response. The same bounded Git transport owns that evidence.
+      gaps << 'source_format_endpoint_text_required' if files.any? { |f| AssessmentSourceFormats.needs_content?(f['filename']) }
       if !gaps.empty? && git_fallback
         result = git_fallback.call(repository, before, after, seconds: [http.remaining_seconds, 120].min)
         result['api_fallback_reasons'] = gaps
@@ -276,7 +280,13 @@ module Maintenance
         added = lines.grep(/\A\+(?!\+)/).map { |line| line[1..] }.join
         before = removed.scan(DECLARATION).flatten.uniq
         after = added.scan(DECLARATION).flatten.uniq
-        kind = if path.match?(/\.(?:png|jpe?g|gif|svg|webp|ico|woff2?|pdf)\z/i)
+        format = AssessmentSourceFormats.format(path)
+        analysis = AssessmentSourceFormats.analyze(file) if format
+        kind = if format == 'java_service_provider'
+                 'service_registration'
+               elsif format
+                 'binary_api_dump'
+               elsif path.match?(/\.(?:png|jpe?g|gif|svg|webp|ico|woff2?|pdf)\z/i)
                  'package_or_documentation_resource'
                elsif path.match?(%r{(?:^|/)(?:tests?|test-integration|__tests__)/}i) || path.match?(/Tests?\.(?:swift|kt|java)\z/)
                  'test'
@@ -289,24 +299,58 @@ module Maintenance
                else
                  'unsupported_change_format'
                end
-        { 'path' => path, 'kind' => kind, 'status' => file['status'],
+        fact = { 'path' => path, 'kind' => kind, 'status' => file['status'],
           'removed_declarations' => before - after, 'added_declarations' => after - before,
           'modified_declarations' => before & after,
           'effect_changes' => (removed + added).scan(EFFECT).map(&:downcase).uniq.sort,
           'patch_sha256' => Digest::SHA256.hexdigest(patch) }
+        if analysis
+          fact['format_analysis'] = analysis
+          # Simple names do not identify overload removals. The full signature
+          # records below preserve them without claiming the whole name vanished.
+          old = analysis.fetch('baseline_symbols', [])
+          current = analysis.fetch('candidate_symbols', [])
+          fact['removed_declarations'] = old - current
+          fact['added_declarations'] = current - old
+          fact['modified_declarations'] = analysis.fetch('symbols') & old & current
+        end
+        fact
       end
       tokens = facts.flat_map { |f| f.values_at('removed_declarations', 'added_declarations', 'modified_declarations').flatten }.uniq
+      tokens += facts.flat_map { |fact| fact.dig('format_analysis', 'symbols') || [] }
       # Type-only matching misses lowercase functions; include all changed API
       # declarations, then type references for implementation-only changes.
-      tokens += changed.flat_map { |f| (f['patch'].is_a?(String) ? f['patch'] : '').scan(/\b[A-Z][A-Za-z0-9_]{4,79}\b/) }
+      tokens += changed.reject { |file| AssessmentSourceFormats.format(file['filename']) }.flat_map { |f| (f['patch'].is_a?(String) ? f['patch'] : '').scan(/\b[A-Z][A-Za-z0-9_]{4,79}\b/) }
       tokens = tokens.uniq.sort
       gaps = interval.fetch('gaps', []).dup
       paths = source.files.keys.select do |path|
-        path.match?(%r{\A(?:shared-[^/]+|android-app|ios-app|tools/swift-export)/}) && path.match?(/\.(?:kt|swift|yaml|json)\z/)
+        path.match?(%r{\A(?:shared-[^/]+|android-app|ios-app|tools/swift-export)/}) && path.match?(/\.(?:kt|kts|java|swift|yaml|json)\z/)
       end
-      actual_symbols = paths.to_h do |path|
-        [path, File.read(File.join(root, path)).scan(/\b[A-Za-z_][A-Za-z0-9_]*\b/).uniq]
+      actual_text = paths.to_h { |path| [path, File.read(File.join(root, path))] }
+      actual_symbols = actual_text.transform_values { |text| text.scan(/\b[A-Za-z_][A-Za-z0-9_]*\b/).uniq }
+      qualified_targets = facts.flat_map { |fact| fact.dig('format_analysis', 'qualified_names') || [] }.to_h { |value| [value, true] }
+      # Scan authored text once, then intersect full qualified prefixes. This
+      # also recognizes Foo.class and Foo.method() without a generic-name match.
+      qualified_references = actual_text.transform_values do |text|
+        matches = []
+        unless qualified_targets.empty?
+          text.tr('$', '.').scan(/(?<![A-Za-z0-9_$.])[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+/).each do |reference|
+            parts = reference.split('.')
+            if parts.size > 64
+              gaps << 'source_qualified_reference_limit'; next
+            end
+            prefix = parts.shift
+            parts.each do |part|
+              prefix += '.' + part
+              matches << prefix if qualified_targets[prefix]
+            end
+          end
+        end
+        matches.uniq
       end
+      qualified_names = qualified_references.values.flatten.uniq.sort
+      gaps << 'source_qualified_symbol_limit' if qualified_names.size > 1000
+      qualified_names = qualified_names.take(1000)
       # Bound relevant matches after intersecting actual consumers. Alphabetical
       # truncation of upstream-only symbols can hide the app's only real caller.
       tokens &= actual_symbols.values.flatten.uniq
@@ -319,6 +363,28 @@ module Maintenance
       end
       consumed = mappings.flat_map { |m| m['symbols'] }.uniq
       findings = facts.filter_map do |fact|
+        if (analysis = fact['format_analysis'])
+          gaps.concat(analysis['gaps'])
+          names = analysis.fetch('qualified_names')
+          fact['qualified_source_matches'] = qualified_references.filter_map do |path, references|
+            # A nested binary name is matched as its full qualified source form,
+            # never by the generic final segment (for example, Factory) alone.
+            matches = names & references & qualified_names
+            next if matches.empty?
+            { 'path' => path, 'names' => matches, 'sha256' => source.files.fetch(path).fetch('sha256') }
+          end
+          next unless analysis['state'] == 'complete' && analysis['structural_change']
+          if fact['kind'] == 'service_registration'
+            gaps << 'service_provider_owner_unproven'
+            risk = 'service_provider_configuration_changed'
+            removed_consumed = []
+          else
+            removed_consumed = analysis.fetch('removed_signatures').flat_map { |entry| AssessmentSourceFormats.entry_symbols(entry) } & consumed
+            risk = removed_consumed.empty? ? 'public_binary_api_change' : 'possible_consumed_binary_api_removed_or_changed'
+          end
+          next { 'upstream_path' => fact['path'], 'risk' => risk, 'consumed_removed_symbols' => removed_consumed,
+            'effect_changes' => fact['effect_changes'], 'qualification' => %w[android-test ios-test android-build-debug ios-build-debug] }
+        end
         next unless fact['kind'] == 'runtime_source' || fact['kind'] == 'build_or_dependency_configuration'
         removed_consumed = fact['removed_declarations'] & consumed
         { 'upstream_path' => fact['path'],
@@ -334,7 +400,7 @@ module Maintenance
       workarounds = registry.fetch('entries').select { |entry| entry.fetch('recheck_on').include?(name) }.map do |entry|
         entry.slice('id', 'disposition', 'replacement', 'retirement_checks', 'paths')
       end
-      { 'state' => gaps.empty? ? 'complete' : 'incomplete', 'model' => 'declaration_effect_configuration_usage_v1',
+      { 'state' => gaps.empty? ? 'complete' : 'incomplete', 'model' => 'declaration_effect_configuration_usage_v2',
         'changed_files' => facts, 'actual_source_matches' => mappings, 'findings' => findings, 'workarounds' => workarounds,
         'semantic_equivalence' => 'not_claimed', 'retirement_authorized' => false,
         'limitations' => %w[private_behavior_beyond_selected_native_tests unexercised_platform_behavior symbol_owner_resolution_not_proven no_retirement_proof], 'gaps' => gaps.uniq }

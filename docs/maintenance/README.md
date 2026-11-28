@@ -12,6 +12,9 @@ records passing native phases, complete cleanup and the remaining coverage gaps.
 The [paired advisory-stage check](evidence/2026-11-26-paired-advisory-collection.md)
 records complete advisory requests for both captured input sets under a smaller
 stage budget, with the broader provenance gaps still blocking adoption.
+The [November 28 source-format stage](evidence/2026-11-28-jvm-source-formats.md)
+interprets service lists and JVM API signatures while retaining unknown ownership,
+unsupported formats and opaque binaries as blockers.
 
 Main adopted Toolchain 0.14.1 in [PR #134](https://github.com/Mekate-Studio/Mobi/pull/134),
 merge `fcc7fd9effd60d832a26f07a7e2d4dcccfc94ec7`. Kotlin/exporter 2.5.0-RC,

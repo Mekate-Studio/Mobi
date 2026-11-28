@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'core'
+require_relative 'assessment_source_formats'
 require 'rbconfig'
 
 module Maintenance
@@ -74,9 +75,37 @@ module Maintenance
         raise Failure, 'source_git_patch_encoding_unsupported' unless binary || patch.force_encoding(Encoding::UTF_8).valid_encoding?
         bytes += patch.bytesize
         raise Failure, 'source_git_patch_limit' if bytes > MAX_PATCHES
-        { 'filename' => path, 'status' => status, 'baseline_blob' => sha_before, 'candidate_blob' => sha_after,
+        fact = { 'filename' => path, 'status' => status, 'baseline_blob' => sha_before, 'candidate_blob' => sha_after,
+          'baseline_mode' => mode_before.delete_prefix(':'), 'candidate_mode' => mode_after,
           'binary' => binary, 'patch' => patch, 'patch_sha256' => Digest::SHA256.hexdigest(patch) }
+        if AssessmentSourceFormats.needs_content?(path) && !binary
+          { 'baseline' => sha_before, 'candidate' => sha_after }.each do |phase, sha|
+            endpoint = format_endpoint(repo, sha, fact.fetch(phase + '_mode'), deadline: deadline)
+            if endpoint['gaps']
+              (fact['content_gaps'] ||= []).concat(endpoint['gaps'])
+              next
+            end
+            bytes += endpoint.fetch('content').bytesize
+            raise Failure, 'source_git_text_limit' if bytes > MAX_PATCHES
+            endpoint.each { |key, value| fact[phase + '_' + key] = value }
+          end
+        end
+        fact
       end
+    end
+
+    def format_endpoint(repo, sha, mode, deadline:)
+      if sha == '0' * 40 && mode == '000000'
+        return { 'content' => '', 'content_sha256' => Digest::SHA256.hexdigest('') }
+      end
+      return { 'gaps' => ['source_format_regular_file_required'] } unless %w[100644 100755].include?(mode)
+      size = Integer(command(repo, ['cat-file', '-s', sha], deadline).strip, 10)
+      return { 'gaps' => ['source_format_file_size_limit'] } if size > AssessmentSourceFormats::MAX_BYTES
+      body = command(repo, ['cat-file', 'blob', sha], deadline)
+      raise Failure, 'source_git_blob_size_changed' unless body.bytesize == size
+      text = body.dup.force_encoding(Encoding::UTF_8)
+      return { 'gaps' => ['source_format_utf8_required'] } unless text.valid_encoding? && !text.include?("\0")
+      { 'content' => text, 'content_sha256' => Digest::SHA256.hexdigest(body) }
     end
 
     def collect(repository, before, after, seconds: 120)
