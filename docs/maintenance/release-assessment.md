@@ -95,6 +95,16 @@ state, so checksum-budget exhaustion cannot erase completed advisory coverage.
 Partial byte/provenance evidence still blocks adoption and keeps the existing
 finding-comparison guard conservative. The existing owned Gradle observer and compiler
 telemetry reader capture selected plugin paths and artifact identities. Their
+selected-byte join preserves configuration, variant and producer identities and
+matches archives/plugins by SHA-256 **and** byte size. A unique selected Maven
+component is an observed resolver-byte binding, not a published-origin claim.
+Ambiguous owners, conflicting embedded claims, opaque/unassigned artifacts and
+unmatched compiler plugins remain explicit gaps. Security summaries include
+coverage and the derived receipt digest; stored coverage flags are rederived.
+Interpretation caps are 32 MiB of input/output text, 4,096 delegated scopes,
+8,192 artifact references, 768 archives, 512 plugins and 2,048 invocations.
+Overflow credits no partial bindings and makes no additional provider requests.
+The complete selected classpath flag remains false. Existing
 unsupported AGP/transform APIs and unrehearsed target scopes remain gaps. Published
 checksums provide independent reference leads where available. Embedded claims
 are not selected classpath or shaded-code attribution. Unassigned archives,

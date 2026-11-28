@@ -2,6 +2,7 @@
 
 require_relative 'kotlin_check'
 require_relative 'lib/build_inputs'
+require_relative 'lib/assessment_ownership'
 require_relative 'adapters/assessment_qualification'
 require 'base64'
 
@@ -130,6 +131,7 @@ module Maintenance
         raise Failure, 'archive_metadata_scanner_failed' unless status.success? && text.bytesize <= 32 * 1024 * 1024
         data = JSON.parse(text)
         data['owner_inputs'] = capture_owner_inputs
+        data['selected_artifact_bindings'] = AssessmentOwnership.derive(data)
         locks = @manifest.keys.grep(%r{(?:^|/)Package\.resolved\z}).to_h do |path|
           body = File.read(File.join(@work, path))
           parsed = JSON.parse(body)

@@ -3,6 +3,7 @@
 require_relative 'advisory_review'
 require_relative 'upgrade_graph'
 require_relative 'build_inputs'
+require_relative 'assessment_ownership'
 
 module Maintenance
   module AssessmentSecurity
@@ -12,6 +13,9 @@ module Maintenance
       queries = UpgradeGraph.toolchain_queries(graphs).fetch('queries')
       origins = queries.to_h { |query| [Maintenance.digest(query), ['module_resolution']] }
       gaps = provenance.fetch('gaps', []).dup
+      # Re-derive from bound producers, never trust a stored coverage/true flag.
+      ownership = AssessmentOwnership.derive(provenance)
+      gaps.concat(ownership.fetch('gaps'))
       gaps << 'non_jar_downloaded_artifact_owner_provenance_unassigned' unless provenance.fetch('uninspected_downloaded_artifact_kinds', {}).empty?
       owners = provenance.fetch('owner_inputs', {})
       if owners['state'] == 'collected'
@@ -68,11 +72,22 @@ module Maintenance
           (origins[Maintenance.digest(query)] ||= []) << 'swift_locked_commit'
         end
       end
-      gaps << 'selected_build_owner_classpaths_unproven' unless provenance['selected_classpath_proven'] == true
+      %w[archives compiler_plugins].each do |kind|
+        ownership.fetch(kind).each do |binding|
+          next unless binding['state'] == 'selected_maven_owner_observed'
+          binding.fetch('components').each do |component|
+            query = { 'package' => { 'ecosystem' => 'Maven', 'name' => component['group'] + ':' + component['name'] }, 'version' => component['version'] }
+            queries << query
+            (origins[Maintenance.digest(query)] ||= []) << (kind == 'archives' ? 'selected_archive_byte_binding' : 'selected_compiler_plugin_byte_binding')
+          end
+        end
+      end
+      gaps << 'selected_build_owner_classpaths_unproven' unless ownership['selected_classpath_proven'] == true
       gaps << 'embedded_claims_need_independent_byte_attribution' if archives.any? { |archive| !archive['metadata'].empty? } && provenance['identity_authority'] != 'independent_byte_references'
       { 'queries' => queries.uniq.sort_by { |query| JSON.generate(query) }, 'origins' => origins.transform_values { |value| value.uniq.sort },
         'gaps' => gaps.uniq.sort, 'archive_claims' => claims.uniq, 'downloaded_archive_count' => archives.size, 'swift_locked_package_count' => swift.size,
-        'observed_owner_inputs' => owners.slice('state', 'compiler_version', 'complete_target_graph').merge('selected_plugin_count' => owners.fetch('selected_plugin_artifacts', {}).size) }
+        'observed_owner_inputs' => owners.slice('state', 'compiler_version', 'complete_target_graph').merge('selected_plugin_count' => owners.fetch('selected_plugin_artifacts', {}).size,
+          'byte_bindings' => ownership.slice('state', 'authority', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(ownership))) }
     rescue KeyError, TypeError, NoMethodError, URI::InvalidURIError
       raise Failure, 'Malformed assessment security provenance'
     end

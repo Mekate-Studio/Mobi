@@ -15,6 +15,9 @@ stage budget, with the broader provenance gaps still blocking adoption.
 The [November 28 source-format stage](evidence/2026-11-28-jvm-source-formats.md)
 interprets service lists and JVM API signatures while retaining unknown ownership,
 unsupported formats and opaque binaries as blockers.
+The [selected-artifact stage](evidence/2026-11-28-selected-artifact-provenance.md)
+binds 79 scanned archives per retained phase to observed selected Maven owners;
+unassigned archives/plugins and broader classpath/service coverage remain gaps.
 
 Main adopted Toolchain 0.14.1 in [PR #134](https://github.com/Mekate-Studio/Mobi/pull/134),
 merge `fcc7fd9effd60d832a26f07a7e2d4dcccfc94ec7`. Kotlin/exporter 2.5.0-RC,
