@@ -68,6 +68,17 @@ collect dated official Kotlin Swift-export docs and implementation, the official
 sample as supporting guidance, and KT-64572/KT-80305 snapshots. Issue closure or
 a release never establishes workaround retirement.
 
+Java `META-INF/services` configurations and a bounded JVM `.api` dump subset use
+complete before/after regular-file text from the existing exact Git transport,
+even for small API compare responses. Endpoint files are capped at 256 KiB;
+their text counts toward the existing 16-MiB aggregate source budget. Comments,
+blank lines and duplicate service names are normalized while order is retained.
+API records retain class owners, flags and full JVM descriptors, preserving
+overload and field/constructor changes. Qualified reference leads are matched
+against authored Mobi sources. Changed service discovery retains an explicit
+owner/classloader gap. Unknown syntax, KLib dumps, unfamiliar identifiers,
+missing or invalid text, oversized inputs and opaque binaries stay incomplete.
+
 Both baseline and candidate run static quality, all maintenance contracts, the
 Android/shared tests, iOS PullRequest test plan and both Debug builds. A failed
 baseline is inconclusive; only a passing baseline and classified candidate
