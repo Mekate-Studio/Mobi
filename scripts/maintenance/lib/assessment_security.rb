@@ -6,6 +6,7 @@ require_relative 'build_inputs'
 require_relative 'assessment_ownership'
 require_relative 'assessment_compiler_plugins'
 require_relative 'assessment_classpaths'
+require_relative 'assessment_compiler_libraries'
 
 module Maintenance
   module AssessmentSecurity
@@ -28,6 +29,12 @@ module Maintenance
         query = { 'package' => { 'ecosystem' => 'Maven', 'name' => component['group'] + ':' + component['name'] }, 'version' => component['version'] }
         queries << query
         (origins[Maintenance.digest(query)] ||= []) << 'configured_compiler_plugin_reference_lead'
+      end
+      library_requirements = AssessmentCompilerLibraries.requirements(provenance)
+      library_requirements.fetch('inputs').filter_map { |input| input.dig('lead', 'component') }.uniq.each do |component|
+        query = AssessmentCompilerLibraries.query(component)
+        queries << query
+        (origins[Maintenance.digest(query)] ||= []) << 'compiler_library_publication_lead_unverified'
       end
       if owners['state'] == 'collected'
         owners.fetch('delegated_graphs').each do |packet|
@@ -97,7 +104,7 @@ module Maintenance
       gaps << 'embedded_claims_need_independent_byte_attribution' if archives.any? { |archive| !archive['metadata'].empty? } && provenance['identity_authority'] != 'independent_byte_references'
       { 'queries' => queries.uniq.sort_by { |query| JSON.generate(query) }, 'origins' => origins.transform_values { |value| value.uniq.sort },
         'gaps' => gaps.uniq.sort, 'archive_claims' => claims.uniq, 'downloaded_archive_count' => archives.size, 'swift_locked_package_count' => swift.size,
-        'plugin_requirements' => plugin_requirements,
+        'plugin_requirements' => plugin_requirements, 'library_requirements' => library_requirements,
         'observed_owner_inputs' => owners.slice('state', 'compiler_version', 'complete_target_graph').merge('selected_plugin_count' => owners.fetch('selected_plugin_artifacts', {}).size,
           'byte_bindings' => ownership.slice('state', 'authority', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(ownership)),
           'compiler_classpaths' => classpaths.slice('state', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(classpaths))) }
@@ -172,11 +179,26 @@ module Maintenance
         receipt['advisory_state'] = receipt['reasons'].empty? ? 'complete' : 'incomplete'
       end
       plugin_owners = AssessmentCompilerPlugins.collect_pair(http, inputs.transform_values { |input| input['plugin_requirements'] })
+      library_owners = AssessmentCompilerLibraries.collect_pair(http, inputs.transform_values { |input| input['library_requirements'] })
       # Every phase now has an advisory result, even if a checksum budget or
       # provider failure leaves the broader provenance assessment incomplete.
       pending.to_h do |phase, (receipt, _ids)|
         receipt['compiler_plugin_ownership'] = plugin_owners.fetch(phase)
         receipt['reasons'].concat(receipt['compiler_plugin_ownership'].fetch('gaps'))
+        libraries = library_owners.fetch(phase)
+        receipt['compiler_library_ownership'] = libraries
+        receipt['reasons'].concat(libraries.fetch('gaps'))
+        receipt['verified_compiler_library_queries'] = Array(libraries['bindings']).filter_map do |binding|
+          next unless binding['verified']
+          query = AssessmentCompilerLibraries.query(binding.fetch('lead').fetch('component'))
+          unless receipt['queries'].include?(query)
+            receipt['reasons'] << 'verified_compiler_library_query_missing'; next
+          end
+          digest = Maintenance.digest(query)
+          receipt['origins'][digest] = (Array(receipt['origins'][digest]) + ['published_compiler_library_binding']).uniq.sort
+          { 'path' => binding['path'], 'identity' => binding['identity'], 'query_sha256' => digest,
+            'advisory_state' => receipt['advisory_state'], 'reference_sha256' => binding['reference_sha256'] }
+        end
         receipt['byte_references'] = byte_references(http, inputs.fetch(phase).fetch('archive_claims', []))
         receipt['reasons'].concat(receipt['byte_references']['gaps'])
         receipt['reasons'] = receipt['reasons'].uniq.sort
@@ -189,7 +211,7 @@ module Maintenance
       queries = inputs.fetch('queries')
       raise Failure, 'Empty assessment security query set' if queries.empty?
       receipt = { 'schema' => 1, 'created_at' => (now || Time.now.utc).iso8601, 'queries' => queries, 'queries_sha256' => Maintenance.digest(queries),
-        'origins' => inputs.fetch('origins'), 'batches' => [], 'records' => [], 'findings' => [], 'reasons' => [], 'adoption_authorized' => false }
+        'origins' => inputs.fetch('origins').transform_values(&:dup), 'batches' => [], 'records' => [], 'findings' => [], 'reasons' => [], 'adoption_authorized' => false }
       ids = {}
       queries.each_slice(100) do |batch|
         begin
