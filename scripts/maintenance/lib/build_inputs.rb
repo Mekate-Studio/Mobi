@@ -17,8 +17,9 @@ module Maintenance
       end
     end
 
-    def self.capture(work, cache, home, control, compiler_version: '2.4.10')
-      roots = { '{work}' => work, '{cache}' => cache, '{home}' => home }
+    def self.capture(work, cache, home, control, compiler_version: '2.4.10', extra_roots: {})
+      raise Failure, 'Unsupported additional build-input root' unless (extra_roots.keys - ['{sdk}']).empty?
+      roots = { '{work}' => work, '{cache}' => cache, '{home}' => home }.merge(extra_roots)
       normalize = lambda do |value|
         case value
         when String
@@ -69,7 +70,7 @@ module Maintenance
       raise Failure, 'Unsupported compiler telemetry attribute'
     end
 
-    def self.invocations(traces, compiler_version: '2.4.10')
+    def self.invocations(traces, compiler_version: '2.4.10', include_arguments: false)
       rows = []
       traces.each do |file|
         raise Failure, 'Missing compiler trace identity' unless file['raw_sha256'].to_s.match?(/\A[0-9a-f]{64}\z/) && file['source'].is_a?(String) && file['payloads'].is_a?(Array)
@@ -92,9 +93,11 @@ module Maintenance
                            end
                 raise Failure, 'Unexpected compiler version in invocation' unless (attrs['version'] || attrs['compiler-version']) == compiler_version
                 plugins = args.grep(/\A-Xplugin=/).map { |a| a.delete_prefix('-Xplugin=') }.uniq.sort
-                rows << { 'module' => attrs.fetch('amper-module'), 'platform' => platform,
+                row = { 'module' => attrs.fetch('amper-module'), 'platform' => platform,
                           'producer' => span['name'], 'version' => attrs['version'] || attrs['compiler-version'],
                           'span_id' => span.fetch('spanId'), 'plugins' => plugins, 'arguments_sha256' => Maintenance.digest(args) }
+                row['arguments'] = args if include_arguments
+                rows << row
               end
             end
           end

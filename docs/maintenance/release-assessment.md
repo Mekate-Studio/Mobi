@@ -120,7 +120,22 @@ coverage. Limits are 1 MiB of settings, 64 KiB of source, 16 unique reference
 roots across two phases, 8 MiB per artifact and 32 MiB of aggregate reference
 bodies, within the existing HTTP deadline/request/Retry-After policy. References
 use the selected supported Maven endpoint without a fallback. Optional archive
-checksum leads follow these selected-plugin references. Published
+checksum leads follow these selected-plugin references.
+Explicit compiler inputs are also captured before workspace cleanup: ordered
+JVM classpaths, native libraries/bitcode and supported single-path friend/include
+inputs retain module, target and argument identity. Executed settings distinguish
+Android from JVM; ambiguous targets and unsupported argument forms stay incomplete.
+Owned files and deterministic directory contents are fingerprinted with symlink
+and mutation checks, including the verified private SDK copy. Historical default
+trace records retain their original semantics. New summaries rederive exact
+file-byte owner and scanned-archive selection matches; absence of an observed
+match does not establish irrelevance. JDK/cache controls are recorded separately,
+and implicit libraries, directory/KLib owners and complete target coverage remain
+gaps. Live limits are 30 seconds, 256 MiB/file, 512 MiB total and 20,000 filesystem
+entries; interpretation caps are 32 MiB, 2,048 calls, 8,192 references and 1,024
+unique inputs. Captured bytes are post-build evidence, not a compile-time read
+trace. Retained replays use only bound file fingerprints and cannot recreate
+cleaned outputs or missing SDK bytes. Published
 checksums provide independent reference leads where available. Embedded claims
 are not selected classpath or shaded-code attribution. Unassigned archives,
 missing owner provenance, unsupported locks, partial provider pages and unknown

@@ -79,6 +79,14 @@ locally/with CI artifacts and publish only compact decision evidence.
    Toolchain source. Transitive plugin graphs, complete classpaths, unassigned
    archives, shaded/native internals, service ownership and source/catalog gaps
    still require automation. This stage renews no advisory or approval packet.
+
+   The [explicit compiler input slice](evidence/2026-11-29-compiler-classpaths.md)
+   adds scoped ordered library/classpath capture before cleanup. Its retained
+   replay recovers 264 file fingerprints per phase and observes input-byte
+   matches for 32 previously unassigned archives. It keeps 14 missing retained
+   output paths and 11 unbound SDK argument occurrences visible. Complete and
+   implicit classpaths, owner/shaded provenance, service and source/catalog
+   coverage remain open; no absent match establishes irrelevance.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine

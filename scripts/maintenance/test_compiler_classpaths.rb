@@ -1,0 +1,264 @@
+# frozen_string_literal: true
+
+require_relative 'lib/assessment_classpaths'
+require_relative 'lib/assessment_security'
+require_relative 'assessment_check'
+require_relative 'test_build_inputs'
+
+module CompilerClasspathsTest
+  @tests = []
+  MOD = Maintenance::AssessmentClasspaths
+  def self.test(name, &block); @tests << [name, block]; end
+  def self.assert(value); raise 'assertion failed' unless value; end
+  def self.traces(args, native: false, name: 'shared-core')
+    span = BuildInputsTest.span(name, native ? 'iosSimulatorArm64' : 'android')
+    key = native ? 'args' : 'compiler-args'
+    values = native ? ['-target=ios_simulator_arm64'] + args : args
+    span['attributes'].find { |a| a['key'] == key }['value'] = { 'arrayValue' => { 'values' => values.map { |a| { 'stringValue' => a } } } }
+    [{ 'source' => 'build/logs/kotlin_cli_traces.jsonl', 'raw_sha256' => 'a' * 64,
+      'payloads' => [{ 'resourceSpans' => [{ 'scopeSpans' => [{ 'spans' => [span] }] }] }] }]
+  end
+  def self.settings(name = 'shared-core', platforms = 'android+iosArm64+iosSimulatorArm64')
+    { name => { 'settings@' + platforms => { 'kotlin' => { 'version' => '2.4.10' } } } }
+  end
+  def self.extract(args, **opts); MOD.extract(traces(args, **opts), settings(opts.fetch(:name, 'shared-core')), compiler_version: '2.4.10').first; end
+  def self.with_limit(name, value)
+    original = MOD.const_get(name); MOD.send(:remove_const, name); MOD.const_set(name, value)
+    yield
+  ensure
+    MOD.send(:remove_const, name); MOD.const_set(name, original)
+  end
+  def self.fixture
+    Dir.mktmpdir do |root|
+      roots = %w[work cache home sdk].to_h { |name| ["{#{name}}", File.join(root, name)] }
+      roots.each_value { |path| FileUtils.mkdir_p(path) }
+      File.binwrite(File.join(roots['{home}'], 'input.jar'), "binary\0\xff".b)
+      FileUtils.mkdir_p(File.join(roots['{work}'], 'classes'))
+      File.write(File.join(roots['{work}'], 'classes/A.class'), 'class A')
+      File.write(File.join(roots['{sdk}'], 'android.jar'), 'private SDK bytes')
+      yield roots
+    end
+  end
+  def self.budget; { 'deadline' => Process.clock_gettime(Process::CLOCK_MONOTONIC) + 10, 'entries' => 0, 'bytes' => 0 }; end
+
+  test('historical trace rows stay unchanged while opt-in arguments permit correct JVM classification') do
+    tr = traces(['-classpath={home}/input.jar'], name: 'export-tool')
+    old = Maintenance::BuildInputs.invocations(tr)
+    assert(old.first['platform'] == 'android' && !old.first.key?('arguments'))
+    calls = MOD.extract(tr, settings('export-tool', 'jvm'), compiler_version: '2.4.10')
+    assert(calls.first['platform'] == 'jvm' && calls.first['input_gaps'].empty?)
+    assert(calls.first['arguments_sha256'] == old.first['arguments_sha256'])
+  end
+
+  test('classpaths preserve order repeats spaces and distinct friend roles without scanning controls') do
+    call = extract(['-cp', '{home}/one space.jar:{work}/classes:{home}/one space.jar', '-Xfriend-paths={work}/classes', '-jdk-home=/external/jdk'])
+    assert(call['library_inputs'].map { |input| input['path'] } == ['{home}/one space.jar', '{work}/classes', '{home}/one space.jar', '{work}/classes'])
+    assert(call['library_inputs'].map { |input| input['role'] } == %w[classpath classpath classpath friend])
+    assert(call['library_inputs'].take(3).map { |input| input['element_index'] } == [0, 1, 2])
+    assert(call['input_controls'].size == 1 && call['input_gaps'].empty?)
+    assert(extract(['{work}/library.kt', '-classpath={home}/a.jar'])['input_gaps'].empty?)
+  end
+
+  test('native library aliases friend and include inputs retain target and do not split literal commas') do
+    call = extract(['-library', '{home}/one.klib', '-l={home}/two,part.klib', '-friend-modules={work}/friend.klib', '-Xinclude={work}/include.klib'], native: true)
+    assert(call['platform'] == 'iosSimulatorArm64' && call['input_gaps'].empty?)
+    assert(call['library_inputs'].map { |input| input['role'] } == %w[library library friend include])
+    assert(call['library_inputs'][1]['path'] == '{home}/two,part.klib')
+  end
+
+  test('ambiguous JVM and mismatched native settings never infer targets from archive names') do
+    tr = traces(['-classpath={sdk}/android.jar'])
+    call = MOD.extract(tr, settings('shared-core', 'android+jvm'), compiler_version: '2.4.10').first
+    assert(call['platform'] == 'unclassified' && call['input_gaps'].include?('ambiguous_or_unsupported_jvm_compiler_scope'))
+    call = MOD.extract(traces(['-library={home}/a.klib'], native: true), settings('shared-core', 'iosArm64'), compiler_version: '2.4.10').first
+    assert(call['platform'] == 'unclassified' && call['input_gaps'].include?('native_compiler_settings_target_mismatch'))
+  end
+
+  test('empty unsafe missing duplicate and unsupported input forms stay explicit') do
+    [%w[-cp], ['-classpath={home}/a.jar:'], ['-classpath={home}/../escape.jar'], ['@{work}/args'],
+     ['-Xfriend-paths={work}/one,{work}/two'], ['-libraries={home}/unknown'],
+     ['-cp={home}/one.jar', '-classpath={home}/two.jar'], ['-library={home}/native.klib']].each do |args|
+      assert(!extract(args)['input_gaps'].empty?)
+    end
+    call = extract(['-classpath=/unbound/android.jar:{home}/known.jar'])
+    assert(call['library_inputs'].size == 1 && call['input_errors'].size == 1 && !JSON.generate(call).include?('/unbound/'))
+  end
+
+  test('live files directories and private SDK inputs get deterministic typed fingerprints') do
+    fixture do |roots|
+      tr = traces(['-classpath={home}/input.jar:{work}/classes:{sdk}/android.jar:{home}/input.jar'])
+      receipt = MOD.capture(tr, settings, roots, compiler_version: '2.4.10')
+      assert(receipt['inputs'].size == 3 && receipt['inputs'].values.all? { |input| input['state'] == 'fingerprinted' })
+      assert(receipt['inputs']['{home}/input.jar']['identity']['sha256'] == Maintenance.file_sha(File.join(roots['{home}'], 'input.jar')))
+      id = receipt['inputs']['{work}/classes']['identity']
+      assert(id['kind'] == 'directory' && id['entries'] == 1 && id['digest_format'] == MOD::DIRECTORY_FORMAT)
+      assert(MOD.fingerprint('{work}/classes', roots, budget)['identity'] == id)
+      File.chmod(0o755, File.join(roots['{work}'], 'classes/A.class'))
+      assert(MOD.fingerprint('{work}/classes', roots, budget)['identity'] != id)
+      partial = MOD.capture(traces(['-classpath={home}/input.jar:{work}/missing']), settings, roots, compiler_version: '2.4.10')
+      assert(partial['inputs']['{home}/input.jar']['state'] == 'fingerprinted' && partial['inputs']['{work}/missing']['state'] == 'incomplete')
+    end
+  end
+
+  test('symlink leaves ancestors trees and missing paths gain no fingerprint') do
+    fixture do |roots|
+      File.symlink(roots['{work}'], File.join(roots['{home}'], 'alias'))
+      File.symlink(File.join(roots['{home}'], 'input.jar'), File.join(roots['{home}'], 'leaf.jar'))
+      %w[{home}/alias/classes/A.class {home}/leaf.jar {home}/missing.jar].each do |path|
+        row = MOD.fingerprint(path, roots, budget); assert(row['state'] == 'incomplete' && !row['identity'])
+      end
+      File.symlink(File.join(roots['{home}'], 'input.jar'), File.join(roots['{work}'], 'classes/link'))
+      assert(MOD.fingerprint('{work}/classes', roots, budget)['state'] == 'incomplete')
+    end
+  end
+
+  test('byte entry input reference and deadline caps cannot credit incomplete fingerprints') do
+    fixture do |roots|
+      with_limit(:MAX_FILE, 1) { assert(MOD.fingerprint('{home}/input.jar', roots, budget)['gaps'] == ['compiler_input_file_size_limit']) }
+      with_limit(:MAX_BYTES, 1) { assert(MOD.fingerprint('{home}/input.jar', roots, budget)['gaps'] == ['compiler_input_byte_limit']) }
+      with_limit(:MAX_ENTRIES, 1) { assert(MOD.fingerprint('{work}/classes', roots, budget)['gaps'] == ['compiler_input_entry_limit']) }
+      expired = budget.merge('deadline' => 0)
+      assert(MOD.fingerprint('{home}/input.jar', roots, expired)['gaps'] == ['compiler_input_capture_deadline'])
+      tr = traces(['-classpath={home}/input.jar:{work}/classes'])
+      with_limit(:MAX_INPUTS, 1) { assert(MOD.capture(tr, settings, roots, compiler_version: '2.4.10')['gaps'] == ['compiler_classpath_input_limit']) }
+      with_limit(:MAX_REFERENCES, 1) { assert(MOD.capture(tr, settings, roots, compiler_version: '2.4.10')['gaps'] == ['compiler_classpath_reference_limit']) }
+      with_limit(:MAX_TEXT, 1) { assert(MOD.capture(tr, settings, roots, compiler_version: '2.4.10')['gaps'] == ['compiler_classpath_text_limit']) }
+    end
+  end
+
+  test('same-size input mutation invalidates the fingerprint despite restored mtime') do
+    fixture do |roots|
+      original = MOD.method(:signature); changed = false
+      MOD.define_singleton_method(:signature) do |file|
+        result = original.call(file)
+        unless changed
+          changed = true; stamp = File.stat(file).mtime
+          File.binwrite(file, 'x' * File.size(file)); File.utime(stamp, stamp, file)
+        end
+        result
+      end
+      assert(MOD.fingerprint('{home}/input.jar', roots, budget)['gaps'] == ['compiler_input_changed'])
+    ensure
+      MOD.define_singleton_method(:signature, original) if original
+    end
+  end
+
+  test('retained inventories prove only exact recorded files and cannot recreate cleaned outputs') do
+    tr = traces(['-classpath={home}/input.jar:{work}/classes'])
+    inventory = { 'home' => { 'input.jar' => { 'sha256' => 'b' * 64, 'bytes' => 5 } }, 'cache' => {} }
+    capture = MOD.retained(tr, settings, inventory, compiler_version: '2.4.10')
+    assert(capture['inputs']['{home}/input.jar']['state'] == 'fingerprinted')
+    assert(capture['inputs']['{work}/classes']['gaps'] == ['compiler_input_fingerprint_not_retained'])
+    assert(capture['fingerprints_sha256'] == Maintenance.digest(inventory))
+  end
+
+  test('selection joins exact bytes without clearing unknown owners or treating other archives irrelevant') do
+    tr = traces(['-classpath={home}/input.jar'])
+    capture = MOD.retained(tr, settings, { 'home' => { 'input.jar' => { 'sha256' => 'b' * 64, 'bytes' => 5 } } }, compiler_version: '2.4.10')
+    owners = { 'compiler_classpaths' => capture, 'invocations' => capture['invocations'], 'effective_settings_sha256' => Maintenance.digest(settings),
+      'compiler_traces_sha256' => Maintenance.digest(tr), 'delegated_graphs' => [{ 'data' => BuildInputsTest.delegated }] }
+    archives = [{ 'scope' => 'cache', 'path' => 'arbitrary.jar', 'identity' => { 'sha256' => 'b' * 64, 'bytes' => 5 } },
+      { 'scope' => 'cache', 'path' => 'other.jar', 'identity' => { 'sha256' => 'c' * 64, 'bytes' => 7 } }]
+    result = MOD.analyze(owners, archives)
+    assert(result['coverage']['inputs_with_observed_owner'] == 1 && result['coverage']['archives_with_explicit_input_match'] == 1)
+    assert(result['archive_observations'][0]['path'] == 'arbitrary.jar' && result['state'] == 'incomplete' && !result['selected_classpath_proven'])
+    assert(!JSON.generate(result).include?('irrelevant'))
+    conflict = archives[0].merge('metadata' => [{ 'component' => { 'group' => 'example', 'name' => 'conflicting', 'version' => '9.0' } }])
+    disputed = MOD.analyze(owners, [conflict])
+    assert(disputed['gaps'].include?('embedded_claim_conflict') && disputed['archive_observations'][0]['observed_resolver_owner_state'] == 'embedded_claim_conflict')
+    with_limit(:MAX_TEXT, JSON.generate(owners).bytesize + 1) do
+      many = archives + 40.times.map { |i| archives[0].merge('path' => "same-bytes-#{i}.jar") }
+      bounded = MOD.analyze(owners, many)
+      assert(bounded['bindings'].empty? && bounded['gaps'] == ['compiler_classpath_output_limit'])
+    end
+    capture['coverage'] = { 'fingerprinted_inputs' => 999 }; capture['selected_classpath_proven'] = true
+    assert(MOD.analyze(owners, archives)['coverage']['fingerprinted_inputs'] == 1)
+    capture['inputs']['{home}/input.jar']['identity']['bytes'] = 6
+    assert(MOD.analyze(owners, archives)['coverage']['archives_with_explicit_input_match'] == 0)
+    owners['effective_settings_sha256'] = 'f' * 64
+    assert(MOD.analyze(owners, archives)['gaps'] == ['compiler_classpath_scope_binding_mismatch'])
+  end
+
+  test('a later input hash cannot hide mutation of an earlier captured input') do
+    fixture do |roots|
+      original = MOD.method(:fingerprint)
+      [['{home}/input.jar:{sdk}/android.jar', File.join(roots['{home}'], 'input.jar')],
+       ['{work}/classes:{work}/classes/A.class', File.join(roots['{work}'], 'classes/A.class')]].each do |paths, target|
+        count = 0
+        MOD.define_singleton_method(:fingerprint) do |path, bound_roots, limit|
+          count += 1
+          File.binwrite(target, 'changed') if count == 2
+          original.call(path, bound_roots, limit)
+        end
+        result = MOD.capture(traces(['-classpath=' + paths]), settings, roots, compiler_version: '2.4.10')
+        assert(result['inputs'].values.all? { |row| row['state'] == 'incomplete' && !row['identity'] })
+      end
+    ensure
+      MOD.define_singleton_method(:fingerprint, original) if original
+    end
+  end
+
+  test('JVM plugin-bearing invocations remain compatible with scoped plugin requirements') do
+    tr = traces(['-Xplugin={cache}/selected.jar', '-classpath={home}/input.jar'], name: 'export-tool')
+    config = settings('export-tool', 'jvm')
+    config['export-tool']['settings@jvm'].merge!('compose' => { 'enabled' => false })
+    config['export-tool']['settings@jvm']['kotlin']['compilerPlugins'] = [{ 'dependency' => { 'groupId' => 'example', 'artifactId' => 'compiler', 'version' => '1.0' } }]
+    calls = MOD.extract(tr, config, compiler_version: '2.4.10')
+    owners = { 'state' => 'collected', 'compiler_version' => '2.4.10', 'toolchain_version' => '0.14.1', 'invocations' => calls,
+      'effective_settings' => config, 'effective_settings_sha256' => Maintenance.digest(config),
+      'selected_plugin_artifacts' => { '{cache}/selected.jar' => { 'sha256' => 'a' * 64, 'bytes' => 5 } } }
+    spec = Maintenance::AssessmentCompilerPlugins.requirements(owners)
+    assert(spec['state'] == 'collected' && spec['invocations'][0]['platform'] == 'jvm')
+  end
+
+  test('security summaries rederive explicit capture coverage and retain wider gaps') do
+    tr = traces(['-classpath={home}/input.jar'])
+    cap = MOD.retained(tr, settings, { 'home' => { 'input.jar' => { 'sha256' => 'b' * 64, 'bytes' => 5 } } }, compiler_version: '2.4.10')
+    owners = { 'state' => 'collected', 'compiler_version' => '2.4.10', 'invocations' => cap['invocations'], 'selected_plugin_artifacts' => {},
+      'compiler_classpaths' => cap, 'compiler_traces_sha256' => Maintenance.digest(tr), 'effective_settings_sha256' => Maintenance.digest(settings),
+      'delegated_graphs' => [{ 'data' => BuildInputsTest.delegated }] }
+    graph = { 'format' => 'toolchain-pretty-graph-v1', 'graphs' => [{ 'nodes' => [] }] }
+    inputs = Maintenance::AssessmentSecurity.queries(graph, { 'owner_inputs' => owners, 'archives' => [] })
+    assert(inputs['observed_owner_inputs']['compiler_classpaths']['coverage']['fingerprinted_inputs'] == 1)
+    assert(inputs['observed_owner_inputs']['compiler_classpaths']['sha256'] == Maintenance.digest(MOD.analyze(owners, [])))
+    assert(inputs['gaps'].include?('implicit_compiler_inputs_not_enumerated') && inputs['gaps'].include?('selected_build_owner_classpaths_unproven'))
+  end
+
+  test('assessment capture binds private SDK bytes and JVM labels before workspace cleanup') do
+    fixture do |roots|
+      work, cache, home, sdk = %w[work cache home sdk].map { |key| roots.fetch("{#{key}}") }
+      control = File.join(work, 'control'); FileUtils.mkdir_p([control, File.join(work, 'build/logs'), File.join(cache, 'gradle/mobi-delegated-evidence')])
+      File.write(File.join(cache, 'selected.jar'), 'plugin')
+      a = traces(["-Xplugin=#{cache}/selected.jar", "-classpath=#{sdk}/android.jar:#{home}/input.jar"])
+      j = traces(["-Xplugin=#{cache}/selected.jar", "-classpath=#{home}/input.jar"], name: 'export-tool')
+      raw = a[0]['payloads'][0]; raw['resourceSpans'][0]['scopeSpans'][0]['spans'] += j[0]['payloads'][0]['resourceSpans'][0]['scopeSpans'][0]['spans']
+      File.write(File.join(work, 'build/logs/kotlin_cli_traces.jsonl'), JSON.generate(raw) + "\n")
+      File.write(File.join(cache, 'gradle/mobi-delegated-evidence/build.json'), JSON.generate(BuildInputsTest.delegated))
+      config = settings.merge(settings('export-tool', 'jvm'))
+      File.write(File.join(control, 'effective-settings.json'), JSON.generate(config))
+      check = Maintenance::AssessmentCheck.allocate
+      { work: work, cache: cache, output: File.dirname(work), control: control, env: { 'HOME' => home, 'ANDROID_SDK_ROOT' => sdk }, version: '0.14.1',
+        report: { 'toolchain_version' => '0.14.1' } }.each { |name, value| check.instance_variable_set('@' + name.to_s, value) }
+      result = check.capture_owner_inputs
+      assert(result['state'] == 'collected' && result['invocations'].map { |call| call['platform'] } == %w[android jvm])
+      assert(result['compiler_classpaths']['inputs']['{sdk}/android.jar']['identity']['sha256'] == Maintenance.file_sha(File.join(sdk, 'android.jar')))
+      assert(result['compiler_traces_sha256'] == result['compiler_classpaths']['traces_sha256'])
+      assert(File.file?(File.join(control, 'compiler-classpaths.json')))
+      Dir.mktmpdir do |outside|
+        check.instance_variable_get('@env')['ANDROID_SDK_ROOT'] = outside
+        assert(check.capture_owner_inputs['gaps'] == ['compiler_input_sdk_not_private'])
+      end
+    end
+  end
+
+  if $PROGRAM_NAME == __FILE__
+    failures = 0
+    @tests.each do |name, block|
+      block.call; puts "PASS #{name}"
+    rescue StandardError => error
+      failures += 1; warn "FAIL #{name}: #{error.message}\n#{error.backtrace.first(2).join("\n")}"
+    end
+    puts "#{@tests.size} compiler-classpath contracts, #{failures} failures"
+    exit(failures.zero? ? 0 : 1)
+  end
+end
