@@ -87,7 +87,7 @@ module Maintenance
       FileUtils.mkdir_p(parent)
       host_path = File.join(parent, Maintenance.digest(host) + '.json')
       RunStore.atomic(host_path, host)
-      @code_files = [__FILE__, host_path] + %w[assessment_check.rb assessment_provenance.py kotlin_check.rb lib/kotlin_evidence.rb lib/build_inputs.rb lib/assessment_ownership.rb lib/assessment_compiler_plugins.rb adapters/delegated_resolution.gradle adapters/kotlin_resources.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
+      @code_files = [__FILE__, host_path] + %w[assessment_check.rb assessment_provenance.py kotlin_check.rb lib/kotlin_evidence.rb lib/build_inputs.rb lib/assessment_ownership.rb lib/assessment_compiler_plugins.rb lib/assessment_classpaths.rb adapters/delegated_resolution.gradle adapters/kotlin_resources.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files << '/usr/bin/python3' if File.executable?('/usr/bin/python3')
       @plan = { 'schema' => 1, 'id' => 'release-assessment-mobile', 'scope' => 'local_development_candidate_assessment',
         'resource_types' => %w[filesystem process-group kotlin-native], 'phase_workspace_retention' => 'evidence_only',

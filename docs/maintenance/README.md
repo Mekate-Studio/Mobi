@@ -22,6 +22,11 @@ The [compiler-plugin identity stage](evidence/2026-11-29-compiler-plugin-ownersh
 adds independent published-byte bindings for both selected plugins in each
 retained phase. Wider classpaths, unassigned archives and service/source/catalog
 coverage keep the assessment prerequisite open.
+The [explicit compiler input stage](evidence/2026-11-29-compiler-classpaths.md)
+labels JVM/Android/native scopes and retains ordered library inputs. Its paired
+replay recovers 264 file fingerprints per phase and observes compiler-argument
+byte matches for 32 previously unassigned archives; ownership and missing-byte
+gaps remain explicit.
 
 Main adopted Toolchain 0.14.1 in [PR #134](https://github.com/Mekate-Studio/Mobi/pull/134),
 merge `fcc7fd9effd60d832a26f07a7e2d4dcccfc94ec7`. Kotlin/exporter 2.5.0-RC,

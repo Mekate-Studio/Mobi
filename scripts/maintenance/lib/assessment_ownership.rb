@@ -58,8 +58,8 @@ module Maintenance
       selected = Hash.new { |hash, key| hash[key] = [] }
       calls.each do |call|
         unless call['module'].is_a?(String) && call['module'].match?(/\A[A-Za-z0-9_-]+\z/) &&
-               %w[android iosArm64 iosSimulatorArm64].include?(call['platform']) && call['version'] == owners.fetch('compiler_version') &&
-               call['producer'] == (call['platform'] == 'android' ? 'kotlin-compilation' : 'konanc') &&
+               %w[android jvm iosArm64 iosSimulatorArm64].include?(call['platform']) && call['version'] == owners.fetch('compiler_version') &&
+               call['producer'] == (%w[android jvm].include?(call['platform']) ? 'kotlin-compilation' : 'konanc') &&
                call['arguments_sha256'].to_s.match?(/\A[0-9a-f]{64}\z/) && call['span_id'].to_s.match?(/\A[0-9a-f]{16}\z/) &&
                call['plugins'].is_a?(Array) && call['plugins'].uniq == call['plugins']
           raise Failure, 'invalid_selected_plugin_invocation'

@@ -3,6 +3,7 @@
 require_relative 'kotlin_check'
 require_relative 'lib/build_inputs'
 require_relative 'lib/assessment_ownership'
+require_relative 'lib/assessment_classpaths'
 require_relative 'adapters/assessment_qualification'
 require 'base64'
 
@@ -71,7 +72,12 @@ module Maintenance
       versions = settings.values.flat_map { |fragments| fragments.values.map { |fragment| fragment.dig('kotlin', 'version') } }.compact.uniq
       raise Failure, 'ambiguous_executed_compiler_version' unless versions.size == 1 && versions.first.is_a?(String)
       raise Failure, 'executed_toolchain_version_unavailable' unless @version.is_a?(String) && @report['toolchain_version'] == @version
-      BuildInputs.capture(@work, @cache, @env.fetch('HOME'), @control, compiler_version: versions.first)
+      extra = {}
+      if (sdk = @env['ANDROID_SDK_ROOT'])
+        raise Failure, 'compiler_input_sdk_not_private' unless @output && !File.symlink?(sdk) && File.realpath(sdk).start_with?(File.realpath(@output) + '/')
+        extra['{sdk}'] = sdk
+      end
+      BuildInputs.capture(@work, @cache, @env.fetch('HOME'), @control, compiler_version: versions.first, extra_roots: extra)
       traces = JSON.parse(File.read(File.join(@control, 'compiler-traces.json')))
       plugins = JSON.parse(File.read(File.join(@control, 'selected-plugin-artifacts.json')))
       delegated = JSON.parse(File.read(File.join(@control, 'delegated-graphs.json')))
@@ -79,9 +85,12 @@ module Maintenance
       %w[compiler-traces selected-plugin-artifacts delegated-graphs].each do |name|
         write_evidence(name, JSON.parse(File.read(File.join(@control, name + '.json'))))
       end
+      classpaths = AssessmentClasspaths.capture(traces, settings, { '{work}' => @work, '{cache}' => @cache, '{home}' => @env.fetch('HOME') }.merge(extra), compiler_version: versions.first)
+      write_evidence('compiler-classpaths', classpaths)
       { 'state' => 'collected', 'compiler_version' => versions.first, 'toolchain_version' => @version,
         'effective_settings' => settings, 'effective_settings_sha256' => Maintenance.digest(settings),
-        'invocations' => BuildInputs.invocations(traces, compiler_version: versions.first), 'selected_plugin_artifacts' => plugins,
+        'invocations' => classpaths.fetch('invocations'), 'compiler_classpaths' => classpaths, 'compiler_traces_sha256' => Maintenance.digest(traces),
+        'selected_plugin_artifacts' => plugins,
         'delegated_graphs' => delegated, 'complete_target_graph' => false }
     rescue Failure, KeyError, TypeError, NoMethodError, JSON::ParserError, Errno::ENOENT => error
       { 'state' => 'incomplete', 'gaps' => [error.is_a?(Failure) ? error.message : 'build_input_capture_unavailable'] }

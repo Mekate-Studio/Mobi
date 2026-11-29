@@ -5,6 +5,7 @@ require_relative 'upgrade_graph'
 require_relative 'build_inputs'
 require_relative 'assessment_ownership'
 require_relative 'assessment_compiler_plugins'
+require_relative 'assessment_classpaths'
 
 module Maintenance
   module AssessmentSecurity
@@ -17,6 +18,8 @@ module Maintenance
       # Re-derive from bound producers, never trust a stored coverage/true flag.
       ownership = AssessmentOwnership.derive(provenance)
       gaps.concat(ownership.fetch('gaps'))
+      classpaths = AssessmentClasspaths.analyze(provenance.fetch('owner_inputs', {}), provenance.fetch('archives', []))
+      gaps.concat(classpaths.fetch('gaps'))
       gaps << 'non_jar_downloaded_artifact_owner_provenance_unassigned' unless provenance.fetch('uninspected_downloaded_artifact_kinds', {}).empty?
       owners = provenance.fetch('owner_inputs', {})
       plugin_requirements = AssessmentCompilerPlugins.requirements(owners, authority: plugin_authority)
@@ -96,7 +99,8 @@ module Maintenance
         'gaps' => gaps.uniq.sort, 'archive_claims' => claims.uniq, 'downloaded_archive_count' => archives.size, 'swift_locked_package_count' => swift.size,
         'plugin_requirements' => plugin_requirements,
         'observed_owner_inputs' => owners.slice('state', 'compiler_version', 'complete_target_graph').merge('selected_plugin_count' => owners.fetch('selected_plugin_artifacts', {}).size,
-          'byte_bindings' => ownership.slice('state', 'authority', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(ownership))) }
+          'byte_bindings' => ownership.slice('state', 'authority', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(ownership)),
+          'compiler_classpaths' => classpaths.slice('state', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(classpaths))) }
     rescue KeyError, TypeError, NoMethodError, URI::InvalidURIError
       raise Failure, 'Malformed assessment security provenance'
     end
