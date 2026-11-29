@@ -87,7 +87,7 @@ module Maintenance
       FileUtils.mkdir_p(parent)
       host_path = File.join(parent, Maintenance.digest(host) + '.json')
       RunStore.atomic(host_path, host)
-      @code_files = [__FILE__, host_path] + %w[assessment_check.rb assessment_provenance.py kotlin_check.rb lib/kotlin_evidence.rb lib/build_inputs.rb lib/assessment_ownership.rb adapters/delegated_resolution.gradle adapters/kotlin_resources.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
+      @code_files = [__FILE__, host_path] + %w[assessment_check.rb assessment_provenance.py kotlin_check.rb lib/kotlin_evidence.rb lib/build_inputs.rb lib/assessment_ownership.rb lib/assessment_compiler_plugins.rb adapters/delegated_resolution.gradle adapters/kotlin_resources.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files << '/usr/bin/python3' if File.executable?('/usr/bin/python3')
       @plan = { 'schema' => 1, 'id' => 'release-assessment-mobile', 'scope' => 'local_development_candidate_assessment',
         'resource_types' => %w[filesystem process-group kotlin-native], 'phase_workspace_retention' => 'evidence_only',
@@ -178,7 +178,9 @@ module Maintenance
         end
         graphs = read.call('resolved-graphs')
         provenance = read.call('assessment-provenance')
-        inputs = AssessmentSecurity.queries(graphs, provenance)
+        owners = provenance.fetch('owner_inputs', {})
+        authority = AssessmentCompilerPlugins.authority(http, owners['toolchain_version']) if owners['effective_settings']
+        inputs = AssessmentSecurity.queries(graphs, provenance, plugin_authority: authority)
         [phase, inputs.merge('graph_sha256' => Maintenance.digest(graphs), 'provenance_sha256' => Maintenance.digest(provenance))]
       end
       policy = JSON.parse(File.read(File.join(root, 'maintenance-policy.json')))
@@ -187,7 +189,9 @@ module Maintenance
         receipt = receipts.fetch(phase)
         path = File.join(store.path(id), 'assessment-advisories-' + phase + '.json')
         RunStore.atomic(path, receipt)
-        [phase, receipt.slice('state', 'advisory_state', 'queries_sha256', 'findings', 'reasons').merge('query_count' => receipt['queries'].size, 'receipt_sha256' => Maintenance.file_sha(path))]
+        plugin = receipt.fetch('compiler_plugin_ownership')
+        [phase, receipt.slice('state', 'advisory_state', 'queries_sha256', 'findings', 'reasons').merge('query_count' => receipt['queries'].size, 'receipt_sha256' => Maintenance.file_sha(path),
+          'compiler_plugin_ownership' => plugin.slice('state', 'selected_plugins', 'verified_plugins', 'gaps', 'selected_classpath_proven').merge('sha256' => Maintenance.digest(plugin)))]
       end
       gaps = phase_inputs.values.flat_map { |inputs| inputs['gaps'] }
       gaps += summaries.values.flat_map { |summary| summary['reasons'] }

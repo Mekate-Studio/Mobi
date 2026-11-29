@@ -68,10 +68,17 @@ locally/with CI artifacts and publish only compact decision evidence.
 
    The [selected-artifact slice](evidence/2026-11-28-selected-artifact-provenance.md)
    joins observed resolver scopes to exact archive/plugin byte identities. Its
-   paired replay binds 79 archives per phase; 689 scanned archives and two
-   compiler-plugin owners per phase remain unassigned. Continue those owner,
+   paired replay binds 79 archives per phase; at that stage, 689 scanned archives
+   and two compiler-plugin owners per phase remained unassigned. Continue archive-owner,
    complete target-classpath and shaded-content gaps alongside source/catalog
    coverage. No complete provenance or service-consumption claim is established.
+
+   The [compiler-plugin slice](evidence/2026-11-29-compiler-plugin-ownership.md)
+   now binds both selected plugin inputs per retained phase to independent
+   published bytes, using scoped executed settings and official version-bound
+   Toolchain source. Transitive plugin graphs, complete classpaths, unassigned
+   archives, shaded/native internals, service ownership and source/catalog gaps
+   still require automation. This stage renews no advisory or approval packet.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine

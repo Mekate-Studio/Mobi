@@ -70,6 +70,7 @@ module Maintenance
       settings = JSON.parse(File.read(File.join(@control, 'effective-settings.json')))
       versions = settings.values.flat_map { |fragments| fragments.values.map { |fragment| fragment.dig('kotlin', 'version') } }.compact.uniq
       raise Failure, 'ambiguous_executed_compiler_version' unless versions.size == 1 && versions.first.is_a?(String)
+      raise Failure, 'executed_toolchain_version_unavailable' unless @version.is_a?(String) && @report['toolchain_version'] == @version
       BuildInputs.capture(@work, @cache, @env.fetch('HOME'), @control, compiler_version: versions.first)
       traces = JSON.parse(File.read(File.join(@control, 'compiler-traces.json')))
       plugins = JSON.parse(File.read(File.join(@control, 'selected-plugin-artifacts.json')))
@@ -78,7 +79,8 @@ module Maintenance
       %w[compiler-traces selected-plugin-artifacts delegated-graphs].each do |name|
         write_evidence(name, JSON.parse(File.read(File.join(@control, name + '.json'))))
       end
-      { 'state' => 'collected', 'compiler_version' => versions.first,
+      { 'state' => 'collected', 'compiler_version' => versions.first, 'toolchain_version' => @version,
+        'effective_settings' => settings, 'effective_settings_sha256' => Maintenance.digest(settings),
         'invocations' => BuildInputs.invocations(traces, compiler_version: versions.first), 'selected_plugin_artifacts' => plugins,
         'delegated_graphs' => delegated, 'complete_target_graph' => false }
     rescue Failure, KeyError, TypeError, NoMethodError, JSON::ParserError, Errno::ENOENT => error
