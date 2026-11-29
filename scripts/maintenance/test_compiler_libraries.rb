@@ -97,7 +97,7 @@ module CompilerLibrariesTest
   test('malformed oversized mismatched and unavailable checksum references remain gaps') do
     ['0' * 64, 'sha1-only', 'a' * 4097, identity['sha256'] + ' wrong.jar'].each do |body|
       result = collect(transport: ->(_url) { body })['baseline']
-      assert(result['coverage']['verified_inputs'].zero? && result['gaps'].any? { |gap| gap.match?(/differ|sha256_unavailable/) })
+      assert(result['coverage']['verified_inputs'].zero? && result['gaps'].any? { |gap| gap.match?(/differ|sha256_unavailable|provider_response_size/) })
     end
     result = collect(transport: ->(_url) { raise Maintenance::Failure, 'provider_http_404' })
     assert(result.values.all? { |row| row['gaps'].include?('provider_http_404') })

@@ -29,6 +29,22 @@ standard input, and never forwarded to builds or retained in evidence.
   .maintenance/release-assessments/<run-id>/report.json
 ```
 
+Interrupted publication work can be continued locally with:
+
+```bash
+./scripts/dev/dependency_updates.sh resume-release-publications \
+  .maintenance/release-assessments/<run-id>/evidence/publication-queue.json
+```
+
+This recovery command checks current source/Git/policy, the passing qualification
+result, both original phase provenance files, phase specifications, registry,
+raw body hashes and original receipt freshness before issuing requests. It writes
+a separate scoped result and exits 2: it renews neither the original assessment
+packet nor advisory coverage or approval, and runs no native jobs. Changed,
+symlinked, stale/future or expired evidence refuses. The queue's ten-minute wall
+deadline and original assessment deadline survive restart; after expiry run a
+fresh full assessment. No recovery result authorizes adoption.
+
 The first command prints decision counts, the qualified candidate and the ignored report directory.
 Read `summary.md` for decisions and blockers. `report.json` binds source, policy,
 candidate patch, provider receipts, applicability, constraints, native results,
@@ -163,10 +179,21 @@ their phase's query identities and advisory state. A byte match cannot complete
 a failed/missing advisory response. Published matches never clear independent
 graph/implicit-input gaps, transfer old approval or infer absent inputs unused.
 Publications are deduplicated across phases, prioritizing observed unassigned
-archive intersections. Limits are 32 publications, 32 MiB of charged reference
-bodies, 8 MiB/body and 4 KiB/checksum, under the existing HTTP request/deadline,
-cache and Retry-After policy. A full body allowance is reserved before each
-request; failed requests conservatively charge it. AAR inspection has a 10-second
+archive intersections. The standalone collector retains its one-batch API.
+Normal assessment automatically advances a durable paired queue through up to
+eight batches of 32 publications/32 MiB each. Cumulative publication limits are
+256 requests, 128 MiB and ten minutes, bounded additionally by the original
+assessment deadline and remaining whole-assessment costs. Checkpoints reserve
+request/byte allowances before transport; interruption retains those costs.
+Successful responses charge actual bytes; unknown failures retain their full
+reservation. Completed bodies are reinterpreted on resume with their original
+retrieval times, never trusted from stored success flags. One owned lease prevents
+concurrent queue writers. Optional archive leads wait while publications remain.
+
+Bodies are limited to 8 MiB and checksum responses to 4 KiB at transport. A
+missing/invalid sidecar can be replaced by artifact bytes from the same configured
+registry. Throttling, deadlines and exhausted quotas pause work; they trigger no
+endpoint fallback or immediate retry. Retry-After state survives restart. AAR inspection has a 10-second
 process deadline, 4,096 entries and an 8-MiB member cap. Parsing and results retain
 the 32-MiB bound. Unsupported or deferred publications stay explicitly incomplete.
 Compact security summaries include verified input/archive coverage and receipt
@@ -183,9 +210,11 @@ Configured local app automations were also checked; none targets Mobi.
 
 Each checkout permits one leased assessment at a time, with concurrency one,
 a 45-minute assessment deadline, a
-25-minute per-phase check cap, 128 official HTTP requests, four 100-row pages per
+25-minute per-phase check cap, 384 official HTTP requests and 256 MiB of charged
+response bodies, four 100-row pages per
 catalog, 4,000 versions per Maven metadata response, 8 MiB per HTTP body and a fresh URL/payload cache that lasts only that
-run. Exact source transport has 120 seconds, 512 MiB storage, 2,000 files and
+run, with only identity-bound publication recovery across interruption. Standalone
+HTTP callers retain their 128-request default. Exact source transport has 120 seconds, 512 MiB storage, 2,000 files and
 16 MiB total patch text. Archive inspection and reference requests have separate
 bounded counts. Evidence export caps at 256 MiB and excludes workspaces/caches.
 
