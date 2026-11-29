@@ -190,9 +190,12 @@ reservation. Completed bodies are reinterpreted on resume with their original
 retrieval times, never trusted from stored success flags. One owned lease prevents
 concurrent queue writers. Optional archive leads wait while publications remain.
 
-Bodies are limited to 8 MiB and checksum responses to 4 KiB at transport. A
-missing/invalid sidecar can be replaced by artifact bytes from the same configured
-registry. Throttling, deadlines and exhausted quotas pause work; they trigger no
+Bodies are limited to 8 MiB and checksum responses to 4 KiB at transport.
+The older optional archive checksum collector uses this same 4-KiB transport
+limit, including failed-request reservations. Its 32-claim limit and explicit
+missing/oversized evidence states remain in force.
+The publication queue can replace a missing/invalid sidecar with artifact bytes
+from the same configured registry. Throttling, deadlines and exhausted quotas pause work; they trigger no
 endpoint fallback or immediate retry. Retry-After state survives restart. AAR inspection has a 10-second
 process deadline, 4,096 entries and an 8-MiB member cap. Parsing and results retain
 the 32-MiB bound. Unsupported or deferred publications stay explicitly incomplete.

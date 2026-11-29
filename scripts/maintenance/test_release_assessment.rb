@@ -473,6 +473,54 @@ module ReleaseAssessmentTest
     assert(missing['state'] == 'incomplete' && missing['reasons'].include?('provider_request_budget'))
   end
 
+  test('archive checksum success fits a checksum-sized aggregate allowance') do
+    Dir.mktmpdir do |directory|
+      claim = { 'component' => { 'group' => 'example', 'name' => 'api', 'version' => '1' }, 'identity' => { 'sha256' => 'a' * 64, 'bytes' => 100 } }
+      http = Maintenance::AssessmentHTTP.new(directory, max_total_bytes: 4096, transport: ->(_url) { 'a' * 64 + "\n" })
+      result = Maintenance::AssessmentSecurity.byte_references(http, [claim])
+      assert(result['references'][0]['state'] == 'published_checksum_matches' && http.requests == 1 && http.charged_bytes == 65)
+      assert(!result['selected_classpath_proven'])
+    end
+  end
+
+  test('oversized archive checksums refuse at transport instead of consuming artifact-sized reserves') do
+    Dir.mktmpdir do |directory|
+      claim = { 'component' => { 'group' => 'example', 'name' => 'api', 'version' => '1' }, 'identity' => { 'sha256' => 'a' * 64, 'bytes' => 100 } }
+      http = Maintenance::AssessmentHTTP.new(directory, transport: ->(_url) { 'a' * 4097 })
+      result = Maintenance::AssessmentSecurity.byte_references(http, [claim])
+      assert(result['gaps'].include?('provider_response_size') && http.charged_bytes == 4096)
+      assert(result['references'][0]['state'] == 'incomplete')
+    end
+  end
+
+  test('paired missing archive checksums preserve both advisory results within a small byte budget') do
+    Dir.mktmpdir do |directory|
+      calls = []
+      http = Maintenance::AssessmentHTTP.new(directory, max_total_bytes: 8 * 1024 * 1024 + 64 * 4096, transport: lambda do |url, payload = nil|
+        calls << url
+        next JSON.generate('results' => payload['queries'].map { {} }) if payload
+        raise Maintenance::Failure, 'provider_http_404'
+      end)
+      inputs = %w[baseline candidate].each_with_index.to_h do |phase, index|
+        claims = 32.times.map do |number|
+          { 'component' => { 'group' => 'example', 'name' => phase + number.to_s, 'version' => '1' },
+            'identity' => { 'sha256' => 'c' * 64, 'bytes' => 100 } }
+        end
+        [phase, { 'queries' => [{ 'commit' => (index.zero? ? 'a' : 'b') * 40 }], 'origins' => {}, 'archive_claims' => claims }]
+      end
+      receipts = Maintenance::AssessmentSecurity.collect_pair(http, inputs)
+      raise "Only #{http.requests}/66 requests fit the byte allowance" unless http.requests == 66
+      assert(calls.first(2).all? { |url| url.end_with?('querybatch') })
+      assert(http.charged_bytes <= 64 * 4096 + 1024)
+      receipts.each_value do |receipt|
+        assert(receipt['advisory_state'] == 'complete' && receipt['state'] == 'incomplete')
+        assert(receipt['reasons'].include?('provider_http_404') && !receipt['reasons'].include?('provider_total_byte_budget'))
+        assert(receipt['byte_references']['references'].size == 32 && !receipt['adoption_authorized'])
+      end
+      assert(Maintenance::AssessmentSecurity.finding_delta(receipts)['state'] == 'incomplete')
+    end
+  end
+
   test('published checksum references distinguish matched, changed and unavailable archive bytes') do
     component = { 'group' => 'example', 'name' => 'api', 'version' => '1.0.0' }
     claim = { 'component' => component, 'identity' => { 'sha256' => 'a' * 64, 'bytes' => 100 } }
