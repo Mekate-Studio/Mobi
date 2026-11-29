@@ -87,6 +87,13 @@ locally/with CI artifacts and publish only compact decision evidence.
    output paths and 11 unbound SDK argument occurrences visible. Complete and
    implicit classpaths, owner/shaded provenance, service and source/catalog
    coverage remain open; no absent match establishes irrelevance.
+   The [library publication slice](evidence/2026-11-29-compiler-library-provenance.md)
+   independently verifies 45 input files per retained phase, including 24 AAR
+   members, and 29 previously unassigned archive matches. Its paired library
+   advisory subset completes within existing bounds. Missing checksums,
+   deferred publications, unsupported native/nested inputs, complete runtime
+   graphs, shading and source/catalog gaps remain. Continue automation; this
+   does not renew the old packet or authorize manual new-release assessment.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine

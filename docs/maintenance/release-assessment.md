@@ -144,6 +144,34 @@ do not establish exploitability or runtime reachability. A partial provider pair
 retains observations on each side but cannot label absent findings as resolved
 or introduced.
 
+Compiler library publication verification reuses those captured inputs. The
+supported normalized Kotlin Maven-cache layout supplies unverified standard
+JAR/AAR/KLib coordinate leads following the
+[Maven repository layout](https://maven.apache.org/repositories/layout.html).
+Classifiers, snapshots, unknown layouts and missing fingerprints remain gaps.
+Direct files require independent published SHA-256 correspondence. For captured
+`classes.jar` inputs, a bounded published AAR download supplies the exact member
+identity; its outer checksum alone cannot establish member correspondence.
+ZIP inspection runs without extraction or execution, rejecting duplicate,
+unsafe, encrypted, special and oversized entries. These are publication-byte
+bindings, separate from resolver ownership, shading and runtime reachability.
+
+Both initial advisory query sets and shared finding records precede publication
+requests. Safe coordinate leads are queried conservatively and labeled
+unverified; successful publication matches subsequently bind exact inputs to
+their phase's query identities and advisory state. A byte match cannot complete
+a failed/missing advisory response. Published matches never clear independent
+graph/implicit-input gaps, transfer old approval or infer absent inputs unused.
+Publications are deduplicated across phases, prioritizing observed unassigned
+archive intersections. Limits are 32 publications, 32 MiB of charged reference
+bodies, 8 MiB/body and 4 KiB/checksum, under the existing HTTP request/deadline,
+cache and Retry-After policy. A full body allowance is reserved before each
+request; failed requests conservatively charge it. AAR inspection has a 10-second
+process deadline, 4,096 entries and an 8-MiB member cap. Parsing and results retain
+the 32-MiB bound. Unsupported or deferred publications stay explicitly incomplete.
+Compact security summaries include verified input/archive coverage and receipt
+digests; raw references and invocation bindings remain ignored evidence.
+
 ## Bounds and existing weekly caller
 
 The existing Monday 05:23 UTC workflow and manual dispatch call this command;

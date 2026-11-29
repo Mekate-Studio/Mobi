@@ -1,0 +1,196 @@
+# frozen_string_literal: true
+
+require_relative 'assessment_classpaths'
+require_relative 'assessment_compiler_plugins'
+
+module Maintenance
+  module AssessmentCompilerLibraries
+    MAX_PUBLICATIONS = 32
+    MAX_BYTES = 32 * 1024 * 1024
+    MAX_BODY = 8 * 1024 * 1024
+    MAX_CHECKSUM = 4096
+    CACHE = '{home}/Library/Caches/JetBrains/Kotlin/.m2.cache/'
+    module_function
+
+    def lead(path)
+      AssessmentClasspaths.token!(path)
+      raise Failure, 'unsupported_library_cache_layout' unless path.start_with?(CACHE)
+      parts = path.delete_prefix(CACHE).split('/')
+      member = parts.last == 'classes.jar' ? parts.pop : nil
+      filename = parts.pop; version = parts.pop; name = parts.pop
+      raise Failure, 'unsupported_library_publication_layout' unless parts.any? && name && version && filename
+      component = { 'group' => parts.join('.'), 'name' => name, 'version' => version }
+      AssessmentCompilerPlugins.component!(component)
+      raise Failure, 'unsupported_library_snapshot' if version.upcase.include?('SNAPSHOT')
+      # Only an exact standard publication filename is addressable here. Cache
+      # names are untrusted leads; classifiers and transforms are not guessed.
+      stem = name + '-' + version
+      extension = member ? 'aar' : filename.delete_prefix(stem + '.')
+      expected = member ? stem : stem + '.' + extension
+      unless filename == expected && %w[jar aar klib].include?(extension) && parts.all? { |part| part.match?(/\A[A-Za-z0-9_+\-]+\z/) }
+        raise Failure, 'unsupported_library_classifier_or_member'
+      end
+      jar_url = AssessmentCompilerPlugins.artifact_url(component)
+      { 'component' => component, 'extension' => extension, 'member' => member,
+        'url' => jar_url.delete_suffix('.jar') + '.' + extension }
+    rescue Failure => error
+      raise Failure, error.message.sub('plugin_reference', 'library_reference')
+    end
+
+    def requirements(provenance)
+      result = { 'state' => 'incomplete', 'inputs' => [], 'archives' => [], 'gaps' => [] }
+      raise Failure, 'compiler_library_provenance_text_limit' if JSON.generate(provenance).bytesize > AssessmentClasspaths::MAX_TEXT
+      raise Failure, 'compiler_library_archive_limit' if provenance.fetch('archives').size > AssessmentOwnership::MAX_ARCHIVES
+      owners = provenance.fetch('owner_inputs')
+      analysis = AssessmentClasspaths.analyze(owners, provenance.fetch('archives'))
+      capture = owners.fetch('compiler_classpaths')
+      raise Failure, 'compiler_library_capture_binding_failed' unless analysis['capture_sha256'] == Maintenance.digest(capture) && analysis['coverage']
+      observations = analysis.fetch('archive_observations')
+      priority = observations.select { |row| row['observed_resolver_owner_state'] != 'selected_maven_owner_observed' }.flat_map { |row| row['compiler_input_paths'] }
+      gaps = analysis.fetch('gaps').dup
+      inputs = analysis.fetch('bindings').map do |binding|
+        row = binding.slice('path', 'identity').merge('priority' => priority.include?(binding['path']) ? 0 : 1)
+        begin
+          raise Failure, 'compiler_library_input_fingerprint_unavailable' unless row.dig('identity', 'kind') == 'file' && row['identity']['bytes'].positive?
+          row.merge('lead' => lead(row['path']), 'state' => 'reference_lead')
+        rescue Failure => error
+          gaps << error.message; row.merge('state' => 'incomplete', 'reason' => error.message)
+        end
+      end
+      invocations = capture.fetch('invocations').map { |call| call.slice('module', 'platform', 'producer', 'version', 'span_id', 'arguments_sha256', 'library_inputs') }
+      archives = observations.map do |row|
+        original = provenance.fetch('archives').find { |archive| archive.values_at('scope', 'path') == row.values_at('scope', 'path') }
+        row.merge('claims' => original.fetch('metadata').map { |metadata| metadata.fetch('component') })
+      end
+      result.merge('inputs' => inputs, 'archives' => archives, 'invocations' => invocations, 'gaps' => gaps.uniq.sort,
+        'capture_sha256' => analysis['capture_sha256'], 'owner_inputs_sha256' => Maintenance.digest(owners))
+    rescue Failure, KeyError, TypeError, NoMethodError, ArgumentError => error
+      result.merge('gaps' => [error.is_a?(Failure) ? error.message : 'compiler_library_inputs_unavailable'])
+    end
+
+    def query(component)
+      { 'package' => { 'ecosystem' => 'Maven', 'name' => component.fetch('group') + ':' + component.fetch('name') }, 'version' => component.fetch('version') }
+    end
+
+    def member(body)
+      helper = File.expand_path('../assessment_library_member.py', __dir__)
+      out, _err, status = Open3.capture3({ 'PYTHONDONTWRITEBYTECODE' => '1', 'PATH' => '/usr/bin:/bin' }, '/usr/bin/python3', helper, stdin_data: body, binmode: true)
+      raise Failure, 'library_aar_inspection_failed_or_timed_out' unless status.success? && out.bytesize <= 4096
+      data = JSON.parse(out)
+      raise Failure, data.fetch('reason') unless data['state'] == 'collected'
+      AssessmentOwnership.identity!(data.fetch('identity')); data.fetch('identity')
+    rescue JSON::ParserError, KeyError, SystemCallError
+      raise Failure, 'library_aar_inspection_unavailable'
+    end
+
+    def collect_pair(http, specifications)
+      raise Failure, 'compiler_library_phase_limit' if specifications.size > 2
+      specs = specifications.compact
+      raise Failure, 'compiler_library_text_limit' if JSON.generate(specs).bytesize > AssessmentClasspaths::MAX_TEXT
+      leads = specs.values.flat_map { |spec| spec.fetch('inputs').select { |input| input['state'] == 'reference_lead' } }
+      # Publications shared by direct AARs and extracted members are fetched
+      # once. Unassigned selected-byte intersections precede other inputs.
+      groups = leads.group_by { |input| input.fetch('lead').fetch('url') }.sort_by { |url, rows| [rows.map { |row| row.fetch('priority') }.min, url] }
+      used = 0
+      references = groups.each_with_index.map do |(url, rows), index|
+        root = rows.first.fetch('lead').slice('component', 'extension', 'url')
+        has_member = rows.any? { |row| row.dig('lead', 'member') }
+        request_url = has_member ? url : url + '.sha256'
+        begin
+          raise Failure, 'compiler_library_publication_budget' if index >= MAX_PUBLICATIONS
+          raise Failure, 'compiler_library_reference_byte_budget' if used + MAX_BODY > MAX_BYTES
+          body = nil
+          begin
+            body = http.get(request_url, json: false)
+          ensure
+            used += body ? body.bytesize : MAX_BODY
+          end
+          raise Failure, 'compiler_library_reference_body_limit' unless body.is_a?(String) && body.bytesize.positive? && body.bytesize <= MAX_BODY
+          sha = Digest::SHA256.hexdigest(body)
+          receipt = http.receipts.find { |row| row['url'] == request_url && row['sha256'] == sha && row['bytes'] == body.bytesize && row['request_sha256'] == Maintenance.digest(nil) }
+          raise Failure, 'compiler_library_reference_receipt_missing' unless receipt
+          identity = if has_member
+                       { 'sha256' => sha, 'bytes' => body.bytesize }
+                     else
+                       checksum = body.strip.match(/\A([0-9a-fA-F]{64})(?:[ \t]+(\*?[A-Za-z0-9_.+\-]+))?\z/) if body.bytesize <= MAX_CHECKSUM
+                       unless checksum && (!checksum[2] || checksum[2].delete_prefix('*') == url.split('/').last)
+                         raise Failure, 'compiler_library_sha256_unavailable'
+                       end
+                       { 'sha256' => checksum[1].downcase }
+                     end
+          reference = root.merge('state' => 'collected', 'authority' => has_member ? 'published_artifact_bytes' : 'published_sha256_sidecar',
+            'request_url' => request_url, 'retrieved_at' => receipt.fetch('retrieved_at'), 'receipt_sha256' => Maintenance.digest(receipt), 'identity' => identity)
+          if has_member
+            begin
+              reference['member_identity'] = member(body)
+            rescue Failure => error
+              reference['member_gap'] = error.message
+            end
+          end
+          reference
+        rescue Failure => error
+          root.merge('state' => 'incomplete', 'request_url' => request_url, 'reason' => error.message)
+        end
+      end
+      specifications.to_h { |phase, spec| [phase, spec ? bind(spec, references).merge('pair_reference_bytes_charged' => used) : { 'state' => 'not_requested', 'gaps' => [] }] }
+    rescue Failure, KeyError, TypeError, NoMethodError, ArgumentError => error
+      specifications.to_h { |phase, _| [phase, { 'state' => 'incomplete', 'gaps' => [error.is_a?(Failure) ? error.message : 'malformed_compiler_library_specification'] }] }
+    end
+
+    def bind(spec, references)
+      gaps = spec.fetch('gaps').dup
+      relevant = references.select { |ref| spec['inputs'].any? { |input| input.dig('lead', 'url') == ref['url'] } }
+      bindings = spec.fetch('inputs').map do |input|
+        next input unless input['state'] == 'reference_lead'
+        lead = input.fetch('lead'); reference = references.find { |ref| ref['url'] == lead['url'] }
+        state = 'compiler_library_publication_unavailable'
+        if reference && reference['state'] == 'collected'
+          published = lead['member'] ? reference['member_identity'] : reference['identity']
+          if published && published.all? { |key, value| input.fetch('identity')[key] == value }
+            state = lead['member'] ? 'published_aar_member_bytes_match' : 'published_library_bytes_match'
+          else
+            state = lead['member'] && !published ? reference.fetch('member_gap', 'compiler_library_member_unavailable') : 'compiler_library_published_bytes_differ'
+          end
+        else
+          state = reference&.fetch('reason') || state
+        end
+        verified = %w[published_aar_member_bytes_match published_library_bytes_match].include?(state)
+        if verified
+          candidates = relevant.select do |ref|
+            next false unless ref['state'] == 'collected'
+            identities = [ref['identity'], ref['member_identity']].compact
+            identities.any? { |identity| identity.all? { |key, value| input['identity'][key] == value } }
+          end.map { |ref| ref['component'] }.uniq
+          if candidates.size > 1
+            verified = false; state = 'compiler_library_published_owner_ambiguous'
+          end
+        end
+        gaps << state unless verified
+        input.merge('state' => state, 'verified' => verified, 'reference_sha256' => reference && Maintenance.digest(reference))
+      end
+      archives = spec.fetch('archives').map do |archive|
+        matches = bindings.select do |binding|
+          binding['verified'] && archive['compiler_input_paths'].include?(binding['path']) &&
+            binding.fetch('identity').slice('sha256', 'bytes') == archive.fetch('identity').slice('sha256', 'bytes')
+        end
+        components = matches.map { |binding| binding.fetch('lead').fetch('component') }.uniq
+        state = if components.size > 1 then 'compiler_library_archive_owner_ambiguous'
+                elsif components.empty? then 'compiler_library_archive_owner_unverified'
+                elsif archive.fetch('claims').any? { |claim| claim != components.first } then 'compiler_library_embedded_claim_conflict'
+                else 'published_library_archive_bytes_match'
+                end
+        gaps << state unless state == 'published_library_archive_bytes_match'
+        archive.merge('published_components' => components, 'publication_state' => state)
+      end
+      result = { 'state' => 'incomplete', 'scope' => 'explicit_input_publication_correspondence_not_resolver_graph_or_shading',
+        'requirements_sha256' => Maintenance.digest(spec), 'capture_sha256' => spec.fetch('capture_sha256'),
+        'invocations' => spec.fetch('invocations'), 'bindings' => bindings, 'archives' => archives,
+        'references' => relevant,
+        'gaps' => gaps.uniq.sort, 'coverage' => { 'inputs' => bindings.size, 'publication_leads' => bindings.count { |row| row['lead'] },
+          'verified_inputs' => bindings.count { |row| row['verified'] }, 'verified_archive_matches' => archives.count { |row| row['publication_state'] == 'published_library_archive_bytes_match' } },
+        'selected_classpath_proven' => false, 'adoption_authorized' => false, 'retirement_authorized' => false }
+      raise Failure, 'compiler_library_output_limit' if JSON.generate(result).bytesize > AssessmentClasspaths::MAX_TEXT
+      result
+    end
+  end
+end
