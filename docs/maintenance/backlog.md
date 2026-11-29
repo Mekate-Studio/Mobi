@@ -65,6 +65,13 @@ locally/with CI artifacts and publish only compact decision evidence.
    API-dump interpretation, preserving complete endpoint context, overloads and
    qualified reference leads. It retains dynamic service ownership and all
    unsupported formats as blockers; it does not establish retirement.
+
+   The [selected-artifact slice](evidence/2026-11-28-selected-artifact-provenance.md)
+   joins observed resolver scopes to exact archive/plugin byte identities. Its
+   paired replay binds 79 archives per phase; 689 scanned archives and two
+   compiler-plugin owners per phase remain unassigned. Continue those owner,
+   complete target-classpath and shaded-content gaps alongside source/catalog
+   coverage. No complete provenance or service-consumption claim is established.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine
