@@ -39,6 +39,11 @@ the same pair through seven batches and recovery without refetching completed
 publications. It verifies 255 inputs per phase and all 37 archive intersections;
 transport, unsupported/missing-input and broader assessment gaps remain explicit.
 
+The [fresh assessment and checksum transport correction](evidence/2026-11-29-archive-checksum-transport.md)
+record passing native phases and complete paired advisory requests, while broader
+coverage remains incomplete. The bounded checksum replay removes oversized byte
+reservations; missing sidecars and the request ceiling remain explicit gaps.
+
 Main adopted Toolchain 0.14.1 in [PR #134](https://github.com/Mekate-Studio/Mobi/pull/134),
 merge `fcc7fd9effd60d832a26f07a7e2d4dcccfc94ec7`. Kotlin/exporter 2.5.0-RC,
 Metro 1.5.0, platform floors and native behavior stayed fixed. The

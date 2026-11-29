@@ -122,7 +122,8 @@ module Maintenance
         path = component['group'].tr('.', '/') + '/' + component['name'] + '/' + component['version'] + '/' + component['name'] + '-' + component['version'] + '.jar.sha256'
         url = registry + '/' + path
         begin
-          body = http.get(url, json: false)
+          # A missing sidecar must reserve checksum bytes, not a full artifact.
+          body = http.get(url, json: false, max_bytes: AssessmentCompilerLibraries::MAX_CHECKSUM)
           checksum = body.strip[/\A([0-9a-fA-F]{64})(?:\s+[^\r\n]+)?\z/, 1]
           raise Failure, 'published_maven_checksum_missing' unless checksum
           matches = checksum.downcase == claim.fetch('identity').fetch('sha256')

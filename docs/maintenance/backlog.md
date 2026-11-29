@@ -101,6 +101,13 @@ locally/with CI artifacts and publish only compact decision evidence.
    failures, alongside eighteen unsupported/missing leads and wider graph,
    source/catalog gaps. Full-assessment recovery/approval is not inferred from
    this scoped publication result; manual new-release assessment stays gated.
+   The [fresh assessment/checksum correction](evidence/2026-11-29-archive-checksum-transport.md)
+   records passing native phases and complete advisory collection on current
+   main. Broader impact, catalog and provenance gaps still block recommendation.
+   The optional checksum replay charges 200,960 bytes within the actual remaining
+   allowance; missing sidecars and seven request-cap refusals stay incomplete.
+   Rerun the full automation after merge; neither this replay nor the earlier
+   packet authorizes adoption or manual release assessment.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine
