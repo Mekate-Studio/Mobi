@@ -1,0 +1,247 @@
+# frozen_string_literal: true
+
+require_relative 'assessment_compiler_libraries'
+require_relative 'run_store'
+
+module Maintenance
+  class AssessmentPublicationQueue
+    ASSESSMENT_REQUESTS = 384
+    ASSESSMENT_BYTES = 256 * 1024 * 1024
+    LIMITS = { 'batches' => 8, 'publications_per_batch' => 32, 'batch_bytes' => 32 * 1024 * 1024,
+      'requests' => 256, 'bytes' => 128 * 1024 * 1024, 'seconds' => 600 }.freeze
+    PAUSES = %w[provider_request_budget provider_total_byte_budget provider_deadline provider_retry_after_active provider_http_429
+      publication_request_budget publication_total_byte_budget publication_batch_byte_budget publication_deadline].freeze
+    attr_reader :pending_count, :path
+
+    def initialize(path:, binding:, now: nil, max_age_seconds: 86_400, batches: LIMITS['batches'])
+      @path = File.expand_path(path); @directory = File.dirname(@path); @binding = binding
+      @clock = now || -> { Time.now.utc }; @max_age = max_age_seconds; @batch_count = batches
+      raise Failure, 'invalid_publication_batch_count' unless batches.is_a?(Integer) && batches.between?(1, LIMITS['batches'])
+    end
+
+    def self.source_binding(root)
+      source = Source.new(root)
+      { 'source_sha256' => Maintenance.digest(source.files), 'git' => source.git_identity,
+        'policy_sha256' => Maintenance.file_sha(File.join(root, 'maintenance-policy.json')) }
+    end
+
+    def self.read(path)
+      raise Failure, 'unsafe_publication_checkpoint' unless File.realpath(File.dirname(path)) == File.dirname(path) && File.file?(path) && !File.symlink?(path) && File.size(path) <= AssessmentClasspaths::MAX_TEXT
+      data = JSON.parse(File.read(path))
+      raise Failure, 'publication_checkpoint_digest_mismatch' unless data['sha256'] == Maintenance.digest(data.reject { |key, _| key == 'sha256' })
+      data
+    rescue SystemCallError, JSON::ParserError
+      raise Failure, 'publication_checkpoint_unavailable'
+    end
+
+    def save
+      raise Failure, 'unsafe_publication_checkpoint' if File.symlink?(@path) || File.realpath(@directory) != @directory
+      @state['sha256'] = Maintenance.digest(@state.reject { |key, _| key == 'sha256' })
+      raise Failure, 'publication_checkpoint_size_limit' if JSON.generate(@state).bytesize > AssessmentClasspaths::MAX_TEXT
+      RunStore.atomic(@path, @state)
+    end
+
+    def read_body(receipt)
+      file = File.join(@directory, receipt.fetch('sha256') + '.body')
+      # Bound the read itself and reject symlink/FIFO replacement, including a
+      # change between checkpoint validation and later interpretation.
+      File.open(file, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |stream|
+        before = stream.stat
+        raise Failure, 'publication_body_changed' unless before.file? && before.size == receipt.fetch('bytes')
+        body = stream.read(receipt['bytes'] + 1)
+        after = stream.stat; current = File.lstat(file)
+        raise Failure, 'publication_body_changed' unless body && body.bytesize == receipt['bytes'] && Digest::SHA256.hexdigest(body) == receipt['sha256'] &&
+          [before.dev, before.ino, before.size, before.mtime, before.ctime] == [after.dev, after.ino, after.size, after.mtime, after.ctime] &&
+          !current.symlink? && current.dev == before.dev && current.ino == before.ino
+        body
+      end
+    rescue SystemCallError
+      raise Failure, 'publication_body_changed'
+    end
+
+    def validate
+      raise Failure, 'publication_checkpoint_binding_mismatch' unless @state['schema'] == 1 && @state['binding'] == @expected && @state['limits'] == LIMITS
+      raise Failure, 'publication_checkpoint_specs_changed' unless @state['specifications'] == @specifications
+      created = Time.iso8601(@state.fetch('created_at')); now = @clock.call
+      raise Failure, 'publication_checkpoint_expired_or_future' unless created <= now && now - created < LIMITS['seconds']
+      outer = @expected['assessment_deadline'] && Time.iso8601(@expected['assessment_deadline'])
+      raise Failure, 'publication_assessment_deadline' if outer && (now >= outer || outer - created > 2700)
+      urls = @groups.map(&:first)
+      raise Failure, 'invalid_publication_checkpoint_progress' unless @state['finished'].is_a?(Array) && @state['finished'].uniq == @state['finished'] && (@state['finished'] - urls).empty? && @state['batches'].is_a?(Array) && @state['batches'].size <= LIMITS['batches']
+      ledger = @state.fetch('ledger')
+      allowed = urls + urls.map { |url| url + '.sha256' }
+      raise Failure, 'invalid_publication_request_ledger' unless ledger.is_a?(Array) && ledger.size <= LIMITS['requests'] && ledger.all? do |entry|
+        allowed.include?(entry['url']) && [AssessmentCompilerLibraries::MAX_BODY, AssessmentCompilerLibraries::MAX_CHECKSUM].include?(entry['limit']) &&
+          entry['charged_bytes'].is_a?(Integer) && entry['charged_bytes'].between?(0, entry['limit']) && %w[reserved success failure].include?(entry['state'])
+      end
+      raise Failure, 'invalid_publication_aggregate_cost' unless @state['base_requests'].is_a?(Integer) && @state['base_requests'] >= 0 && @state['base_bytes'].is_a?(Integer) && @state['base_bytes'] >= 0 &&
+        @state['base_requests'] + ledger.size <= ASSESSMENT_REQUESTS && @state['base_bytes'] + charged <= ASSESSMENT_BYTES && charged <= LIMITS['bytes']
+      raise Failure, 'invalid_publication_response_set' unless @state['responses'].is_a?(Hash) && @state['responses'].size <= LIMITS['requests']
+      raise Failure, 'invalid_publication_throttles' unless @state['throttles'].is_a?(Hash) && @state['throttles'].all? { |host, stamp| AssessmentHTTP::HOSTS.include?(host) && Time.iso8601(stamp) }
+      @state['responses'].each do |url, response|
+        raise Failure, 'invalid_publication_response_url' unless allowed.include?(url) && ledger.any? { |entry| entry['url'] == url && entry['state'] == response['state'] }
+        stamp = Time.iso8601(response.fetch('retrieved_at'))
+        raise Failure, 'publication_response_stale_or_future' unless stamp <= now && now - stamp <= @max_age
+        if response['state'] == 'success'
+          receipt = response.fetch('receipt')
+          raise Failure, 'publication_receipt_mismatch' unless receipt['url'] == url && receipt['request_sha256'] == Maintenance.digest(nil) && receipt['retrieved_at'] == response['retrieved_at'] &&
+            receipt['transport_sha256'] == Maintenance.file_sha('/usr/bin/curl') && receipt['sha256'].to_s.match?(/\A[0-9a-f]{64}\z/) &&
+            receipt['bytes'].is_a?(Integer) && receipt['bytes'].between?(1, AssessmentCompilerLibraries::MAX_BODY) &&
+            ledger.any? { |entry| entry['url'] == url && entry['state'] == 'success' && entry['charged_bytes'] == receipt['bytes'] }
+          read_body(receipt)
+        else
+          raise Failure, 'invalid_publication_failure' unless response['state'] == 'failure' && response['reason'].is_a?(String) && response['reason'].bytesize <= 1024
+        end
+      end
+    rescue KeyError, TypeError, NoMethodError, ArgumentError
+      raise Failure, 'malformed_publication_checkpoint'
+    end
+
+    def self.resume(root, path, http: nil)
+      root = File.realpath(root); path = File.expand_path(path, root)
+      relative = path.delete_prefix(root + '/')
+      raise Failure, 'publication_resume_requires_owned_queue' unless relative.match?(%r{\A\.maintenance/release-assessments/[0-9a-f]{32}/evidence/publication-queue\.json\z})
+      data = read(path); binding = data.fetch('binding')
+      current = source_binding(root)
+      raise Failure, 'publication_resume_source_changed' unless current.all? { |key, value| binding[key] == value }
+      verify_file = lambda do |reference|
+        file = reference.fetch('file')
+        raise Failure, 'unsafe_publication_qualification_reference' unless file.match?(%r{\A\.maintenance/runs-release-assessment/[0-9a-f]{32}(?:\.result\.json|/steps/(?:baseline|candidate)-toolchain-mobile/assessment-provenance\.json)\z})
+        full = File.join(root, file)
+        raise Failure, 'publication_qualification_changed' unless File.file?(full) && !File.symlink?(full) && File.realpath(full) == full && File.size(full) <= AssessmentClasspaths::MAX_TEXT && Maintenance.file_sha(full) == reference.fetch('sha256')
+        JSON.parse(File.read(full))
+      end
+      qualification = verify_file.call(binding.fetch('qualification_result'))
+      unless qualification['state'] == 'checks_passed' && qualification.dig('binding', 'source_sha256') == current['source_sha256'] && qualification.dig('binding', 'git') == current['git']
+        raise Failure, 'publication_qualification_not_current_passed_pair'
+      end
+      prefix = binding.fetch('qualification_result').fetch('file').delete_suffix('.result.json')
+      binding.fetch('phase_provenance').each do |phase, reference|
+        raise Failure, 'publication_phase_path_mismatch' unless reference['file'] == prefix + '/steps/' + phase + '-toolchain-mobile/assessment-provenance.json'
+        spec = AssessmentCompilerLibraries.requirements(verify_file.call(reference))
+        raise Failure, 'publication_phase_specification_changed' unless spec == data.fetch('specifications').fetch(phase)
+      end
+      raise Failure, 'publication_resume_phase_coverage' unless binding.fetch('phase_provenance').keys.sort == %w[baseline candidate]
+      policy = JSON.parse(File.read(File.join(root, 'maintenance-policy.json')))
+      queue = new(path: path, binding: binding.reject { |key, _| %w[phase_specifications_sha256 registry].include?(key) },
+        max_age_seconds: policy.fetch('release_evidence_max_age_hours') * 3600)
+      http ||= AssessmentHTTP.new(File.dirname(path), max_requests: LIMITS['requests'], seconds: LIMITS['seconds'], max_total_bytes: LIMITS['bytes'])
+      results = queue.collect(http, data.fetch('specifications'))
+      raise Failure, 'publication_resume_source_changed' unless current == source_binding(root)
+      report = { 'schema' => 1, 'scope' => 'publication_recovery_not_full_assessment_or_advisory_renewal', 'state' => 'incomplete',
+        'phases' => results, 'provider_requests' => http.requests, 'adoption_authorized' => false, 'retirement_authorized' => false,
+        'assessment_prerequisite_complete' => false, 'old_packet_freshness_renewed' => false }
+      report['sha256'] = Maintenance.digest(report)
+      target = File.join(File.dirname(path), 'publication-recovery-' + SecureRandom.hex(8) + '.json')
+      RunStore.atomic(target, report)
+      report.slice('state', 'scope', 'sha256', 'provider_requests', 'adoption_authorized', 'assessment_prerequisite_complete').merge(
+        'result' => target, 'phases' => results.transform_values { |row| row.slice('coverage', 'publication_queue', 'gaps') })
+    end
+
+    def charged; @state.fetch('ledger').sum { |entry| entry.fetch('charged_bytes') }; end
+
+    def fetch(http, url, limit, cached_only: false)
+      remaining = LIMITS['seconds'] - (@clock.call - Time.iso8601(@state.fetch('created_at')))
+      remaining = [remaining, Time.iso8601(@expected['assessment_deadline']) - @clock.call].min if @expected['assessment_deadline']
+      raise Failure, 'publication_deadline' unless remaining > 10
+      if (response = @state['responses'][url])
+        raise Failure, response.fetch('reason') if response['state'] == 'failure'
+        receipt = response.fetch('receipt'); body = read_body(receipt)
+        raise Failure, 'provider_response_size' if body.bytesize > limit
+        http.receipts << receipt unless http.receipts.include?(receipt)
+        return body
+      end
+      raise Failure, 'publication_cached_response_missing' if cached_only
+      host = URI(url).host
+      until_time = @state.fetch('throttles')[host]
+      raise Failure, 'provider_retry_after_active' if until_time && Time.iso8601(until_time) > @clock.call
+      ledger = @state.fetch('ledger')
+      raise Failure, 'publication_request_budget' if ledger.size >= LIMITS['requests'] || @state['base_requests'] + ledger.size >= ASSESSMENT_REQUESTS
+      raise Failure, 'publication_total_byte_budget' if charged + limit > LIMITS['bytes'] || @state['base_bytes'] + charged + limit > ASSESSMENT_BYTES
+      raise Failure, 'publication_batch_byte_budget' if charged - @batch_start_bytes + limit > LIMITS['batch_bytes']
+      # Persist the worst-case cost before transport. A crash cannot erase an
+      # issued request or give a fresh process a new quota.
+      reservation = { 'url' => url, 'limit' => limit, 'charged_bytes' => limit, 'state' => 'reserved' }
+      ledger << reservation; save
+      begin
+        body = http.get(url, json: false, max_bytes: limit, seconds: remaining - 10)
+        receipt = http.receipts.reverse.find { |row| row['url'] == url && row['sha256'] == Digest::SHA256.hexdigest(body) }
+        raise Failure, 'publication_receipt_missing' unless receipt
+        reservation.merge!('state' => 'success', 'charged_bytes' => body.bytesize)
+        @state['responses'][url] = { 'state' => 'success', 'retrieved_at' => receipt.fetch('retrieved_at'), 'receipt' => receipt }
+        save; body
+      rescue Failure => error
+        reservation['state'] = 'failure'
+        unless PAUSES.include?(error.message)
+          @state['responses'][url] = { 'state' => 'failure', 'retrieved_at' => @clock.call.iso8601, 'reason' => error.message }
+        end
+        backoff = http.failures.reverse.find { |row| row['url'] == url && row['retry_after'] }&.fetch('retry_after')
+        @state['throttles'][host] = backoff if backoff
+        save; raise
+      end
+    end
+
+    def interpret(http, url, rows, cached_only: false)
+      AssessmentCompilerLibraries.reference(http, url, rows,
+        fetch: ->(target, limit) { fetch(http, target, limit, cached_only: cached_only) }, artifact_fallback: true)
+    rescue Failure => error
+      raise if cached_only && %w[publication_cached_response_missing publication_body_changed publication_receipt_mismatch].include?(error.message)
+      rows.first.fetch('lead').slice('component', 'extension', 'url').merge('state' => 'incomplete', 'reason' => error.message)
+    end
+
+    def collect(http, specifications)
+      raise Failure, 'publication_queue_directory_mismatch' unless File.realpath(@directory) == @directory && File.realpath(http.output) == @directory
+      AssessmentCompilerPlugins.artifact_url('group' => 'example', 'name' => 'registry-validation', 'version' => '1')
+      @specifications = specifications
+      @groups = AssessmentCompilerLibraries.publications(specifications)
+      @expected = @binding.merge('phase_specifications_sha256' => Maintenance.digest(specifications),
+        'registry' => ENV.fetch('KOTLIN_DEFAULT_MAVEN_CENTRAL_URL', 'https://repo.maven.apache.org/maven2'))
+      lock = @path + '.lock'
+      raise Failure, 'unsafe_publication_queue_lease' if File.symlink?(lock)
+      File.open(lock, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lease|
+        raise Failure, 'publication_queue_active' unless lease.flock(File::LOCK_EX | File::LOCK_NB)
+        @state = if File.exist?(@path) || File.symlink?(@path)
+                   self.class.read(@path)
+                 else
+                   { 'schema' => 1, 'binding' => @expected, 'limits' => LIMITS, 'specifications' => specifications,
+                     'created_at' => @clock.call.iso8601(6), 'base_requests' => http.requests, 'base_bytes' => http.charged_bytes,
+                     'finished' => [], 'ledger' => [], 'responses' => {}, 'batches' => [], 'throttles' => {} }
+                 end
+        validate
+        references = @groups.filter_map { |url, rows| interpret(http, url, rows, cached_only: true) if @state['finished'].include?(url) }
+        stop_reason = nil
+        @batch_count.times do
+          break if @state['finished'].size == @groups.size
+          if @state['batches'].size >= LIMITS['batches']
+            stop_reason = 'publication_batch_count_budget'; break
+          end
+          @batch_start_bytes = charged
+          batch = { 'started_at' => @clock.call.iso8601, 'attempted' => [] }; @state['batches'] << batch; save
+          @groups.reject { |url, _| @state['finished'].include?(url) }.take(LIMITS['publications_per_batch']).each do |url, rows|
+            batch['attempted'] << url; save
+            reference = interpret(http, url, rows)
+            if PAUSES.include?(reference['reason'])
+              stop_reason = reference['reason']; break
+            end
+            @state['finished'] << url; references << reference; save
+          end
+          break if stop_reason && stop_reason != 'publication_batch_byte_budget'
+          stop_reason = nil if stop_reason == 'publication_batch_byte_budget'
+        end
+        @pending_count = @groups.size - @state['finished'].size
+        stop_reason ||= 'publication_batch_yield' if @pending_count.positive?
+        references += @groups.reject { |url, _| @state['finished'].include?(url) }.map do |url, rows|
+          rows.first.fetch('lead').slice('component', 'extension', 'url').merge('state' => 'incomplete', 'reason' => stop_reason)
+        end
+        validate
+        cost = { 'state' => @pending_count.zero? ? 'exhausted' : 'paused', 'pending_publications' => @pending_count,
+          'finished_publications' => @state['finished'].size, 'batches' => @state['batches'].size, 'charged_requests' => @state['ledger'].size,
+          'charged_bytes' => charged, 'base_requests' => @state['base_requests'], 'base_bytes' => @state['base_bytes'],
+          'created_at' => @state['created_at'], 'limits' => LIMITS, 'checkpoint_sha256' => @state['sha256'], 'reason' => stop_reason }
+        specifications.to_h do |phase, spec|
+          [phase, spec ? AssessmentCompilerLibraries.bind(spec, references).merge('publication_queue' => cost) : { 'state' => 'not_requested', 'gaps' => [], 'publication_queue' => cost }]
+        end
+      end
+    end
+  end
+end

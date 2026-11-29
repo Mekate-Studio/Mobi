@@ -1,0 +1,297 @@
+# frozen_string_literal: true
+
+require_relative 'lib/assessment_publication_queue'
+require_relative 'assessment_cli'
+require_relative 'test_compiler_libraries'
+
+module PublicationQueueTest
+  MOD = Maintenance::AssessmentPublicationQueue
+  @tests = []
+  def self.test(name, &block); @tests << [name, block]; end
+  def self.assert(value); raise 'assertion failed' unless value; end
+  def self.reject(code = nil)
+    yield; raise 'Expected refusal'
+  rescue Maintenance::Failure => error
+    assert(error.message == code) if code
+  end
+  def self.spec(count = 40)
+    files = count.times.to_h { |i| [CompilerLibrariesTest.path("example/lib#{i}/1/lib#{i}-1.jar"), "unique body #{i}"] }
+    CompilerLibrariesTest.spec(CompilerLibrariesTest.provenance(files))
+  end
+  def self.pair(specification = spec); { 'baseline' => specification, 'candidate' => Marshal.load(Marshal.dump(specification)) }; end
+  def self.binding; { 'source_sha256' => 'a' * 64, 'qualification_result_sha256' => 'b' * 64 }; end
+  def self.fixture(count = 40)
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory); specs = pair(spec(count))
+      bodies = specs['baseline']['inputs'].to_h do |input|
+        component = input.fetch('lead').fetch('component'); i = component['name'].delete_prefix('lib')
+        [input['lead']['url'], "unique body #{i}"]
+      end
+      transport = ->(url) { url.end_with?('.sha256') ? Digest::SHA256.hexdigest(bodies.fetch(url.delete_suffix('.sha256'))) : bodies.fetch(url) }
+      yield directory, specs, transport
+    end
+  end
+  def self.http(directory, transport)
+    Maintenance::AssessmentHTTP.new(directory, max_requests: 384, transport: transport)
+  end
+  def self.queue(directory, **options)
+    MOD.new(path: File.join(directory, 'publication-queue.json'), binding: binding, **options)
+  end
+  def self.with_limits(values)
+    original = MOD::LIMITS; MOD.send(:remove_const, :LIMITS); MOD.const_set(:LIMITS, original.merge(values).freeze)
+    yield
+  ensure
+    MOD.send(:remove_const, :LIMITS); MOD.const_set(:LIMITS, original)
+  end
+  def self.reseal(path)
+    data = JSON.parse(File.read(path)); yield data
+    data['sha256'] = Maintenance.digest(data.reject { |key, _| key == 'sha256' }); Maintenance::RunStore.atomic(path, data)
+  end
+
+  test('HTTP per-response aggregate and cached limits preserve bounded reservations') do
+    Dir.mktmpdir do |directory|
+      client = Maintenance::AssessmentHTTP.new(directory, transport: ->(_url) { 'hello' }, max_total_bytes: 10)
+      url = 'https://repo.maven.apache.org/maven2/example.jar'
+      assert(client.get(url, json: false, max_bytes: 8) == 'hello' && client.charged_bytes == 5)
+      reject('provider_response_size') { client.get(url, json: false, max_bytes: 4) }
+      reject('provider_total_byte_budget') { client.get(url + '2', json: false, max_bytes: 8) }
+      assert(client.requests == 1 && client.charged_bytes == 5)
+      reject('provider_deadline') { client.get(url, seconds: 0) }
+    end
+  end
+
+  test('automatic batches advance beyond the first 32 and deduplicate both phases') do
+    fixture do |directory, specs, transport|
+      client = http(directory, transport); result = queue(directory).collect(client, specs)
+      assert(client.requests == 40)
+      result.each_value do |row|
+        assert(row['coverage']['verified_inputs'] == 40 && row['publication_queue']['batches'] == 2)
+        assert(row['publication_queue']['state'] == 'exhausted' && !row['adoption_authorized'])
+      end
+    end
+  end
+
+  test('resume validates raw bodies and keeps original receipt dates without refetching finished publications') do
+    fixture do |directory, specs, transport|
+      first = queue(directory, batches: 1).collect(http(directory, transport), specs)
+      assert(first['baseline']['coverage']['verified_inputs'] == 32 && first['baseline']['publication_queue']['pending_publications'] == 8)
+      original = first['baseline']['references'].select { |row| row['state'] == 'collected' }
+      client = http(directory, transport); resumed = queue(directory).collect(client, specs)
+      assert(client.requests == 8 && resumed['baseline']['coverage']['verified_inputs'] == 40)
+      assert(original.all? { |reference| resumed['baseline']['references'].include?(reference) })
+      assert(resumed['candidate']['publication_queue']['charged_requests'] == 40)
+    end
+  end
+
+  test('missing sidecars use bounded artifact bytes from the same registry') do
+    fixture(2) do |directory, specs, transport|
+      urls = []
+      client = http(directory, lambda do |url|
+        urls << url
+        raise Maintenance::Failure, 'provider_http_404' if url.end_with?('.sha256')
+        transport.call(url)
+      end)
+      result = queue(directory).collect(client, specs)['baseline']
+      assert(client.requests == 4 && result['coverage']['verified_inputs'] == 2)
+      assert(result['references'].all? { |row| row['authority'] == 'published_artifact_bytes' })
+      assert(urls.each_slice(2).all? { |before, after| before == after + '.sha256' })
+      assert(result['publication_queue']['charged_bytes'] < 9000)
+    end
+  end
+
+  test('an interrupted request keeps its reservation and unfinished publication for recovery') do
+    fixture(3) do |directory, specs, transport|
+      calls = 0
+      begin
+        queue(directory).collect(http(directory, ->(url) { calls += 1; raise Interrupt if calls == 3; transport.call(url) }), specs)
+        raise 'expected interruption'
+      rescue Interrupt
+        data = MOD.read(File.join(directory, 'publication-queue.json'))
+        assert(data['finished'].size == 2 && data['ledger'].size == 3 && data['ledger'].last['state'] == 'reserved')
+      end
+      client = http(directory, transport); result = queue(directory).collect(client, specs)['baseline']
+      assert(client.requests == 1 && result['coverage']['verified_inputs'] == 3 && result['publication_queue']['charged_requests'] == 4)
+    end
+  end
+
+  test('context phase registry and source identity drift refuse before provider calls') do
+    fixture(2) do |directory, specs, transport|
+      queue(directory, batches: 1).collect(http(directory, transport), specs)
+      client = http(directory, transport)
+      changed = MOD.new(path: File.join(directory, 'publication-queue.json'), binding: binding.merge('source_sha256' => 'c' * 64))
+      reject('publication_checkpoint_binding_mismatch') { changed.collect(client, specs) }
+      changed_specs = Marshal.load(Marshal.dump(specs)); changed_specs['candidate']['gaps'] << 'new gap'
+      reject('publication_checkpoint_binding_mismatch') { queue(directory).collect(client, changed_specs) }
+      assert(client.requests.zero?)
+    end
+  end
+
+  test('missing mutated or symlinked raw evidence earns no cached credit and makes no new request') do
+    fixture(40) do |directory, specs, transport|
+      queue(directory, batches: 1).collect(http(directory, transport), specs)
+      data = MOD.read(File.join(directory, 'publication-queue.json')); receipt = data['responses'].values.first['receipt']
+      file = File.join(directory, receipt['sha256'] + '.body'); original = File.binread(file)
+      File.binwrite(file, 'f' * original.bytesize)
+      client = http(directory, transport)
+      reject('publication_body_changed') { queue(directory).collect(client, specs) }
+      File.unlink(file); File.symlink('/etc/hosts', file)
+      reject('publication_body_changed') { queue(directory).collect(client, specs) }
+      assert(client.requests.zero?)
+    end
+  end
+
+  test('future stale and expired evidence cannot gain a fresh resume deadline') do
+    fixture(2) do |directory, specs, transport|
+      now = Time.now.utc
+      queue(directory, now: -> { now }).collect(http(directory, transport), specs)
+      client = http(directory, transport)
+      reject('publication_checkpoint_expired_or_future') { queue(directory, now: -> { now + 601 }).collect(client, specs) }
+      reject('publication_response_stale_or_future') { queue(directory, now: -> { now + 2 }, max_age_seconds: 1).collect(client, specs) }
+      reject('publication_checkpoint_expired_or_future') { queue(directory, now: -> { now - 2 }).collect(client, specs) }
+      assert(client.requests.zero?)
+    end
+  end
+
+  test('replacement after initial validation refuses before network without an unbounded read') do
+    fixture(40) do |directory, specs, transport|
+      queue(directory, batches: 1).collect(http(directory, transport), specs)
+      data = MOD.read(File.join(directory, 'publication-queue.json'))
+      receipt = data['responses'].values.first['receipt']; file = File.join(directory, receipt['sha256'] + '.body')
+      client = http(directory, transport); resumed = queue(directory)
+      resumed.define_singleton_method(:validate) do
+        super()
+        File.truncate(file, 64 * 1024 * 1024)
+      end
+      reject('publication_body_changed') { resumed.collect(client, specs) }
+      assert(client.requests.zero?)
+    end
+  end
+
+  test('the original outer assessment deadline also survives restart') do
+    fixture(2) do |directory, specs, transport|
+      now = Time.now.utc; context = binding.merge('assessment_deadline' => (now + 20).iso8601(6))
+      path = File.join(directory, 'publication-queue.json')
+      MOD.new(path: path, binding: context, now: -> { now }).collect(http(directory, transport), specs)
+      client = http(directory, transport)
+      reject('publication_assessment_deadline') { MOD.new(path: path, binding: context, now: -> { now + 21 }).collect(client, specs) }
+      assert(client.requests.zero?)
+    end
+  end
+
+  test('stored progress flags cannot fabricate cached responses') do
+    fixture(40) do |directory, specs, transport|
+      queue(directory, batches: 1).collect(http(directory, transport), specs)
+      file = File.join(directory, 'publication-queue.json')
+      reseal(file) { |data| data['finished'] = Maintenance::AssessmentCompilerLibraries.publications(specs).map(&:first) }
+      client = http(directory, transport)
+      reject('publication_cached_response_missing') { queue(directory).collect(client, specs) }
+      assert(client.requests.zero?)
+    end
+  end
+
+  test('queue lease and unsafe checkpoint reject concurrent or unowned writes') do
+    fixture(2) do |directory, specs, transport|
+      lock = File.join(directory, 'publication-queue.json.lock')
+      File.open(lock, File::RDWR | File::CREAT, 0o600) do |lease|
+        lease.flock(File::LOCK_EX | File::LOCK_NB)
+        reject('publication_queue_active') { queue(directory).collect(http(directory, transport), specs) }
+      end
+      File.symlink('/etc/hosts', File.join(directory, 'publication-queue.json'))
+      reject('unsafe_publication_checkpoint') { queue(directory).collect(http(directory, transport), specs) }
+    end
+  end
+
+  test('cumulative request and batch ceilings stay spent across resume') do
+    with_limits('requests' => 3, 'publications_per_batch' => 2) do
+      fixture(5) do |directory, specs, transport|
+        result = queue(directory).collect(http(directory, transport), specs)['baseline']
+        assert(result['publication_queue']['pending_publications'] == 2 && result['publication_queue']['charged_requests'] == 3)
+        client = http(directory, transport); again = queue(directory).collect(client, specs)['baseline']
+        assert(client.requests.zero? && again['publication_queue']['charged_requests'] == 3)
+      end
+    end
+  end
+
+  test('Retry-After persists across process restart without artifact fallback') do
+    fixture(2) do |directory, specs, transport|
+      client = nil
+      client = http(directory, lambda do |url|
+        client.failures << { 'url' => url, 'retry_after' => (Time.now.utc + 60).iso8601 }
+        raise Maintenance::Failure, 'provider_http_429'
+      end)
+      result = queue(directory).collect(client, specs)['baseline']
+      assert(client.requests == 1 && result['publication_queue']['pending_publications'] == 2)
+      resumed = http(directory, transport); queue(directory).collect(resumed, specs)
+      assert(resumed.requests.zero?)
+    end
+  end
+
+  test('security keeps both advisory phases ahead of queue work and defers optional leads when paused') do
+    fixture(3) do |directory, specs, transport|
+      calls = []
+      client = http(directory, lambda do |url, payload = nil|
+        calls << url
+        payload ? JSON.generate('results' => payload['queries'].map { {} }) : transport.call(url)
+      end)
+      inputs = specs.each_with_index.to_h do |(phase, specification), index|
+        [phase, { 'queries' => specification['inputs'].map { |input| Maintenance::AssessmentCompilerLibraries.query(input['lead']['component']) } + [{ 'commit' => (index.zero? ? 'a' : 'b') * 40 }],
+          'origins' => {}, 'library_requirements' => specification, 'archive_claims' => [{ 'component' => { 'group' => 'other', 'name' => 'optional', 'version' => '1' }, 'identity' => CompilerLibrariesTest.identity }] }]
+      end
+      with_limits('publications_per_batch' => 1) do
+        receipts = Maintenance::AssessmentSecurity.collect_pair(client, inputs, publication_queue: queue(directory, batches: 1))
+        assert(calls.first(2).all? { |url| url.end_with?('querybatch') })
+        assert(receipts.values.all? { |row| row['advisory_state'] == 'complete' && row['reasons'].include?('archive_references_deferred_for_publications') })
+        assert(calls.none? { |url| url.include?('/optional/') })
+      end
+    end
+  end
+
+  test('owned recovery revalidates qualified source and phase files and produces only a scoped result') do
+    fixture(3) do |directory, specs, transport|
+      root = File.join(directory, 'repo'); FileUtils.mkdir_p(root)
+      system('/usr/bin/git', '-C', root, 'init', '-q') || raise('fixture git init failed')
+      File.write(File.join(root, '.gitignore'), ".maintenance/\n")
+      File.write(File.join(root, 'maintenance-policy.json'), JSON.generate('release_evidence_max_age_hours' => 24))
+      context = MOD.source_binding(root)
+      id = 'a' * 32; prefix = '.maintenance/runs-release-assessment/' + id
+      qualification = { 'state' => 'checks_passed', 'binding' => context.slice('source_sha256', 'git') }
+      FileUtils.mkdir_p(File.dirname(File.join(root, prefix)))
+      Maintenance::RunStore.atomic(File.join(root, prefix + '.result.json'), qualification)
+      context['qualification_result'] = { 'file' => prefix + '.result.json', 'sha256' => Maintenance.file_sha(File.join(root, prefix + '.result.json')) }
+      context['phase_provenance'] = {}
+      specs = specs.to_h do |phase, _spec|
+        paths = 3.times.to_h { |i| [CompilerLibrariesTest.path("example/lib#{i}/1/lib#{i}-1.jar"), "unique body #{i}"] }
+        data = CompilerLibrariesTest.provenance(paths)
+        file = prefix + '/steps/' + phase + '-toolchain-mobile/assessment-provenance.json'
+        FileUtils.mkdir_p(File.dirname(File.join(root, file)))
+        Maintenance::RunStore.atomic(File.join(root, file), data)
+        context['phase_provenance'][phase] = { 'file' => file, 'sha256' => Maintenance.file_sha(File.join(root, file)) }
+        [phase, Maintenance::AssessmentCompilerLibraries.requirements(data)]
+      end
+      evidence = File.join(root, '.maintenance/release-assessments', 'b' * 32, 'evidence'); FileUtils.mkdir_p(evidence)
+      path = File.join(evidence, 'publication-queue.json')
+      with_limits('publications_per_batch' => 1) do
+        MOD.new(path: path, binding: context, batches: 1).collect(http(evidence, transport), specs)
+        client = http(evidence, transport); result = MOD.resume(root, path, http: client)
+        assert(client.requests == 2 && result['state'] == 'incomplete' && !result['assessment_prerequisite_complete'])
+        assert(result['scope'] == 'publication_recovery_not_full_assessment_or_advisory_renewal')
+        original = File.binread(File.join(root, prefix + '.result.json'))
+        File.write(File.join(root, 'authored.txt'), 'source changed')
+        blocked = http(evidence, transport)
+        reject('publication_resume_source_changed') { MOD.resume(root, path, http: blocked) }
+        assert(blocked.requests.zero? && original == File.binread(File.join(root, prefix + '.result.json')))
+      end
+    end
+  end
+
+  if $PROGRAM_NAME == __FILE__
+    failures = 0
+    @tests.each do |name, block|
+      block.call; puts "PASS #{name}"
+    rescue StandardError => error
+      failures += 1; warn "FAIL #{name}: #{error.message}\n#{error.backtrace.first(3).join("\n")}"
+    end
+    puts "#{@tests.size} publication-queue contracts, #{failures} failures"
+    exit(failures.zero? ? 0 : 1)
+  end
+end

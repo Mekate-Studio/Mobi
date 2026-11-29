@@ -34,6 +34,11 @@ independently verifies 45 explicit input files per retained phase, including
 archive matches. Budget/provider, unsupported-input and wider graph gaps remain;
 this scoped result does not close the assessment prerequisite or renew approval.
 
+The [publication queue stage](evidence/2026-11-29-publication-queue.md) advances
+the same pair through seven batches and recovery without refetching completed
+publications. It verifies 255 inputs per phase and all 37 archive intersections;
+transport, unsupported/missing-input and broader assessment gaps remain explicit.
+
 Main adopted Toolchain 0.14.1 in [PR #134](https://github.com/Mekate-Studio/Mobi/pull/134),
 merge `fcc7fd9effd60d832a26f07a7e2d4dcccfc94ec7`. Kotlin/exporter 2.5.0-RC,
 Metro 1.5.0, platform floors and native behavior stayed fixed. The

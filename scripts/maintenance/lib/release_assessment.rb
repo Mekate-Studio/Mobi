@@ -14,13 +14,14 @@ module Maintenance
   class AssessmentHTTP
     HOSTS = %w[api.github.com kotlinlang.org youtrack.jetbrains.com api.osv.dev packages.jetbrains.team repo.maven.apache.org maven-central.storage-download.googleapis.com dl.google.com].freeze
     MAX_BYTES = 8 * 1024 * 1024
-    attr_reader :receipts, :requests, :failures
+    attr_reader :receipts, :requests, :failures, :output, :charged_bytes
 
-    def initialize(output, token: nil, max_requests: 128, seconds: 2700, transport: nil)
+    def initialize(output, token: nil, max_requests: 128, seconds: 2700, transport: nil, max_total_bytes: 256 * 1024 * 1024)
       @output, @token, @max_requests = output, token, max_requests
       @deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
       @transport = transport || method(:request)
       @receipts, @requests, @cache, @failures, @backoff = [], 0, {}, [], {}
+      @charged_bytes, @max_total_bytes = 0, max_total_bytes
     end
 
     def remaining_seconds
@@ -36,14 +37,14 @@ module Maintenance
       end
       headers << 'Content-Type: application/json' if payload
       extra = payload ? ['--data-binary', JSON.generate(payload)] : []
-      remaining = @deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      remaining = [@deadline, @request_deadline || @deadline].min - Process.clock_gettime(Process::CLOCK_MONOTONIC)
       raise Failure, 'provider_deadline' unless remaining.positive?
       out = nil; status = nil; response_headers = ''
       Dir.mktmpdir('transport-', @output) do |temp|
         header_file = File.join(temp, 'headers')
         out, _err, status = Open3.capture3({ 'PATH' => '/usr/bin:/bin', 'LC_ALL' => 'C' }, '/usr/bin/curl', '--disable',
           '--proto', '=https', '--tlsv1.2', '--silent', '--show-error', '--connect-timeout', [remaining, 10].min.to_s, '--max-time', [remaining, 30].min.to_s,
-          '--max-filesize', MAX_BYTES.to_s, '--header', '@-', '--dump-header', header_file, '--write-out', "\n%{http_code}", *extra, url,
+          '--max-filesize', (@request_limit || MAX_BYTES).to_s, '--header', '@-', '--dump-header', header_file, '--write-out', "\n%{http_code}", *extra, url,
           stdin_data: headers.join("\n") + "\n", unsetenv_others: true)
         response_headers = File.binread(header_file, 64 * 1024) if File.file?(header_file)
       end
@@ -63,8 +64,8 @@ module Maintenance
       body
     end
 
-    def get(url, json: true)
-      body = fetch(url)
+    def get(url, json: true, max_bytes: MAX_BYTES, seconds: nil)
+      body = fetch(url, nil, max_bytes: max_bytes, seconds: seconds)
       json ? JSON.parse(body) : body
     rescue JSON::ParserError
       raise Failure, 'provider_malformed_json'
@@ -77,17 +78,27 @@ module Maintenance
         'response_sha256' => Digest::SHA256.hexdigest(body) }
     end
 
-    def fetch(url, payload = nil)
+    def fetch(url, payload = nil, max_bytes: MAX_BYTES, seconds: nil)
+      raise Failure, 'invalid_provider_response_limit' unless max_bytes.is_a?(Integer) && max_bytes.positive? && max_bytes <= MAX_BYTES
+      raise Failure, 'provider_deadline' if seconds && (!seconds.is_a?(Numeric) || !seconds.finite? || seconds <= 0)
       uri = URI(url)
       raise Failure, 'Unsupported assessment URL' unless uri.scheme == 'https' && HOSTS.include?(uri.host) && !uri.userinfo && !uri.fragment && [nil, 443].include?(uri.port)
       key = [url, Maintenance.digest(payload)]
-      return @cache.fetch(key) if @cache.key?(key)
+      if @cache.key?(key)
+        raise Failure, 'provider_response_size' if @cache.fetch(key).bytesize > max_bytes
+        return @cache.fetch(key)
+      end
       raise Failure, 'provider_retry_after_active' if @backoff[uri.host] && @backoff[uri.host] > Time.now.utc
       raise Failure, 'provider_request_budget' if @requests >= @max_requests
       raise Failure, 'provider_deadline' if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @deadline
+      raise Failure, 'provider_total_byte_budget' if @charged_bytes + max_bytes > @max_total_bytes
+      @request_limit = max_bytes
+      @request_deadline = seconds && Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
       @requests += 1
+      @charged_bytes += max_bytes
       body = payload ? @transport.call(url, payload) : @transport.call(url)
-      raise Failure, 'provider_response_size' unless body.is_a?(String) && body.bytesize <= MAX_BYTES
+      raise Failure, 'provider_response_size' unless body.is_a?(String) && body.bytesize <= max_bytes
+      @charged_bytes -= max_bytes - body.bytesize
       sha = Digest::SHA256.hexdigest(body)
       File.binwrite(File.join(@output, sha + '.body'), body)
       @receipts << { 'url' => url, 'retrieved_at' => Time.now.utc.iso8601, 'sha256' => sha, 'bytes' => body.bytesize, 'request_sha256' => Maintenance.digest(payload),
@@ -105,6 +116,8 @@ module Maintenance
         'retrieved_at' => Time.now.utc.iso8601, 'reason' => error.message,
         'retry_after' => uri && @backoff[uri.host]&.iso8601 }
       raise
+    ensure
+      @request_limit = @request_deadline = nil
     end
   end
 

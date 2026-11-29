@@ -83,14 +83,63 @@ module Maintenance
       raise Failure, 'library_aar_inspection_unavailable'
     end
 
-    def collect_pair(http, specifications)
+    def publications(specifications)
+      raise Failure, 'compiler_library_phase_limit' if specifications.size > 2
+      raise Failure, 'compiler_library_text_limit' if JSON.generate(specifications).bytesize > AssessmentClasspaths::MAX_TEXT
+      leads = specifications.compact.values.flat_map { |spec| spec.fetch('inputs').select { |input| input['state'] == 'reference_lead' } }
+      leads.each do |input|
+        raise Failure, 'compiler_library_reference_lead_changed' unless input.fetch('lead') == lead(input.fetch('path'))
+        AssessmentOwnership.identity!(input.fetch('identity'))
+      end
+      leads.group_by { |input| input.fetch('lead').fetch('url') }.sort_by { |url, rows| [rows.map { |row| row.fetch('priority') }.min, url] }
+    end
+
+    def reference(http, url, rows, fetch:, artifact_fallback: false)
+      root = rows.first.fetch('lead').slice('component', 'extension', 'url')
+      needs_member = rows.any? { |row| row.dig('lead', 'member') }
+      full_body = needs_member
+      request_url = needs_member ? url : url + '.sha256'
+      begin
+        body = fetch.call(request_url, needs_member ? MAX_BODY : MAX_CHECKSUM)
+        unless needs_member
+          checksum = body.strip.match(/\A([0-9a-fA-F]{64})(?:[ \t]+(\*?[A-Za-z0-9_.+\-]+))?\z/)
+          unless checksum && (!checksum[2] || checksum[2].delete_prefix('*') == url.split('/').last)
+            raise Failure, 'compiler_library_sha256_unavailable'
+          end
+        end
+      rescue Failure => error
+        # A missing checksum can be replaced by the artifact at this exact
+        # registry. Throttling/deadline/budget failures never trigger a retry.
+        alternatives = %w[provider_http_404 provider_http_410 provider_response_size compiler_library_sha256_unavailable]
+        raise unless artifact_fallback && !needs_member && alternatives.include?(error.message)
+        request_url = url; full_body = true; body = fetch.call(url, MAX_BODY)
+      end
+      raise Failure, 'compiler_library_reference_body_limit' unless body.is_a?(String) && body.bytesize.positive? && body.bytesize <= MAX_BODY
+      sha = Digest::SHA256.hexdigest(body)
+      receipt = http.receipts.find { |row| row['url'] == request_url && row['sha256'] == sha && row['bytes'] == body.bytesize && row['request_sha256'] == Maintenance.digest(nil) }
+      raise Failure, 'compiler_library_reference_receipt_missing' unless receipt
+      identity = full_body ? { 'sha256' => sha, 'bytes' => body.bytesize } : { 'sha256' => checksum[1].downcase }
+      result = root.merge('state' => 'collected', 'authority' => full_body ? 'published_artifact_bytes' : 'published_sha256_sidecar',
+        'request_url' => request_url, 'retrieved_at' => receipt.fetch('retrieved_at'), 'receipt_sha256' => Maintenance.digest(receipt), 'identity' => identity)
+      if needs_member
+        begin
+          result['member_identity'] = member(body)
+        rescue Failure => error
+          result['member_gap'] = error.message
+        end
+      end
+      result
+    end
+
+    def collect_pair(http, specifications, queue: nil)
+      return queue.collect(http, specifications) if queue
       raise Failure, 'compiler_library_phase_limit' if specifications.size > 2
       specs = specifications.compact
       raise Failure, 'compiler_library_text_limit' if JSON.generate(specs).bytesize > AssessmentClasspaths::MAX_TEXT
       leads = specs.values.flat_map { |spec| spec.fetch('inputs').select { |input| input['state'] == 'reference_lead' } }
       # Publications shared by direct AARs and extracted members are fetched
       # once. Unassigned selected-byte intersections precede other inputs.
-      groups = leads.group_by { |input| input.fetch('lead').fetch('url') }.sort_by { |url, rows| [rows.map { |row| row.fetch('priority') }.min, url] }
+      groups = publications(specifications)
       used = 0
       references = groups.each_with_index.map do |(url, rows), index|
         root = rows.first.fetch('lead').slice('component', 'extension', 'url')
@@ -99,35 +148,15 @@ module Maintenance
         begin
           raise Failure, 'compiler_library_publication_budget' if index >= MAX_PUBLICATIONS
           raise Failure, 'compiler_library_reference_byte_budget' if used + MAX_BODY > MAX_BYTES
-          body = nil
-          begin
-            body = http.get(request_url, json: false)
-          ensure
-            used += body ? body.bytesize : MAX_BODY
-          end
-          raise Failure, 'compiler_library_reference_body_limit' unless body.is_a?(String) && body.bytesize.positive? && body.bytesize <= MAX_BODY
-          sha = Digest::SHA256.hexdigest(body)
-          receipt = http.receipts.find { |row| row['url'] == request_url && row['sha256'] == sha && row['bytes'] == body.bytesize && row['request_sha256'] == Maintenance.digest(nil) }
-          raise Failure, 'compiler_library_reference_receipt_missing' unless receipt
-          identity = if has_member
-                       { 'sha256' => sha, 'bytes' => body.bytesize }
-                     else
-                       checksum = body.strip.match(/\A([0-9a-fA-F]{64})(?:[ \t]+(\*?[A-Za-z0-9_.+\-]+))?\z/) if body.bytesize <= MAX_CHECKSUM
-                       unless checksum && (!checksum[2] || checksum[2].delete_prefix('*') == url.split('/').last)
-                         raise Failure, 'compiler_library_sha256_unavailable'
-                       end
-                       { 'sha256' => checksum[1].downcase }
-                     end
-          reference = root.merge('state' => 'collected', 'authority' => has_member ? 'published_artifact_bytes' : 'published_sha256_sidecar',
-            'request_url' => request_url, 'retrieved_at' => receipt.fetch('retrieved_at'), 'receipt_sha256' => Maintenance.digest(receipt), 'identity' => identity)
-          if has_member
+          fetch = lambda do |target, limit|
+            body = nil
             begin
-              reference['member_identity'] = member(body)
-            rescue Failure => error
-              reference['member_gap'] = error.message
+              body = http.get(target, json: false, max_bytes: limit)
+            ensure
+              used += body ? body.bytesize : MAX_BODY
             end
           end
-          reference
+          reference(http, url, rows, fetch: fetch)
         rescue Failure => error
           root.merge('state' => 'incomplete', 'request_url' => request_url, 'reason' => error.message)
         end

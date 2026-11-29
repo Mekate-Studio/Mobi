@@ -155,13 +155,13 @@ module Maintenance
       collect_phases(http, { 'single' => inputs }, now: now).fetch('single')
     end
 
-    def collect_pair(http, inputs, now: nil)
+    def collect_pair(http, inputs, now: nil, publication_queue: nil)
       raise Failure, 'Expected baseline and candidate security phases' unless
         inputs.is_a?(Hash) && inputs.size == 2 && %w[baseline candidate].all? { |phase| inputs.key?(phase) }
-      collect_phases(http, %w[baseline candidate].to_h { |phase| [phase, inputs.fetch(phase)] }, now: now)
+      collect_phases(http, %w[baseline candidate].to_h { |phase| [phase, inputs.fetch(phase)] }, now: now, publication_queue: publication_queue)
     end
 
-    def collect_phases(http, inputs, now:)
+    def collect_phases(http, inputs, now:, publication_queue: nil)
       # Complete both query sets before optional byte-reference requests can
       # consume the shared budget. Keep the original per-phase batch packets.
       pending = inputs.transform_values { |input| query_receipt(http, input, now: now) }
@@ -179,7 +179,7 @@ module Maintenance
         receipt['advisory_state'] = receipt['reasons'].empty? ? 'complete' : 'incomplete'
       end
       plugin_owners = AssessmentCompilerPlugins.collect_pair(http, inputs.transform_values { |input| input['plugin_requirements'] })
-      library_owners = AssessmentCompilerLibraries.collect_pair(http, inputs.transform_values { |input| input['library_requirements'] })
+      library_owners = AssessmentCompilerLibraries.collect_pair(http, inputs.transform_values { |input| input['library_requirements'] }, queue: publication_queue)
       # Every phase now has an advisory result, even if a checksum budget or
       # provider failure leaves the broader provenance assessment incomplete.
       pending.to_h do |phase, (receipt, _ids)|
@@ -199,7 +199,11 @@ module Maintenance
           { 'path' => binding['path'], 'identity' => binding['identity'], 'query_sha256' => digest,
             'advisory_state' => receipt['advisory_state'], 'reference_sha256' => binding['reference_sha256'] }
         end
-        receipt['byte_references'] = byte_references(http, inputs.fetch(phase).fetch('archive_claims', []))
+        receipt['byte_references'] = if publication_queue && publication_queue.pending_count != 0
+          { 'references' => [], 'gaps' => ['archive_references_deferred_for_publications'], 'selected_classpath_proven' => false }
+        else
+          byte_references(http, inputs.fetch(phase).fetch('archive_claims', []))
+        end
         receipt['reasons'].concat(receipt['byte_references']['gaps'])
         receipt['reasons'] = receipt['reasons'].uniq.sort
         receipt['state'] = receipt['reasons'].empty? ? 'provider_complete' : 'incomplete'

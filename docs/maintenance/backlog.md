@@ -94,6 +94,13 @@ locally/with CI artifacts and publish only compact decision evidence.
    deferred publications, unsupported native/nested inputs, complete runtime
    graphs, shading and source/catalog gaps remain. Continue automation; this
    does not renew the old packet or authorize manual new-release assessment.
+   The [publication queue slice](evidence/2026-11-29-publication-queue.md)
+   removes repeated first-batch deferral: its bound paired recovery finishes
+   197 publication URLs over seven batches, verifying 255 inputs per phase and
+   all 37 archive intersections. Five inputs remain unverified after transport
+   failures, alongside eighteen unsupported/missing leads and wider graph,
+   source/catalog gaps. Full-assessment recovery/approval is not inferred from
+   this scoped publication result; manual new-release assessment stays gated.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine

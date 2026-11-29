@@ -5,6 +5,7 @@ require_relative '../lib/recovery'
 require_relative '../lib/upgrade_graph'
 require_relative '../lib/advisory_review'
 require_relative '../lib/assessment_security'
+require_relative '../lib/assessment_publication_queue'
 
 module Maintenance
   module AssessmentPatch
@@ -87,7 +88,7 @@ module Maintenance
       FileUtils.mkdir_p(parent)
       host_path = File.join(parent, Maintenance.digest(host) + '.json')
       RunStore.atomic(host_path, host)
-      @code_files = [__FILE__, host_path] + %w[assessment_check.rb assessment_provenance.py assessment_library_member.py kotlin_check.rb lib/kotlin_evidence.rb lib/build_inputs.rb lib/assessment_ownership.rb lib/assessment_compiler_plugins.rb lib/assessment_classpaths.rb lib/assessment_compiler_libraries.rb adapters/delegated_resolution.gradle adapters/kotlin_resources.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
+      @code_files = [__FILE__, host_path] + %w[assessment_check.rb assessment_provenance.py assessment_library_member.py kotlin_check.rb lib/kotlin_evidence.rb lib/build_inputs.rb lib/assessment_ownership.rb lib/assessment_compiler_plugins.rb lib/assessment_classpaths.rb lib/assessment_compiler_libraries.rb lib/assessment_publication_queue.rb adapters/delegated_resolution.gradle adapters/kotlin_resources.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files << '/usr/bin/python3' if File.executable?('/usr/bin/python3')
       @plan = { 'schema' => 1, 'id' => 'release-assessment-mobile', 'scope' => 'local_development_candidate_assessment',
         'resource_types' => %w[filesystem process-group kotlin-native], 'phase_workspace_retention' => 'evidence_only',
@@ -163,6 +164,7 @@ module Maintenance
     def self.security(root, _source, store, result, http:)
       return { 'state' => 'incomplete', 'gaps' => ['passing_resolution_pair_unavailable'] } unless result['state'] == 'checks_passed'
       id = result.fetch('run_id')
+      phase_evidence = {}
       phase_inputs = %w[baseline candidate].to_h do |phase|
         control = File.join(store.path(id), 'steps', phase + '-toolchain-mobile')
         check = JSON.parse(File.read(File.join(control, 'check.json')))
@@ -178,13 +180,21 @@ module Maintenance
         end
         graphs = read.call('resolved-graphs')
         provenance = read.call('assessment-provenance')
+        phase_evidence[phase] = { 'file' => File.join(control, evidence.fetch('assessment-provenance').fetch('file')).delete_prefix(root + '/'),
+          'sha256' => evidence.fetch('assessment-provenance').fetch('sha256') }
         owners = provenance.fetch('owner_inputs', {})
         authority = AssessmentCompilerPlugins.authority(http, owners['toolchain_version']) if owners['effective_settings']
         inputs = AssessmentSecurity.queries(graphs, provenance, plugin_authority: authority)
         [phase, inputs.merge('graph_sha256' => Maintenance.digest(graphs), 'provenance_sha256' => Maintenance.digest(provenance))]
       end
       policy = JSON.parse(File.read(File.join(root, 'maintenance-policy.json')))
-      receipts = AssessmentSecurity.collect_pair(http, phase_inputs)
+      context = AssessmentPublicationQueue.source_binding(root).merge(
+        'assessment_deadline' => (Time.now.utc + [http.remaining_seconds, 2700].min).iso8601(6),
+        'qualification_result' => { 'file' => store.path(id, '.result.json').delete_prefix(root + '/'), 'sha256' => Maintenance.file_sha(store.path(id, '.result.json')) },
+        'phase_provenance' => phase_evidence, 'phase_inputs_sha256' => Maintenance.digest(phase_inputs))
+      queue = AssessmentPublicationQueue.new(path: File.join(http.output, 'publication-queue.json'), binding: context,
+        max_age_seconds: policy.fetch('release_evidence_max_age_hours') * 3600)
+      receipts = AssessmentSecurity.collect_pair(http, phase_inputs, publication_queue: queue)
       summaries = %w[baseline candidate].to_h do |phase|
         receipt = receipts.fetch(phase)
         path = File.join(store.path(id), 'assessment-advisories-' + phase + '.json')
