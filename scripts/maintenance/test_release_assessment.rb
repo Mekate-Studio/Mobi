@@ -512,9 +512,10 @@ module ReleaseAssessmentTest
       File.write(File.join(cache, 'gradle/mobi-delegated-evidence/build.json'), JSON.generate(BuildInputsTest.delegated))
       File.write(File.join(control, 'effective-settings.json'), JSON.generate('shared-core' => { 'settings' => { 'kotlin' => { 'version' => '2.4.10' } } }))
       check = Maintenance::AssessmentCheck.allocate
-      { work: work, cache: cache, control: control, env: { 'HOME' => home }, report: {} }.each { |name, value| check.instance_variable_set('@' + name.to_s, value) }
+      { work: work, cache: cache, control: control, env: { 'HOME' => home }, version: '0.12.2', report: { 'toolchain_version' => '0.12.2' } }.each { |name, value| check.instance_variable_set('@' + name.to_s, value) }
       result = check.capture_owner_inputs
       assert(result['state'] == 'collected' && result['invocations'].size == 15 && !result['complete_target_graph'])
+      assert(result['toolchain_version'] == '0.12.2' && result['effective_settings_sha256'] == Maintenance.digest(result['effective_settings']))
       assert(result['selected_plugin_artifacts']['{cache}/selected.jar']['sha256'] == Maintenance.file_sha(File.join(cache, 'selected.jar')))
       File.write(trace_path, JSON.generate(trace).gsub('2.4.10', '2.4.20') + "\n")
       assert(check.capture_owner_inputs['state'] == 'incomplete')

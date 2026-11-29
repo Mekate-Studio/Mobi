@@ -4,12 +4,13 @@ require_relative 'advisory_review'
 require_relative 'upgrade_graph'
 require_relative 'build_inputs'
 require_relative 'assessment_ownership'
+require_relative 'assessment_compiler_plugins'
 
 module Maintenance
   module AssessmentSecurity
     module_function
 
-    def queries(graphs, provenance)
+    def queries(graphs, provenance, plugin_authority: nil)
       queries = UpgradeGraph.toolchain_queries(graphs).fetch('queries')
       origins = queries.to_h { |query| [Maintenance.digest(query), ['module_resolution']] }
       gaps = provenance.fetch('gaps', []).dup
@@ -18,6 +19,13 @@ module Maintenance
       gaps.concat(ownership.fetch('gaps'))
       gaps << 'non_jar_downloaded_artifact_owner_provenance_unassigned' unless provenance.fetch('uninspected_downloaded_artifact_kinds', {}).empty?
       owners = provenance.fetch('owner_inputs', {})
+      plugin_requirements = AssessmentCompilerPlugins.requirements(owners, authority: plugin_authority)
+      gaps.concat(plugin_requirements.fetch('gaps'))
+      plugin_requirements.fetch('roots').each do |component|
+        query = { 'package' => { 'ecosystem' => 'Maven', 'name' => component['group'] + ':' + component['name'] }, 'version' => component['version'] }
+        queries << query
+        (origins[Maintenance.digest(query)] ||= []) << 'configured_compiler_plugin_reference_lead'
+      end
       if owners['state'] == 'collected'
         owners.fetch('delegated_graphs').each do |packet|
           conditions = packet.fetch('data')['jetifier_conditions']
@@ -86,6 +94,7 @@ module Maintenance
       gaps << 'embedded_claims_need_independent_byte_attribution' if archives.any? { |archive| !archive['metadata'].empty? } && provenance['identity_authority'] != 'independent_byte_references'
       { 'queries' => queries.uniq.sort_by { |query| JSON.generate(query) }, 'origins' => origins.transform_values { |value| value.uniq.sort },
         'gaps' => gaps.uniq.sort, 'archive_claims' => claims.uniq, 'downloaded_archive_count' => archives.size, 'swift_locked_package_count' => swift.size,
+        'plugin_requirements' => plugin_requirements,
         'observed_owner_inputs' => owners.slice('state', 'compiler_version', 'complete_target_graph').merge('selected_plugin_count' => owners.fetch('selected_plugin_artifacts', {}).size,
           'byte_bindings' => ownership.slice('state', 'authority', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(ownership))) }
     rescue KeyError, TypeError, NoMethodError, URI::InvalidURIError
@@ -158,9 +167,12 @@ module Maintenance
         receipt['reasons'] << 'finding_record_coverage_incomplete' unless receipt['findings'].map { |row| row['id'] }.sort == ids.keys.sort
         receipt['advisory_state'] = receipt['reasons'].empty? ? 'complete' : 'incomplete'
       end
+      plugin_owners = AssessmentCompilerPlugins.collect_pair(http, inputs.transform_values { |input| input['plugin_requirements'] })
       # Every phase now has an advisory result, even if a checksum budget or
       # provider failure leaves the broader provenance assessment incomplete.
       pending.to_h do |phase, (receipt, _ids)|
+        receipt['compiler_plugin_ownership'] = plugin_owners.fetch(phase)
+        receipt['reasons'].concat(receipt['compiler_plugin_ownership'].fetch('gaps'))
         receipt['byte_references'] = byte_references(http, inputs.fetch(phase).fetch('archive_claims', []))
         receipt['reasons'].concat(receipt['byte_references']['gaps'])
         receipt['reasons'] = receipt['reasons'].uniq.sort

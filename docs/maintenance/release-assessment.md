@@ -106,6 +106,21 @@ Interpretation caps are 32 MiB of input/output text, 4,096 delegated scopes,
 Overflow credits no partial bindings and makes no additional provider requests.
 The complete selected classpath flag remains false. Existing
 unsupported AGP/transform APIs and unrehearsed target scopes remain gaps. Published
+compiler-plugin references use scoped executed effective settings as leads,
+including the implicit Compose coordinate read from official Toolchain source
+at the executed version's immutable Git commit. The narrow source reader
+verifies Git blob/body identities; unfamiliar mappings remain incomplete.
+After both advisory phases and their finding records, unique configured JARs
+are fetched once across phases and matched to selected plugin SHA-256 **and**
+byte length per invocation. Conflicting scopes, ambiguous owners, unavailable
+or differing bytes, classifiers and unsupported builtins remain incomplete.
+This published-byte result is separate from observed delegated-resolver bindings;
+it establishes neither transitive plugin graphs nor activation/complete-classpath
+coverage. Limits are 1 MiB of settings, 64 KiB of source, 16 unique reference
+roots across two phases, 8 MiB per artifact and 32 MiB of aggregate reference
+bodies, within the existing HTTP deadline/request/Retry-After policy. References
+use the selected supported Maven endpoint without a fallback. Optional archive
+checksum leads follow these selected-plugin references. Published
 checksums provide independent reference leads where available. Embedded claims
 are not selected classpath or shaded-code attribution. Unassigned archives,
 missing owner provenance, unsupported locks, partial provider pages and unknown

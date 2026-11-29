@@ -17,7 +17,11 @@ interprets service lists and JVM API signatures while retaining unknown ownershi
 unsupported formats and opaque binaries as blockers.
 The [selected-artifact stage](evidence/2026-11-28-selected-artifact-provenance.md)
 binds 79 scanned archives per retained phase to observed selected Maven owners;
-unassigned archives/plugins and broader classpath/service coverage remain gaps.
+that stage retained unassigned archives/plugins and classpath/service gaps.
+The [compiler-plugin identity stage](evidence/2026-11-29-compiler-plugin-ownership.md)
+adds independent published-byte bindings for both selected plugins in each
+retained phase. Wider classpaths, unassigned archives and service/source/catalog
+coverage keep the assessment prerequisite open.
 
 Main adopted Toolchain 0.14.1 in [PR #134](https://github.com/Mekate-Studio/Mobi/pull/134),
 merge `fcc7fd9effd60d832a26f07a7e2d4dcccfc94ec7`. Kotlin/exporter 2.5.0-RC,
