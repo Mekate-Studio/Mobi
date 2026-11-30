@@ -112,7 +112,7 @@ module Maintenance
       raise Failure, 'Malformed assessment security provenance'
     end
 
-    def byte_references(http, claims)
+    def byte_references(http, claims, missing_checksums: {})
       root = ENV.fetch('KOTLIN_DEFAULT_MAVEN_CENTRAL_URL', 'https://repo.maven.apache.org/maven2').delete_suffix('/')
       claims = claims.uniq
       rows = claims.take(32).map do |claim|
@@ -121,7 +121,10 @@ module Maintenance
         registry = component['group'].start_with?('androidx.', 'com.android.') ? 'https://dl.google.com/dl/android/maven2' : root
         path = component['group'].tr('.', '/') + '/' + component['name'] + '/' + component['version'] + '/' + component['name'] + '-' + component['version'] + '.jar.sha256'
         url = registry + '/' + path
+        failure = missing_checksums[url]
+        failures_before = http.respond_to?(:failures) ? http.failures.size : nil
         begin
+          raise Failure, failure.fetch('reason') if failure
           # A missing sidecar must reserve checksum bytes, not a full artifact.
           body = http.get(url, json: false, max_bytes: AssessmentCompilerLibraries::MAX_CHECKSUM)
           checksum = body.strip[/\A([0-9a-fA-F]{64})(?:\s+[^\r\n]+)?\z/, 1]
@@ -130,7 +133,17 @@ module Maintenance
           { 'component' => component, 'identity' => claim['identity'], 'url' => url,
             'state' => matches ? 'published_checksum_matches' : 'published_bytes_differ', 'reference_sha256' => checksum.downcase }
         rescue Failure => error
-          { 'component' => component, 'identity' => claim['identity'], 'url' => url, 'state' => 'incomplete', 'reason' => error.message }
+          if !failure && failures_before && error.message == 'provider_http_404' && http.failures.size == failures_before + 1
+            recorded = http.failures.last
+            # Share only this GET's actual failure; retain its original clock.
+            if recorded.is_a?(Hash) && recorded.values_at('url', 'url_sha256', 'request_sha256', 'reason') ==
+                [url, Digest::SHA256.hexdigest(url), Maintenance.digest(nil), 'provider_http_404'] && recorded['retrieved_at'].is_a?(String)
+              failure = missing_checksums[url] = recorded.dup.freeze
+            end
+          end
+          row = { 'component' => component, 'identity' => claim['identity'], 'url' => url, 'state' => 'incomplete', 'reason' => error.message }
+          row['provider_failure'] = failure.dup if failure
+          row
         end
       end
       { 'scope' => 'primary_published_maven_checksums_for_unambiguous_embedded_claims', 'references' => rows,
@@ -183,6 +196,7 @@ module Maintenance
       library_owners = AssessmentCompilerLibraries.collect_pair(http, inputs.transform_values { |input| input['library_requirements'] }, queue: publication_queue)
       # Every phase now has an advisory result, even if a checksum budget or
       # provider failure leaves the broader provenance assessment incomplete.
+      missing_checksums = {} # Never retain missing evidence across collections.
       pending.to_h do |phase, (receipt, _ids)|
         receipt['compiler_plugin_ownership'] = plugin_owners.fetch(phase)
         receipt['reasons'].concat(receipt['compiler_plugin_ownership'].fetch('gaps'))
@@ -203,7 +217,7 @@ module Maintenance
         receipt['byte_references'] = if publication_queue && publication_queue.pending_count != 0
           { 'references' => [], 'gaps' => ['archive_references_deferred_for_publications'], 'selected_classpath_proven' => false }
         else
-          byte_references(http, inputs.fetch(phase).fetch('archive_claims', []))
+          byte_references(http, inputs.fetch(phase).fetch('archive_claims', []), missing_checksums: missing_checksums)
         end
         receipt['reasons'].concat(receipt['byte_references']['gaps'])
         receipt['reasons'] = receipt['reasons'].uniq.sort

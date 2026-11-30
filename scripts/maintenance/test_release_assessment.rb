@@ -18,6 +18,16 @@ module ReleaseAssessmentTest
     assert(error.message.include?(reason))
   end
   NOW = Time.utc(2026, 11, 22)
+  def self.checksum_inputs(claims)
+    %w[baseline candidate].each_with_index.to_h do |phase, index|
+      [phase, { 'queries' => [{ 'commit' => (index.zero? ? 'a' : 'b') * 40 }], 'origins' => {}, 'archive_claims' => claims.fetch(phase) }]
+    end
+  end
+
+  def self.checksum_claim(hash = 'a', name = 'api')
+    { 'component' => { 'group' => 'example', 'name' => name, 'version' => '1' }, 'identity' => { 'sha256' => hash * 64, 'bytes' => 100 } }
+  end
+
   def self.release(version, **options)
     { 'tag_name' => 'v' + version, 'draft' => false, 'prerelease' => false, 'published_at' => (NOW - 10 * 86_400).iso8601,
       'body' => 'Fix API cancellation handling', 'html_url' => 'https://github.com/example/owner/releases/tag/v' + version }.merge(options.transform_keys(&:to_s))
@@ -518,6 +528,113 @@ module ReleaseAssessmentTest
         assert(receipt['byte_references']['references'].size == 32 && !receipt['adoption_authorized'])
       end
       assert(Maintenance::AssessmentSecurity.finding_delta(receipts)['state'] == 'incomplete')
+    end
+  end
+
+  test('paired missing checksums share original failures within the existing request allowance') do
+    Dir.mktmpdir do |directory|
+      calls = []
+      http = Maintenance::AssessmentHTTP.new(directory, max_requests: 34, transport: lambda do |url, payload = nil|
+        calls << url
+        next JSON.generate('results' => payload['queries'].map { {} }) if payload
+        raise Maintenance::Failure, 'provider_http_404'
+      end)
+      claims = %w[baseline candidate].each_with_index.to_h do |phase, index|
+        [phase, 32.times.map { |number| checksum_claim(index.zero? ? 'a' : 'b', 'api' + number.to_s) }]
+      end
+      claims['candidate'] << checksum_claim('c', 'outside-cap')
+      receipts = Maintenance::AssessmentSecurity.collect_pair(http, checksum_inputs(claims))
+      raise "Repeated checksum requests: #{http.failures.map { |f| f['reason'] }.tally}" unless http.failures.size == 32
+      assert(http.requests == 34 && calls.first(2).all? { |url| url.end_with?('querybatch') })
+      assert(http.charged_bytes <= 32 * 4096 + 1024)
+      receipts.each do |phase, receipt|
+        assert(receipt['advisory_state'] == 'complete' && receipt['state'] == 'incomplete' && !receipt['adoption_authorized'])
+        assert(receipt['byte_references']['references'].size == 32)
+        receipt['byte_references']['references'].each_with_index do |row, index|
+          assert(row['identity'] == claims.fetch(phase)[index]['identity'] && row['state'] == 'incomplete' && row['reason'] == 'provider_http_404')
+          assert(row['provider_failure'] == http.failures.find { |failure| failure['url'] == row['url'] })
+        end
+        assert(!receipt['reasons'].include?('provider_request_budget') && !receipt['byte_references']['selected_classpath_proven'])
+      end
+      assert(receipts['candidate']['reasons'].include?('maven_reference_budget') && calls.none? { |url| url.include?('outside-cap') })
+      assert(Maintenance::AssessmentSecurity.finding_delta(receipts)['state'] == 'incomplete')
+    end
+  end
+
+  test('a later collection retries missing sidecars even with the same HTTP client') do
+    Dir.mktmpdir do |directory|
+      missing = true
+      http = Maintenance::AssessmentHTTP.new(directory, transport: lambda do |_url, payload = nil|
+        next JSON.generate('results' => payload['queries'].map { {} }) if payload
+        raise Maintenance::Failure, 'provider_http_404' if missing
+        'a' * 64
+      end)
+      inputs = checksum_inputs(%w[baseline candidate].to_h { |phase| [phase, [checksum_claim]] })
+      first = Maintenance::AssessmentSecurity.collect_pair(http, inputs)
+      assert(http.requests == 3 && http.failures.size == 1)
+      original = first['baseline']['byte_references']['references'][0]['provider_failure'].dup
+      missing = false
+      second = Maintenance::AssessmentSecurity.collect_pair(http, inputs)
+      assert(http.requests == 4 && http.failures.size == 1)
+      assert(second.values.all? { |receipt| receipt['byte_references']['references'][0]['state'] == 'published_checksum_matches' })
+      assert(first['candidate']['byte_references']['references'][0]['provider_failure'] == original)
+    end
+  end
+
+  test('non-404 failures are not shared as missing checksums') do
+    %w[provider_network_failure provider_http_429 provider_http_503 provider_deadline provider_request_budget provider_total_byte_budget provider_response_size].each do |reason|
+      Dir.mktmpdir do |directory|
+        lookups = 0
+        http = Maintenance::AssessmentHTTP.new(directory, transport: lambda do |_url, payload = nil|
+          next JSON.generate('results' => payload['queries'].map { {} }) if payload
+          lookups += 1
+          raise Maintenance::Failure, reason if lookups == 1
+          'a' * 64
+        end)
+        inputs = checksum_inputs(%w[baseline candidate].to_h { |phase| [phase, [checksum_claim]] })
+        receipts = Maintenance::AssessmentSecurity.collect_pair(http, inputs)
+        assert(lookups == 2 && receipts['baseline']['byte_references']['references'][0]['reason'] == reason)
+        assert(receipts['candidate']['byte_references']['references'][0]['state'] == 'published_checksum_matches')
+      end
+    end
+  end
+
+  test('a shared successful sidecar still compares each phase artifact identity') do
+    Dir.mktmpdir do |directory|
+      http = Maintenance::AssessmentHTTP.new(directory, transport: lambda do |_url, payload = nil|
+        payload ? JSON.generate('results' => payload['queries'].map { {} }) : 'a' * 64
+      end)
+      receipts = Maintenance::AssessmentSecurity.collect_pair(http, checksum_inputs('baseline' => [checksum_claim], 'candidate' => [checksum_claim('b')]))
+      assert(http.requests == 3 && receipts['baseline']['byte_references']['references'][0]['state'] == 'published_checksum_matches')
+      assert(receipts['candidate']['byte_references']['references'][0]['state'] == 'published_bytes_differ')
+    end
+  end
+
+  test('stale or mismatched 404 transport receipts cannot populate shared missing evidence') do
+    %w[stale wrong_url wrong_payload].each do |kind|
+      Dir.mktmpdir do |directory|
+        http = Maintenance::AssessmentHTTP.new(directory, transport: lambda do |url, payload = nil|
+          next JSON.generate('results' => payload['queries'].map { {} }) if url.end_with?('querybatch')
+          raise Maintenance::Failure, 'provider_http_404'
+        end)
+        if kind == 'stale'
+          begin
+            http.get(ENV.fetch('KOTLIN_DEFAULT_MAVEN_CENTRAL_URL', 'https://repo.maven.apache.org/maven2').delete_suffix('/') + '/example/api/1/api-1.jar.sha256')
+          rescue Maintenance::Failure
+            assert(http.failures.size == 1)
+          end
+        end
+        lookups = 0
+        http.define_singleton_method(:get) do |url, **_options|
+          lookups += 1
+          fetch(url + '.other') if kind == 'wrong_url'
+          packet(url, {}) if kind == 'wrong_payload'
+          raise Maintenance::Failure, 'provider_http_404'
+        end
+        receipts = Maintenance::AssessmentSecurity.collect_pair(http, checksum_inputs(%w[baseline candidate].to_h { |phase| [phase, [checksum_claim]] }))
+        assert(lookups == 2)
+        assert(receipts.values.all? { |receipt| row = receipt['byte_references']['references'][0]; row['reason'] == 'provider_http_404' && !row.key?('provider_failure') })
+      end
     end
   end
 
