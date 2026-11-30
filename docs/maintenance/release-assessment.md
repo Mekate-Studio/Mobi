@@ -194,6 +194,12 @@ Bodies are limited to 8 MiB and checksum responses to 4 KiB at transport.
 The older optional archive checksum collector uses this same 4-KiB transport
 limit, including failed-request reservations. Its 32-claim limit and explicit
 missing/oversized evidence states remain in force.
+Within one paired collection, repeated checksum 404s reuse the original matching
+GET failure receipt. Each affected row stays incomplete and retains that receipt
+and timestamp in `provider_failure`. The table is bounded by the phase claim
+limits and is discarded after collection. Non-404 failures are not cached;
+successful sidecars still compare each phase's own artifact bytes. Later
+collections retry missing URLs. This does not renew prior advisory evidence.
 The publication queue can replace a missing/invalid sidecar with artifact bytes
 from the same configured registry. Throttling, deadlines and exhausted quotas pause work; they trigger no
 endpoint fallback or immediate retry. Retry-After state survives restart. AAR inspection has a 10-second

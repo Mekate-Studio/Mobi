@@ -44,6 +44,12 @@ record passing native phases and complete paired advisory requests, while broade
 coverage remains incomplete. The bounded checksum replay removes oversized byte
 reservations; missing sidecars and the request ceiling remain explicit gaps.
 
+The [paired missing-checksum stage](evidence/2026-11-30-paired-checksum-failures.md)
+shares original 404 receipts within one collection. Its recorded-input replay
+attempts both phases within the existing remaining allowance, using 32 requests
+and 114,944 bytes. Missing bytes and the broader assessment gaps remain explicit;
+this stage does not renew advisory/native evidence or close the prerequisite.
+
 Main adopted Toolchain 0.14.1 in [PR #134](https://github.com/Mekate-Studio/Mobi/pull/134),
 merge `fcc7fd9effd60d832a26f07a7e2d4dcccfc94ec7`. Kotlin/exporter 2.5.0-RC,
 Metro 1.5.0, platform floors and native behavior stayed fixed. The
