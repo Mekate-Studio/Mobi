@@ -123,9 +123,153 @@ module SourceFormatsTest
   test('supported formats cannot hide opaque binaries or unrelated unsupported changes') do
     report = impact([file('api/client.api', '', api('public fun refresh ()V')),
       { 'filename' => 'tests/wrapper.jar', 'binary' => true, 'patch' => '' },
-      { 'filename' => 'metadata.proto', 'patch' => '+message Unknown {}' }], 'shared-core/src/Client.kt' => 'Client().refresh()')
+      { 'filename' => 'metadata.unknown', 'patch' => '+message Unknown {}' }], 'shared-core/src/Client.kt' => 'Client().refresh()')
     assert(report['state'] == 'incomplete' && report['gaps'].include?('opaque_runtime_binary_change'))
     assert(report['gaps'].include?('unsupported_source_change_format'))
+  end
+
+  test('service configuration paths keep precedence over protobuf filename suffixes') do
+    change = file('runtime/META-INF/services/example.proto', "example.First\n", "example.Second\n")
+    parsed = Maintenance::AssessmentSourceFormats.analyze(change)
+    assert(parsed['format'] == 'java_service_provider' && parsed['state'] == 'complete')
+    assert(parsed['removed_providers'] == ['example.First'] && parsed['added_providers'] == ['example.Second'])
+  end
+
+  test('protobuf records retain nested owners field numbers labels types and scalar options') do
+    before = 'syntax = "proto2"; package example; message Meta { message Inner { optional int32 id = 1 [default = 7]; } repeated Inner values = 2; }'
+    after = before.sub('optional int32 id = 1 [default = 7]', 'required int64 id = 3 [default = 8]')
+    parsed = Maintenance::AssessmentSourceFormats.analyze(file('metadata.proto', before, after))
+    assert(parsed['state'] == 'complete', parsed['gaps'].inspect)
+    old = parsed['removed_records'].find { |entry| entry['kind'] == 'field' }
+    current = parsed['added_records'].find { |entry| entry['kind'] == 'field' }
+    assert(old.values_at('owner', 'name', 'number', 'type', 'label') == ['example.Meta.Inner', 'id', 1, 'int32', 'optional'])
+    assert(current.values_at('number', 'type', 'label') == [3, 'int64', 'required'] && old['options'] != current['options'])
+    assert(parsed['qualified_names'].empty? && parsed['symbols'].empty?)
+  end
+
+  test('protobuf proto3 enums order presence and file options remain distinct') do
+    before = 'syntax="proto3"; package example; option java_outer_classname="Metadata"; message Meta { enum Kind { NONE = 0; FIRST = 1; SECOND = 2; } string name = 1; }'
+    after = before.sub('"Metadata"', '"MetadataV2"').sub('FIRST = 1; SECOND = 2;', 'SECOND = 2; FIRST = 1;').sub('string name', 'optional string name')
+    parsed = Maintenance::AssessmentSourceFormats.analyze(file('metadata.proto', before, after))
+    assert(parsed['state'] == 'complete' && parsed['structural_change'], parsed['gaps'].inspect)
+    assert(parsed['removed_records'].any? { |entry| entry['kind'] == 'enum_value' && entry['owner'] == 'example.Meta.Kind' })
+    assert(parsed['removed_records'].any? { |entry| entry['kind'] == 'field' && entry['label'] == 'implicit' })
+    assert(parsed['added_records'].any? { |entry| entry['kind'] == 'option' && entry['name'] == 'java_outer_classname' })
+  end
+
+  test('protobuf oneof fields retain message tag scope membership order and presence') do
+    %w[proto2 proto3].each do |dialect|
+      schema = 'syntax="' + dialect + '"; package example; message Meta { oneof value { int32 id=1; string name=2; } repeated string other=3; }'
+      parsed = Maintenance::AssessmentSourceFormats.analyze(file('metadata.proto', schema, schema.sub('oneof value', 'oneof choice').sub('int32 id', 'int64 id')))
+      assert(parsed['state'] == 'complete', parsed['gaps'].inspect)
+      old = parsed['removed_records'].select { |entry| entry['kind'] == 'field' }
+      assert(old.size == 2 && old.all? { |entry| entry['owner'] == 'example.Meta' && entry['oneof'] == 'value' && entry['label'] == 'oneof' })
+      assert(parsed['added_records'].any? { |entry| entry['kind'] == 'oneof' && entry['name'] == 'choice' })
+      assert(old.map { |entry| entry['ordinal'] }.sort == [0, 1])
+    end
+  end
+
+  test('protobuf comments and whitespace do not change string literals or structural records') do
+    before = 'syntax="proto2"; message Meta { optional string text=1 [default="/* literal // text */"]; }'
+    after = before.sub('message Meta', "// comment é\nmessage /* gap */ Meta").sub('text=1', "text = 1\n")
+    parsed = Maintenance::AssessmentSourceFormats.analyze(file('metadata.proto', before, after))
+    assert(parsed['state'] == 'complete' && !parsed['structural_change'], parsed['gaps'].inspect)
+    added = Maintenance::AssessmentSourceFormats.analyze(file('metadata.proto', nil, before))
+    removed = Maintenance::AssessmentSourceFormats.analyze(file('metadata.proto', before, nil))
+    assert(added['state'] == 'complete' && !added['added_records'].empty? && removed['removed_records'] == added['added_records'])
+  end
+
+  test('protobuf unknown or malformed constructs cannot gain partial structural credit') do
+    invalid = [
+      'edition="2023";', 'syntax="proto4";', 'syntax="proto3"; import "other.proto";',
+      'syntax="proto3"; message A { oneof value { repeated string name=1; } }',
+      'syntax="proto2"; message A { oneof value { string name=1 [default="x"]; } }',
+      'syntax="proto3"; message A { int32 id=1; oneof value { string name=1; } }',
+      'syntax="proto3"; message A { map<string,string> values=1; }',
+      'syntax="proto2"; message A { extensions 10 to max; }',
+      'syntax="proto2"; option (custom.name)=true;', 'syntax="proto3"; message A { required int32 id=1; }',
+      'syntax="proto2"; message A { int32 id=1; }', 'syntax="proto3"; message A { int32 id=19000; }',
+      'syntax="proto3"; message A { int32 id=536870912; }',
+      'syntax="proto3"; message A { int32 id=1; int32 other=1; }',
+      'syntax="proto3"; message A { int32 id=1; int32 id=2; }',
+      'syntax="proto3"; enum A { FIRST=1; }', 'syntax="proto2"; enum A { X=2147483648; }',
+      'syntax="proto2"; message A {', 'syntax="proto2"; /* unterminated',
+      'syntax="proto2"; message A { optional string s=1 [default="bad\\x41"]; }'
+    ]
+    invalid.each do |body|
+      parsed = Maintenance::AssessmentSourceFormats.analyze(file('metadata.proto', '', body))
+      assert(parsed['state'] == 'incomplete' && !parsed['gaps'].empty?, body)
+      assert(!parsed.key?('added_records'), 'partial facts credited: ' + body)
+    end
+  end
+
+  test('protobuf token depth entry and endpoint bounds remain explicit') do
+    bodies = [";\n" * 16_385, 'message A {' * 34 + '}' * 34,
+      (0...2001).map { |i| "message T#{i} {}" }.join("\n")]
+    expected = %w[protobuf_token_limit protobuf_depth_limit source_format_entry_limit]
+    bodies.zip(expected).each do |body, reason|
+      parsed = Maintenance::AssessmentSourceFormats.analyze(file('metadata.proto', '', body))
+      assert(parsed['state'] == 'incomplete' && parsed['gaps'].include?(reason), parsed['gaps'].inspect)
+    end
+    schema = 'syntax="proto2"; message A {}'
+    [file('metadata.proto', '', schema).merge('candidate_mode' => '120000'),
+      file('metadata.proto', '', schema).merge('candidate_content_sha256' => 'a' * 64),
+      file('metadata.proto', '', ' ' * (256 * 1024 + 1))].each do |change|
+      assert(Maintenance::AssessmentSourceFormats.analyze(change)['state'] == 'incomplete')
+    end
+  end
+
+  test('protobuf schema changes preserve generated-owner and qualification obligations') do
+    schema = 'syntax="proto3"; package example; message Meta { int32 id=1; }'
+    report = impact([file('metadata.proto', schema, schema.sub('int32', 'int64'))], 'shared-core/src/Client.kt' => 'import example.Meta')
+    fact = report['changed_files'].first
+    assert(fact['kind'] == 'protobuf_schema' && fact['format_analysis']['state'] == 'complete')
+    assert(fact['qualified_source_matches'].empty? && report['gaps'].include?('protobuf_generated_owner_unproven'))
+    assert(report['state'] == 'incomplete' && !report['retirement_authorized'])
+    assert(report['findings'].first['risk'] == 'protobuf_schema_changed')
+    assert(report['findings'].first['qualification'] == %w[android-test ios-test android-build-debug ios-build-debug])
+  end
+
+  test('protobuf long names and repeated owners cannot amplify structural output') do
+    long_name = 'N' * 129
+    long_owner = Array.new(10) { 'N' * 120 }.join('.')
+    repeated = 'syntax="proto2"; message ' + 'N' * 120 + ' { message ' + 'I' * 120 + ' { ' +
+      (1..1000).map { |i| "optional string field#{i}=#{i};" }.join("\n") + '} }'
+    [long_name, long_owner, repeated].each_with_index do |body, index|
+      body = index.zero? ? 'message ' + body + ' {}' : index == 1 ? 'package ' + body + ';' : body
+      parsed = Maintenance::AssessmentSourceFormats.analyze(file('metadata.proto', '', body))
+      reason = %w[protobuf_name_limit protobuf_owner_limit protobuf_record_byte_limit][index]
+      assert(parsed['state'] == 'incomplete' && parsed['gaps'].include?(reason), parsed['gaps'].inspect)
+    end
+  end
+
+  test('aggregate interpreted format bytes refuse excess records without partial credit') do
+    mod = Maintenance::AssessmentImpact
+    previous = mod::MAX_FORMAT_BYTES
+    mod.send(:remove_const, :MAX_FORMAT_BYTES); mod.const_set(:MAX_FORMAT_BYTES, 1024)
+    schema = 'syntax="proto3"; message A { int32 id=1; }'
+    changes = 10.times.map { |i| file("metadata#{i}.proto", schema, schema.sub('int32', 'int64')) }
+    report = impact(changes, 'shared-core/src/Client.kt' => 'class Client')
+    assert(report['gaps'].include?('source_format_analysis_byte_limit'))
+    refused = report['changed_files'].select { |fact| fact['format_analysis']['gaps'].include?('source_format_analysis_byte_limit') }
+    assert(!refused.empty? && refused.all? { |fact| !fact['format_analysis'].key?('added_records') })
+  ensure
+    mod.send(:remove_const, :MAX_FORMAT_BYTES); mod.const_set(:MAX_FORMAT_BYTES, previous)
+  end
+
+  test('small protobuf comparisons require exact endpoints instead of trusting patches') do
+    change = file('metadata.proto', 'syntax="proto2"; message A {}', 'syntax="proto2"; message B {}')
+    http = Object.new
+    http.define_singleton_method(:remaining_seconds) { 77 }
+    http.define_singleton_method(:get) do |url|
+      url.include?('/compare/') ? { 'status' => 'ahead', 'base_commit' => { 'sha' => 'a' * 40 }, 'merge_base_commit' => { 'sha' => 'a' * 40 },
+        'files' => [{ 'filename' => 'metadata.proto', 'patch' => '+message B {}' }] } : { 'sha' => url.end_with?('1.0.0') ? 'a' * 40 : 'b' * 40 }
+    end
+    fallback = ->(_repo, _before, _after, **_options) { { 'state' => 'collected', 'files' => [change], 'gaps' => [] } }
+    result = Maintenance::AssessmentCatalog.interval(http, 'example/owner', '1.0.0', { 'tag' => '1.1.0' }, git_fallback: fallback)
+    assert(result['files'].first['candidate_content'] == change['candidate_content'])
+    missing = Maintenance::AssessmentCatalog.interval(http, 'example/owner', '1.0.0', { 'tag' => '1.1.0' })
+    assert(missing['state'] == 'incomplete' && missing['gaps'].include?('source_format_endpoint_text_required'))
   end
 
   test('small complete API comparisons still obtain exact format endpoint content') do

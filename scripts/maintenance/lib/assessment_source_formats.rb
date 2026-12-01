@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'core'
+require_relative 'assessment_proto'
 
 module Maintenance
   # Structural observations only. Full endpoint text prevents patch-context and
@@ -19,13 +20,14 @@ module Maintenance
 
     def format(path)
       return 'java_service_provider' if path.match?(SERVICE)
+      return 'protobuf_schema' if path.end_with?('.proto')
       return 'unsupported_klib_api' if path.end_with?('.klib.api')
       return 'jvm_api_dump' if path.end_with?('.api')
       nil
     end
 
     def needs_content?(path)
-      %w[java_service_provider jvm_api_dump].include?(format(path))
+      %w[java_service_provider jvm_api_dump protobuf_schema].include?(format(path))
     end
 
     def content(file, phase)
@@ -112,7 +114,17 @@ module Maintenance
       result['gaps'].concat(Array(file['content_gaps']))
       return result unless result['gaps'].empty?
       before, after = %w[baseline candidate].map { |phase| content(file, phase) }
-      if result['format'] == 'java_service_provider'
+      if result['format'] == 'protobuf_schema'
+        old, current = [before, after].map.with_index do |text, index|
+          phase = index.zero? ? 'baseline' : 'candidate'
+          file[phase + '_mode'] == '000000' ? [] : AssessmentProto.new(text).parse
+        end
+        removed, added = old - current, current - old
+        # Schema names are not generated Java/Kotlin identities or graph owners.
+        result.merge!('removed_records' => removed, 'added_records' => added,
+          'schema_names' => (old + current).select { |entry| %w[message enum].include?(entry['kind']) }.map { |entry| entry['owner'] }.uniq.sort,
+          'structural_change' => !removed.empty? || !added.empty?)
+      elsif result['format'] == 'java_service_provider'
         service = file['filename'].match(SERVICE)[1]
         raise Failure, 'unsupported_service_identifier' unless service.match?(/\A#{JAVA_PART}(?:\.#{JAVA_PART})*\z/)
         old, current = providers(before), providers(after)

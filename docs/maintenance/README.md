@@ -50,6 +50,12 @@ attempts both phases within the existing remaining allowance, using 32 requests
 and 114,944 bytes. Missing bytes and the broader assessment gaps remain explicit;
 this stage does not renew advisory/native evidence or close the prerequisite.
 
+The [protobuf source-impact stage](evidence/2026-12-01-protobuf-source-impact.md)
+structurally decodes the retained metadata schema, including oneof membership,
+under bounded endpoint and output limits. Generated/selected-graph ownership,
+other unsupported formats and opaque binaries remain incomplete. The historical
+replay preserves the original packet's stale-provider state and renews no approval.
+
 Main adopted Toolchain 0.14.1 in [PR #134](https://github.com/Mekate-Studio/Mobi/pull/134),
 merge `fcc7fd9effd60d832a26f07a7e2d4dcccfc94ec7`. Kotlin/exporter 2.5.0-RC,
 Metro 1.5.0, platform floors and native behavior stayed fixed. The
