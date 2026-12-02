@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'assessment_ownership'
+require_relative 'assessment_services'
 require 'base64'
 require 'uri'
 
@@ -118,7 +119,8 @@ module Maintenance
       raise Failure, 'compiler_plugin_phase_limit' if specs.size > 2
       roots = specs.values.flat_map { |spec| spec.fetch('roots') }.uniq.sort_by { |root| JSON.generate(root) }
       raise Failure, 'compiler_plugin_reference_root_limit' if roots.size > MAX_ROOTS
-      used = 0
+      used = 0; service_inventories = {}
+      service_deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + [http.remaining_seconds, 30].min
       references = roots.map do |root|
         url = artifact_url(root)
         begin
@@ -131,7 +133,11 @@ module Maintenance
           identity = { 'sha256' => Digest::SHA256.hexdigest(body), 'bytes' => body.bytesize }
           receipt = http.receipts.find { |row| row['url'] == url && row['sha256'] == identity['sha256'] && row['bytes'] == body.bytesize }
           raise Failure, 'compiler_plugin_artifact_receipt_missing' unless receipt
-          { 'state' => 'collected', 'component' => root, 'identity' => identity, 'url' => url, 'retrieved_at' => receipt.fetch('retrieved_at') }
+          # Inspection is supplemental: an unreadable service layout cannot
+          # erase the independent publication-byte match or advisory results.
+          services = service_inventories[identity] ||= AssessmentServices.inventory(body, seconds: service_deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC))
+          { 'state' => 'collected', 'component' => root, 'identity' => identity, 'url' => url, 'retrieved_at' => receipt.fetch('retrieved_at'),
+            'services' => services }
         rescue Failure => error
           { 'state' => 'incomplete', 'component' => root, 'url' => url, 'reason' => error.message }
         end
@@ -173,6 +179,7 @@ module Maintenance
         'scope' => 'scoped_selected_plugin_published_bytes_not_transitive_or_complete_classpaths', 'gaps' => gaps.uniq.sort,
         'requirements_sha256' => Maintenance.digest(spec), 'references' => relevant, 'bindings' => bindings,
         'selected_plugins' => bindings.size, 'verified_plugins' => bindings.count { |binding| binding['state'] == 'published_plugin_bytes_match' },
+        'service_artifacts' => AssessmentServices.selected(bindings, relevant),
         'selected_classpath_proven' => false, 'adoption_authorized' => false, 'retirement_authorized' => false }
     end
   end

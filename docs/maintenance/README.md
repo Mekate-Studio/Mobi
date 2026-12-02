@@ -1,5 +1,11 @@
 # Quality and dependency maintenance
 
+The [selected compiler service check](evidence/2026-12-02-selected-compiler-services.md)
+connects changed provider names to descriptor/class-member observations in exact
+selected plugin bytes and invocation scopes. Execution, complete classloader
+coverage and source-to-publication correspondence remain unproven. The full
+assessment and this replay keep the automation prerequisite open.
+
 **New-release assessment is gated until automated assessment is operational.**
 No further manual assessment of new releases is authorized. Discovery or a
 notification does not satisfy this prerequisite. Normal validation of the

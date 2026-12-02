@@ -120,6 +120,12 @@ locally/with CI artifacts and publish only compact decision evidence.
    establishes no irrelevance. Continue source/selected-graph coverage and run
    fresh full automation after merge. The old packet's provider evidence is stale;
    this replay renews no assessment or approval and changes no Renovate ceiling.
+   The [selected service slice](evidence/2026-12-02-selected-compiler-services.md)
+   connects changed provider contributions to selected compiler artifact bytes
+   and invocation scopes. Descriptor/member presence is not execution or complete
+   classloader proof; service/protobuf consumption, wider source/graph provenance
+   and catalog gaps remain. Keep new-release assessment gated and run fresh full
+   automation after merge; no risk grant or Renovate ceiling is changed.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine
