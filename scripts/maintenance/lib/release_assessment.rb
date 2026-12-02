@@ -277,12 +277,14 @@ module Maintenance
   end
 
   module AssessmentImpact
+    MAX_FORMAT_BYTES = 16 * 1024 * 1024
     DECLARATION = /\b(?:fun|func|class|struct|interface|protocol|enum|typealias|object|val|var)\s+([A-Za-z_][A-Za-z0-9_]*)/
     EFFECT = /\b(?:async|await|suspend|cancel|cancellation|CoroutineScope|Flow|Task|MainActor|nonisolated|Sendable|preconcurrency|withContext|Dispatchers|Clock|Timer)\b/i
     module_function
 
     def analyze(root, source, name, interval)
       changed = interval.fetch('files')
+      format_bytes = 0
       # This model extracts explicit API/configuration/effect changes and their
       # actual consumers. It does not infer semantic equivalence or retirement.
       facts = changed.map do |file|
@@ -294,9 +296,22 @@ module Maintenance
         before = removed.scan(DECLARATION).flatten.uniq
         after = added.scan(DECLARATION).flatten.uniq
         format = AssessmentSourceFormats.format(path)
-        analysis = AssessmentSourceFormats.analyze(file) if format
+        analysis = nil
+        if format
+          if format_bytes <= MAX_FORMAT_BYTES
+            analysis = AssessmentSourceFormats.analyze(file)
+            format_bytes += JSON.generate(analysis).bytesize
+          end
+          if format_bytes > MAX_FORMAT_BYTES
+            # No partial structural credit after the shared output allowance.
+            analysis = { 'state' => 'incomplete', 'format' => format, 'gaps' => ['source_format_analysis_byte_limit'],
+              'symbols' => [], 'qualified_names' => [], 'structural_change' => false }
+          end
+        end
         kind = if format == 'java_service_provider'
                  'service_registration'
+               elsif format == 'protobuf_schema'
+                 'protobuf_schema'
                elsif format
                  'binary_api_dump'
                elsif path.match?(/\.(?:png|jpe?g|gif|svg|webp|ico|woff2?|pdf)\z/i)
@@ -390,6 +405,10 @@ module Maintenance
           if fact['kind'] == 'service_registration'
             gaps << 'service_provider_owner_unproven'
             risk = 'service_provider_configuration_changed'
+            removed_consumed = []
+          elsif fact['kind'] == 'protobuf_schema'
+            gaps << 'protobuf_generated_owner_unproven'
+            risk = 'protobuf_schema_changed'
             removed_consumed = []
           else
             removed_consumed = analysis.fetch('removed_signatures').flat_map { |entry| AssessmentSourceFormats.entry_symbols(entry) } & consumed

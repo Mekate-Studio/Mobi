@@ -95,6 +95,24 @@ against authored Mobi sources. Changed service discovery retains an explicit
 owner/classloader gap. Unknown syntax, KLib dumps, unfamiliar identifiers,
 missing or invalid text, oversized inputs and opaque binaries stay incomplete.
 
+Protobuf schemas also use full hash-bound endpoints. The structural reader
+follows the official [proto2](https://protobuf.dev/reference/protobuf/proto2-spec/)
+and [proto3](https://protobuf.dev/reference/protobuf/proto3-spec/) references for
+a bounded subset: headers/packages before declarations, nested messages/enums,
+ordinary/oneof fields and supported scalar options. Records retain field numbers,
+types, presence labels, order, options and enum values. Comments/whitespace are
+normalized without rewriting string literals. Schema names do not establish
+generated Java/Kotlin identities or selected-graph ownership; changed schemas
+retain `protobuf_generated_owner_unproven` and the four native checks.
+
+The schema limits are 16,384 tokens, 32 declaration levels, 2,000 records,
+128-byte names, 1,024-byte owners and 256 KiB of serialized records per endpoint.
+All interpreted source-format results share a 16-MiB output limit. Overflow
+receives no partial structural credit. Imports, custom options, editions,
+reserved/extension declarations, maps, services, unsupported literals
+and unknown syntax remain incomplete. Field-type resolution, generated-code
+ownership and wire compatibility are not established by structural parsing.
+
 Both baseline and candidate run static quality, all maintenance contracts, the
 Android/shared tests, iOS PullRequest test plan and both Debug builds. A failed
 baseline is inconclusive; only a passing baseline and classified candidate

@@ -114,6 +114,12 @@ locally/with CI artifacts and publish only compact decision evidence.
    both phases using 32 requests and 114,944 bytes, within the original remaining
    limits. Retry from merged main through the full automation; source/catalog,
    missing bytes, claim caps and broader provenance still require coverage.
+   The [protobuf slice](evidence/2026-12-01-protobuf-source-impact.md) interprets
+   complete retained schema endpoints and preserves field/oneof/enum records.
+   Generated ownership is still unproven; absence of a credited authored match
+   establishes no irrelevance. Continue source/selected-graph coverage and run
+   fresh full automation after merge. The old packet's provider evidence is stale;
+   this replay renews no assessment or approval and changes no Renovate ceiling.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine
