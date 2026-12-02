@@ -10,7 +10,7 @@ module CompilerPluginOwnersTest
   BODY = "selected plugin bytes\0\xff".b.freeze
   ROOT = { 'group' => 'example', 'name' => 'plugin', 'version' => '1.0' }.freeze
   def self.test(name, &block); @tests << [name, block]; end
-  def self.assert(value); raise 'assertion failed' unless value; end
+  def self.assert(value, message = 'assertion failed'); raise message unless value; end
   def self.owners
     data = AssessmentOwnershipTest.provenance['owner_inputs']
     data['invocations'] = [data['invocations'].first]
@@ -203,6 +203,7 @@ module CompilerPluginOwnersTest
     http = Object.new
     http.define_singleton_method(:get) { |_url, **_opts| BODY }
     http.define_singleton_method(:receipts) { [] }
+    http.define_singleton_method(:remaining_seconds) { 30 }
     result = Maintenance::AssessmentCompilerPlugins.collect_pair(http, { 'baseline' => requirements })['baseline']
     assert(result['verified_plugins'] == 0 && result['gaps'].include?('compiler_plugin_artifact_receipt_missing'))
   end
@@ -229,6 +230,183 @@ module CompilerPluginOwnersTest
     collect({ 'baseline' => spec }) { |rows, http| assert(http.requests == 0 && rows['baseline']['gaps'] == ['unsafe_plugin_reference_coordinate']) }
   ensure
     ENV['KOTLIN_DEFAULT_MAVEN_CENTRAL_URL'] = previous
+  end
+
+  SERVICE = 'example.Spi$Factory'
+  PROVIDER = 'example.Provider$Nested'
+  def self.jar(entries)
+    code = "import base64,io,json,sys,zipfile; d=json.load(sys.stdin); b=io.BytesIO(); z=zipfile.ZipFile(b,'w',zipfile.ZIP_DEFLATED); [z.writestr(k,base64.b64decode(v)) for k,v in d]; z.close(); sys.stdout.buffer.write(b.getvalue())"
+    values = entries.map { |path, body| [path, Base64.strict_encode64(body)] }
+    out, err, status = Open3.capture3('/usr/bin/python3', '-c', code, stdin_data: JSON.generate(values), binmode: true)
+    raise err unless status.success?
+    out
+  end
+  def self.service_plugins(body)
+    spec = requirements
+    spec['selected_plugin_artifacts']['{cache}/selected.jar'] = { 'sha256' => Digest::SHA256.hexdigest(body), 'bytes' => body.bytesize }
+    collect({ 'baseline' => spec }, transport: ->(_url) { body }).fetch('baseline')
+  end
+
+  test('selected service artifacts preserve ordered descriptor and member bytes without executing classes') do
+    body = jar([['META-INF/services/' + SERVICE, "# comment\r\n" + PROVIDER + "\r\n" + PROVIDER + " # duplicate\nexample.External\n"],
+      [PROVIDER.tr('.', '/') + '.class', 'not executed class bytes']])
+    row = service_plugins(body)
+    assert(row['state'] == 'complete' && row['verified_plugins'] == 1)
+    services = row.fetch('service_artifacts'); assert(services['state'] == 'observed')
+    artifact = services.fetch('artifacts').first
+    descriptor = artifact.fetch('inventory').fetch('services').first
+    assert(descriptor['providers'] == [PROVIDER, 'example.External'])
+    assert(descriptor['provider_members'][PROVIDER]['sha256'] == Digest::SHA256.hexdigest('not executed class bytes'))
+    assert(descriptor['provider_members']['example.External'].nil?)
+    assert(artifact['invocations'].first['arguments_sha256'] == requirements['invocations'].first['arguments_sha256'])
+    assert(!services['execution_proven'] && !services['complete_classloader_proven'])
+  end
+
+  test('unsafe duplicate nested multi-release malformed and excessive service archives receive no partial inventory') do
+    [jar([['META-INF/services/' + SERVICE, PROVIDER], ['../escape', 'x']]),
+     jar([['META-INF/services/' + SERVICE, PROVIDER], ['META-INF/services/' + SERVICE, PROVIDER]]),
+     jar([['META-INF/services/' + SERVICE, PROVIDER], ['nested.jar', 'x']]),
+     jar([['META-INF/services/' + SERVICE, PROVIDER], ['META-INF/versions/9/X.class', 'x']]),
+     jar([['META-INF/services/' + SERVICE, 'invalid name']]),
+     jar([['META-INF/services/' + SERVICE, 'a' * 4097]]),
+     jar([['META-INF/services/' + SERVICE, PROVIDER], [PROVIDER.tr('.', '/') + '.class', 'x' * (2 * 1024 * 1024 + 1)]]),
+     BODY].each do |body|
+      row = service_plugins(body)
+      assert(row['state'] == 'complete', 'ZIP inspection must not erase the independent publication match')
+      services = row.fetch('service_artifacts')
+      assert(services['state'] == 'incomplete')
+      assert(services['artifacts'].first['inventory']['services'] == [])
+    end
+  end
+
+  test('service ownership never transfers across unmatched or ambiguous plugin bytes') do
+    body = jar([['META-INF/services/' + SERVICE, PROVIDER]])
+    spec = requirements
+    collect({ 'baseline' => spec }, transport: ->(_url) { body }) do |rows, _http|
+      assert(rows['baseline'].fetch('service_artifacts')['artifacts'].empty?)
+    end
+    row = service_plugins(body)
+    changed = Marshal.load(Marshal.dump(row))
+    changed['bindings'].first['components'] << ROOT.merge('name' => 'alias')
+    selected = Maintenance::AssessmentServices.selected(changed['bindings'], changed['references'])
+    assert(selected['state'] == 'incomplete' && selected['artifacts'].empty?)
+    changed = Marshal.load(Marshal.dump(row))
+    changed['references'].first['services']['artifact_identity']['bytes'] += 1
+    selected = Maintenance::AssessmentServices.selected(changed['bindings'], changed['references'])
+    assert(selected['state'] == 'incomplete' && selected['artifacts'].empty?)
+  end
+
+  test('changed descriptor membership is phase-specific supplemental evidence and keeps impact blockers') do
+    body = jar([['META-INF/services/' + SERVICE, PROVIDER], [PROVIDER.tr('.', '/') + '.class', 'bytes']])
+    selected = service_plugins(body).fetch('service_artifacts')
+    original = { 'state' => 'incomplete', 'gaps' => ['service_provider_owner_unproven', 'protobuf_generated_owner_unproven'],
+      'findings' => [{ 'qualification' => %w[android-test ios-test android-build-debug ios-build-debug] }],
+      'changed_files' => [{ 'path' => 'compat/META-INF/services/' + SERVICE, 'kind' => 'service_registration',
+        'format_analysis' => { 'state' => 'complete', 'structural_change' => true, 'service' => SERVICE,
+          'baseline_providers' => [], 'candidate_providers' => [PROVIDER] } }] }
+    security = { 'advisories' => { 'baseline' => { 'compiler_service_artifacts' => selected },
+      'candidate' => { 'compiler_service_artifacts' => selected } } }
+    linked = Maintenance::AssessmentServices.relate(original, security)
+    assert(linked['state'] == original['state'] && linked['gaps'] == original['gaps'] && linked['findings'] == original['findings'])
+    evidence = linked.fetch('selected_service_membership')
+    assert(evidence['phases']['baseline']['changes'].first['expected_providers'].empty?)
+    candidate = evidence['phases']['candidate']['changes'].first
+    assert(candidate['artifacts'].first['matched_providers'] == [PROVIDER])
+    assert(!evidence['execution_proven'] && !evidence['complete_classloader_proven'] && !evidence['source_publication_correspondence_proven'])
+    assert(!original.key?('selected_service_membership'))
+    missing = Maintenance::AssessmentServices.relate(original, {})
+    assert(missing['selected_service_membership']['state'] == 'incomplete')
+  end
+
+  test('paired service inventories use one existing download and preserve phase-specific byte selection') do
+    body = jar([['META-INF/services/' + SERVICE, PROVIDER]])
+    before = requirements; after = Marshal.load(Marshal.dump(before))
+    before['selected_plugin_artifacts']['{cache}/selected.jar'] = { 'sha256' => Digest::SHA256.hexdigest(body), 'bytes' => body.bytesize }
+    collect({ 'baseline' => before, 'candidate' => after }, transport: ->(_url) { body }) do |rows, http|
+      assert(http.requests == 1)
+      assert(rows['baseline']['service_artifacts']['artifacts'].size == 1)
+      assert(rows['candidate']['service_artifacts']['artifacts'].empty?)
+    end
+    assert(Maintenance::AssessmentServices.inventory(body, seconds: 0)['reason'] == 'service_archive_inspection_deadline')
+  end
+
+  test('archive descriptor entry provider input and aggregate output bounds reject without partial credit') do
+    [jar(Array.new(65) { |i| ['META-INF/services/example.Spi' + i.to_s, PROVIDER] }),
+     jar(Array.new(8193) { |i| ['file' + i.to_s, ''] }),
+     jar([['META-INF/services/' + SERVICE, Array.new(2001) { |i| 'example.P' + i.to_s }.join("\n")]]),
+     jar([['META-INF/services/' + SERVICE, "#" + 'x' * (256 * 1024)]]),
+     jar([['META-INF/services/' + SERVICE, "\xff".b]])].each do |body|
+      result = Maintenance::AssessmentServices.inventory(body)
+      assert(result['state'] == 'incomplete' && result['services'].empty?)
+    end
+    assert(Maintenance::AssessmentServices.inventory('x' * (8 * 1024 * 1024 + 1))['reason'] == 'service_archive_body_limit')
+    body = jar([['META-INF/services/' + SERVICE, PROVIDER]])
+    row = service_plugins(body)
+    mod = Maintenance::AssessmentServices; old = mod::MAX_OUTPUT
+    begin
+      mod.send(:remove_const, :MAX_OUTPUT); mod.const_set(:MAX_OUTPUT, 1)
+      result = mod.selected(row['bindings'], row['references'])
+      assert(result['artifacts'].empty? && result['gaps'] == ['service_selected_output_limit'])
+    ensure
+      mod.send(:remove_const, :MAX_OUTPUT); mod.const_set(:MAX_OUTPUT, old)
+    end
+  end
+
+  test('missing descriptor provider member and phase evidence remain explicit without clearing blockers') do
+    body = jar([['META-INF/services/' + SERVICE, PROVIDER]])
+    selected = service_plugins(body).fetch('service_artifacts')
+    change = { 'path' => 'compat/META-INF/services/' + SERVICE, 'kind' => 'service_registration',
+      'format_analysis' => { 'state' => 'complete', 'structural_change' => true, 'service' => SERVICE,
+        'baseline_providers' => [PROVIDER], 'candidate_providers' => [PROVIDER, 'example.Other'] } }
+    impact = { 'state' => 'incomplete', 'gaps' => ['service_provider_owner_unproven'], 'changed_files' => [change] }
+    security = { 'advisories' => %w[baseline candidate].to_h { |phase| [phase, { 'compiler_service_artifacts' => selected }] } }
+    result = Maintenance::AssessmentServices.relate(impact, security)
+    phases = result['selected_service_membership']['phases']
+    assert(phases['baseline']['gaps'] == ['service_same_archive_provider_member_unobserved'])
+    assert(phases['candidate']['gaps'].include?('service_provider_membership_unobserved'))
+    assert(phases['candidate']['changes'].first['unobserved_providers'] == ['example.Other'])
+    assert(result['gaps'] == impact['gaps'])
+    missing = Marshal.load(Marshal.dump(security))
+    missing['advisories']['candidate']['compiler_service_artifacts']['artifacts'].first['inventory']['services'] = []
+    assert(Maintenance::AssessmentServices.relate(impact, missing)['selected_service_membership']['state'] == 'incomplete')
+  end
+
+  test('versioned module descriptors permit root inventory without interpreting module-based discovery') do
+    body = jar([['META-INF/services/' + SERVICE, PROVIDER], [PROVIDER.tr('.', '/') + '.class', 'bytes'],
+      ['META-INF/versions/', ''], ['META-INF/versions/9/', ''], ['META-INF/versions/9/module-info.class', 'uninterpreted module bytes'],
+      ['META-INF/versions/9/OSGI-INF/MANIFEST.MF', 'uninterpreted resource']])
+    row = service_plugins(body)
+    selected = row.fetch('service_artifacts')
+    assert(selected['state'] == 'observed')
+    inventory = selected['artifacts'].first['inventory']
+    assert(inventory['module_descriptor_entries_present'] && inventory['services'].first['providers'] == [PROVIDER])
+    assert(inventory['uninterpreted_versioned_resource_count'] == 1)
+    assert(!selected['complete_classloader_proven'] && !selected['execution_proven'])
+  end
+
+  test('ZIP encryption special entries corruption and unsupported compression cannot supply service facts') do
+    script = <<~PYCODE
+      import importlib.util,io,zipfile,stat,struct
+      spec=importlib.util.spec_from_file_location('services','scripts/maintenance/assessment_services.py')
+      m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+      def reject(b):
+        try: m.inspect(b)
+        except (ValueError,zipfile.BadZipFile,RuntimeError,NotImplementedError): return
+        raise AssertionError('unsafe archive accepted')
+      for mode in (stat.S_IFLNK,stat.S_IFIFO,stat.S_IFCHR,stat.S_IFDIR):
+        b=io.BytesIO()
+        with zipfile.ZipFile(b,'w') as z:
+          info=zipfile.ZipInfo('META-INF/services/example.Spi'); info.external_attr=(mode|0o777)<<16;z.writestr(info,b'example.Provider')
+        reject(b.getvalue())
+      b=io.BytesIO()
+      with zipfile.ZipFile(b,'w') as z: z.writestr('META-INF/services/example.Spi',b'example.Provider')
+      encrypted=bytearray(b.getvalue());offset=encrypted.index(b'PK\x01\x02');struct.pack_into('<H',encrypted,offset+8,1);reject(encrypted)
+      corrupt=bytearray(b.getvalue());offset=corrupt.index(b'example.Provider');corrupt[offset]=ord('X');reject(corrupt)
+      b=io.BytesIO()
+      with zipfile.ZipFile(b,'w',compression=zipfile.ZIP_BZIP2) as z: z.writestr('META-INF/services/example.Spi',b'example.Provider')
+      reject(b.getvalue())
+    PYCODE
+    assert(system({ 'PYTHONDONTWRITEBYTECODE' => '1' }, '/usr/bin/python3', '-c', script))
   end
 
   if $PROGRAM_NAME == __FILE__

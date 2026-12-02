@@ -95,6 +95,39 @@ against authored Mobi sources. Changed service discovery retains an explicit
 owner/classloader gap. Unknown syntax, KLib dumps, unfamiliar identifiers,
 missing or invalid text, oversized inputs and opaque binaries stay incomplete.
 
+Selected compiler-plugin publication bodies also supply a bounded service
+inventory, without additional downloads. The nonexecuting ZIP reader validates
+all entry paths before reading root `META-INF/services` descriptors and hashing
+same-archive provider class members. UTF-8 comments, duplicate names and order
+follow the [Java ServiceLoader specification](https://docs.oracle.com/en/java/javase/25/docs/api/java.base/java/util/ServiceLoader.html).
+A provider class can live in another archive; an absent same-archive member is
+an unresolved observation, not a loading failure. Member paths/hashes do not
+validate class definitions, constructors, assignability or execution. Versioned
+metadata resources and module descriptors remain uninterpreted; root member
+observations establish no module-based discovery behavior.
+
+The inventory is connected only through unique published-byte matches to
+captured compiler plugin inputs and their invocation scopes, separately per
+phase. Impact reports compare exact binary provider names with changed source
+descriptor contributions, including merged resources. These are membership
+leads: identical names do not prove source-to-publication correspondence.
+Provider activation, complete classloader coverage, protobuf generated ownership
+and the existing service impact/native obligations remain unresolved.
+
+Inspection permits 8 MiB of compressed input, 8,192 entries, 64 descriptors,
+2,000 total provider names, 256 KiB per descriptor, 2 MiB per provider member,
+8 MiB of aggregate reads and 2 MiB of inventory output. Paths are capped at
+1,024 UTF-8 bytes and descriptor lines at 4,096 bytes. One helper runs at a time
+for at most ten seconds, within a shared 30-second collection window and the
+remaining HTTP deadline. Unsafe/duplicate/encrypted/special entries, nested JARs,
+versioned provider-class layouts, unsupported text and overflow credit no partial inventory.
+Selected-service interpretation accepts 8 MiB of inputs and emits at most 4 MiB
+per phase projection. Impact membership accepts 64 changed descriptors and
+512 artifact rows, with 8 MiB per input and 4 MiB of output; overflow gives no
+partial membership credit. Inspection gaps preserve independent publication-byte
+and advisory results. Raw inventories remain ignored evidence; the summary
+reports phase observation states without upgrading adoption readiness.
+
 Protobuf schemas also use full hash-bound endpoints. The structural reader
 follows the official [proto2](https://protobuf.dev/reference/protobuf/proto2-spec/)
 and [proto3](https://protobuf.dev/reference/protobuf/proto3-spec/) references for

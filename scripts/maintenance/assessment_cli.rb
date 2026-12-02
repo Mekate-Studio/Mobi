@@ -142,6 +142,7 @@ module Maintenance
             store ||= RunStore.new(File.join(parent, 'runs-release-assessment'))
             qualification, security, cleanup = @qualifier.call(@root, source, edits, store, deadline: deadline, http: http)
             row['stages'].merge!('qualification' => qualification, 'security' => security, 'cleanup' => cleanup)
+            row['stages']['impact'] = AssessmentServices.relate(row['stages']['impact'], security)
             row['stages']['evidence'] = AssessmentBundle.export(@root, @output, qualification, security: security)
           rescue Failure => error
             row['stages']['qualification'] = { 'state' => 'incomplete', 'reason' => error.message }
@@ -228,6 +229,11 @@ module Maintenance
         end
         checks = row.dig('stages', 'qualification')
         lines << '- Native comparison: baseline ' + checks.fetch('baseline', 'unavailable') + ', candidate ' + checks.fetch('candidate', 'unavailable') + '.' if checks
+        membership = row.dig('stages', 'impact', 'selected_service_membership')
+        if membership
+          phases = membership.fetch('phases').map { |phase, value| phase + ' ' + value.fetch('state') }
+          lines << '- Selected compiler service metadata: ' + membership.fetch('state') + ' (' + phases.join(', ') + '); execution and complete classloader coverage remain unproven.'
+        end
         ids = row.dig('stages', 'impact', 'workarounds').to_a.map { |entry| entry['id'] }
         lines << '- Workaround rechecks: ' + ids.join(', ') + '; retirement remains unqualified.' unless ids.empty?
         Array(row['next_slices']).each { |slice| lines << '- Proposed next slice: ' + slice['action'] + ' (`' + slice['code'].join('`, `') + '`).' }
