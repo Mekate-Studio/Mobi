@@ -157,6 +157,87 @@ module ReleaseAssessmentTest
     failed = Maintenance::AssessmentCatalog.channels(http, 'example/owner', '1.0.0', seed)
     assert(!failed['channels_cross_checked'] && failed.dig('tag_inventory', 'state') == 'incomplete' && failed['gaps'].include?('inventory_failed'))
   end
+  def self.kotlin_record(tag, title, id)
+    release(tag, tag_name: tag, name: title, id: id, html_url: 'https://github.com/JetBrains/kotlin/releases/tag/' + tag)
+  end
+  def self.kotlin_catalog(rows, repository: 'JetBrains/kotlin')
+    http = Object.new
+    http.define_singleton_method(:get) { |_url| rows + [ReleaseAssessmentTest.kotlin_record('v2.5.0-RC', 'Kotlin 2.5.0-RC', 99)] }
+    Maintenance::AssessmentCatalog.collect(http, repository, '2.5.0-RC', now: NOW)
+  end
+  def self.name_proofs
+    [kotlin_record('build-1.0.0', 'Kotlin 1.0.0', 1), kotlin_record('build-1.0.1', '1.0.1', 2)]
+  end
+  test('official publication correspondence classifies historical names with bound evidence') do
+    rows = name_proofs + [kotlin_record('v1.4-M3', 'Kotlin 1.4-M3', 3), kotlin_record('build-1.1-M01', 'Kotlin 1.1 M01 (Early Access Preview)', 4), kotlin_record('v2.6.0', 'Kotlin 2.6.0', 5)]
+    result = kotlin_catalog(rows); names = result.fetch('name_interpretation')
+    assert(result['state'] == 'collected' && result['releases'].map { |r| r['version'] } == ['2.6.0'])
+    assert(names['build_prefix_proofs'].size == 2 && names['historical_aliases'].size == 4)
+    assert(names['build_prefix_proofs'].all? { |r| r['record_sha256'].match?(/\A[0-9a-f]{64}\z/) && r['release_id'].is_a?(Integer) })
+    assert(names['baseline_core'] == [2, 5, 0] && names['deriver_sha256'] == Maintenance.file_sha(File.join(__dir__, 'lib/assessment_release_names.rb')))
+  end
+  test('historical naming inference refuses missing, future, mismatched and repeated proof identities') do
+    assert(kotlin_catalog(name_proofs.take(1))['state'] == 'incomplete')
+    bad = name_proofs.map(&:dup); bad.last['id'] = bad.first['id']
+    assert(kotlin_catalog(bad).dig('name_interpretation', 'build_prefix_proofs').size < 2)
+    equivalent = kotlin_record('build-01.0.0', 'Kotlin 01.0.0', 3)
+    assert(kotlin_catalog([name_proofs.first, equivalent]).dig('name_interpretation', 'build_prefix_proofs').size < 2)
+    short = kotlin_record('v1.4-M3', 'Kotlin 1.4-M3', 4)
+    same_minor = Maintenance::AssessmentReleaseNames.analyze(name_proofs + [short], 'JetBrains/kotlin', '1.4.1', now: NOW)
+    assert(!same_minor['historical_aliases'].key?('v1.4-M3'))
+    bad = name_proofs.map(&:dup); bad.last['published_at'] = (NOW + 1).iso8601
+    assert(kotlin_catalog(bad).dig('name_interpretation', 'build_prefix_proofs').size < 2)
+    mismatch = kotlin_record('v1.2-rc1', '1.2-RC', 3)
+    assert(kotlin_catalog(name_proofs + [mismatch])['gaps'].include?('unreadable_release_record'))
+    wrong_url = name_proofs.map(&:dup); wrong_url.last['html_url'] = 'https://example.invalid/release'
+    assert(kotlin_catalog(wrong_url).dig('name_interpretation', 'build_prefix_proofs').size < 2)
+  end
+  test('same and newer inferred tags stay blocked without borrowing canonical release authority') do
+    seed = kotlin_catalog(name_proofs + [kotlin_record('v1.4-M3', 'Kotlin 1.4-M3', 3), kotlin_record('v2.6.0', 'Kotlin 2.6.0', 4)])
+    names = %w[v2.0.0 build-1.5.0-dev-10 v1.4-M3 build-2.5.0-dev-10106 build-2.5.0-RC build-2.6.0 v2.6.0 source/checkpoint]
+    raw = names.map { |n| 'a' * 40 + "\trefs/tags/#{n}\n" }.join
+    http = Object.new; http.define_singleton_method(:tag_refs) { |_repo| raw }
+    result = Maintenance::AssessmentCatalog.channels(http, 'JetBrains/kotlin', '2.5.0-RC', seed)
+    inventory = result['tag_inventory']; group = inventory.fetch('blocked_build_group')
+    assert(result['state'] == 'incomplete' && result['channels_cross_checked'])
+    assert(result['releases'].map { |r| r['tag'] } == ['v2.6.0'])
+    assert(group['count'] == 3 && group['same_core_count'] == 2 && group['newer_core_count'] == 1)
+    assert(group['inventory_sha256'] == Digest::SHA256.hexdigest(raw) && group['per_version_assessment_complete'] == false)
+    assert(inventory['historical_versions'] + inventory['newer_versions'] + inventory['unrecognized_tags'] + group['count'] == names.size)
+  end
+  test('contradictory or inconsistently repeated published names cannot be hidden by a family rule') do
+    conflict = kotlin_record('build-1.6.0', 'Kotlin 3.0.0', 3)
+    seed = kotlin_catalog(name_proofs + [conflict])
+    assert(seed['gaps'].include?('unreadable_release_record'))
+    http = Object.new; http.define_singleton_method(:tag_refs) { |_repo| 'a' * 40 + "\trefs/tags/build-1.6.0\n" }
+    result = Maintenance::AssessmentCatalog.channels(http, 'JetBrains/kotlin', '2.5.0-RC', seed)
+    assert(result.dig('tag_inventory', 'unrecognized_tags') == 1 && result.dig('tag_inventory', 'historical_versions') == 0)
+    duplicate = name_proofs.first.merge('name' => 'Kotlin 3.0.0')
+    result = kotlin_catalog(name_proofs + [duplicate])
+    assert(result['state'] == 'incomplete' && result.dig('name_interpretation', 'historical_aliases').empty?)
+    short = kotlin_record('v1.4-M3', 'Kotlin 1.4-M3', 4)
+    duplicate = conflict.merge('name' => 'Kotlin 1.6.0')
+    result = kotlin_catalog(name_proofs + [short, conflict, duplicate])
+    assert(!result.dig('name_interpretation', 'historical_aliases').key?('build-1.6.0'))
+    assert(kotlin_catalog(name_proofs + [conflict.merge('name' => 'Kotlin 3.0')])['state'] == 'incomplete')
+  end
+  test('naming evidence cannot transfer across a baseline or repository and has a publication record bound') do
+    seed = kotlin_catalog(name_proofs); calls = 0; http = Object.new
+    http.define_singleton_method(:tag_refs) { |_repo| calls += 1; '' }
+    [['JetBrains/kotlin', '3.0.0'], ['JetBrains/kotlin', '2.5.0'], ['example/owner', '2.5.0-RC']].each do |repo, baseline|
+      result = Maintenance::AssessmentCatalog.channels(http, repo, baseline, seed)
+      assert(result['state'] == 'incomplete' && result['gaps'].include?('release_name_evidence_binding_changed'))
+    end
+    assert(calls == 0)
+    reject('release_name_record_limit') { Maintenance::AssessmentReleaseNames.analyze(Array.new(401) { name_proofs.first }, 'JetBrains/kotlin', '2.5.0-RC', now: NOW) }
+  end
+  test('large unbound build families remain one compact blocked group with full raw membership') do
+    seed = kotlin_catalog(name_proofs); raw = (1..2000).map { |i| 'a' * 40 + "\trefs/tags/build-3.0.0-dev-#{i}\n" }.join
+    http = Object.new; http.define_singleton_method(:tag_refs) { |_repo| raw }
+    result = Maintenance::AssessmentCatalog.channels(http, 'JetBrains/kotlin', '2.5.0-RC', seed)
+    assert(result['releases'].empty? && result.dig('tag_inventory', 'blocked_build_group', 'count') == 2000)
+    assert(result['gaps'].include?('build_tag_publication_binding_unproven') && JSON.generate(result).bytesize < 16 * 1024)
+  end
   test('provider HTTP budget, byte limit, allowlist and per-payload cache are enforced') do
     Dir.mktmpdir do |dir|
       calls = 0

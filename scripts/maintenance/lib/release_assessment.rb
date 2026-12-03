@@ -3,6 +3,7 @@
 require_relative 'core'
 require_relative 'run_store'
 require_relative 'assessment_source_formats'
+require_relative 'assessment_release_names'
 require_relative '../adapters/kotlin_watch'
 require 'cgi'
 require 'rubygems/version'
@@ -136,7 +137,7 @@ module Maintenance
   end
 
   module AssessmentCatalog
-    VERSION = /\A\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.\-][0-9A-Za-z]+)*)?\z/
+    VERSION = AssessmentReleaseNames::VERSION
     MAX_MAVEN_VERSIONS = 4000
     module_function
 
@@ -161,9 +162,11 @@ module Maintenance
       end
       gaps << 'release_catalog_page_limit' unless complete
       baseline_version = Gem::Version.new(version(baseline).downcase)
+      names = AssessmentReleaseNames.analyze(rows, repository, baseline, now: now)
       releases = rows.filter_map do |row|
         raise Failure, 'invalid_release_record' unless row.is_a?(Hash) && [true, false].include?(row['draft']) && [true, false].include?(row['prerelease'])
         next if row['draft']
+        next if names['historical_aliases'].key?(row['tag_name'])
         begin
           value = version(row.fetch('tag_name'))
           next unless Gem::Version.new(value.downcase) > baseline_version
@@ -181,7 +184,7 @@ module Maintenance
       baseline_row = rows.find { |r| r['tag_name'].to_s.delete_prefix('v').downcase == baseline.downcase }
       gaps << 'baseline_release_tag_unavailable' unless baseline_row
       { 'state' => gaps.empty? ? 'collected' : 'incomplete', 'baseline' => baseline, 'baseline_tag' => baseline_row && baseline_row['tag_name'], 'baseline_published_at' => baseline_row && baseline_row['published_at'], 'repository' => repository,
-        'releases' => releases.uniq { |r| r['tag'] }.sort_by { |r| Gem::Version.new(r['version'].downcase) }, 'gaps' => gaps.uniq }
+        'name_interpretation' => names, 'releases' => releases.uniq { |r| r['tag'] }.sort_by { |r| Gem::Version.new(r['version'].downcase) }, 'gaps' => gaps.uniq }
     rescue Failure, KeyError, ArgumentError, TypeError => error
       { 'state' => 'incomplete', 'baseline' => baseline, 'repository' => repository, 'releases' => [], 'gaps' => [error.message] }
     end
@@ -227,15 +230,31 @@ module Maintenance
       gaps = catalog.fetch('gaps').dup
       references = []
       inventory = { 'state' => 'incomplete', 'method' => 'git_ls_remote_tags' }
+      names = catalog['name_interpretation']
+      AssessmentReleaseNames.validate_binding!(names, repository, baseline)
       raw = http.tag_refs(repository)
       rows = tag_records(raw)
       inventory.merge!('state' => 'collected', 'sha256' => Digest::SHA256.hexdigest(raw), 'bytes' => raw.bytesize,
         'tag_count' => rows.size, 'advertised_records' => raw.lines.size, 'unrecognized_tags' => 0,
-        'historical_versions' => 0, 'newer_versions' => 0, 'annotated_tags' => rows.count { |tag| tag['peeled_sha'] })
+        'historical_versions' => 0, 'newer_versions' => 0, 'historical_name_tags' => 0,
+        'blocked_build_group' => { 'state' => 'not_observed', 'count' => 0, 'same_core_count' => 0, 'newer_core_count' => 0,
+          'inventory_sha256' => Digest::SHA256.hexdigest(raw), 'per_version_assessment_complete' => false }, 'annotated_tags' => rows.count { |tag| tag['peeled_sha'] })
       rows.each do |tag|
         begin
           value = version(tag['name'])
         rescue Failure
+          disposition = AssessmentReleaseNames.disposition(tag['name'], names)
+          if %i[historical_alias historical_build].include?(disposition)
+            inventory['historical_versions'] += 1; inventory['historical_name_tags'] += 1
+            next
+          elsif %i[same_core_build newer_core_build].include?(disposition)
+            # Keep all raw members bound to the inventory. No inferred name may
+            # inherit another tag's notes/date or enter candidate qualification.
+            group = inventory['blocked_build_group']; group['state'] = 'blocked'; group['count'] += 1
+            group[disposition == :same_core_build ? 'same_core_count' : 'newer_core_count'] += 1
+            gaps << 'build_tag_publication_binding_unproven'
+            next
+          end
           inventory['unrecognized_tags'] += 1
           gaps << 'unrecognized_tag_catalog_entry'
           next
@@ -254,6 +273,8 @@ module Maintenance
           'url' => "https://github.com/#{repository}/tree/#{CGI.escape(tag['name'])}",
           'gaps' => ['official_release_notes_and_publication_date_unavailable'] }
       end
+      accounted = inventory['historical_versions'] + inventory['newer_versions'] + inventory['unrecognized_tags'] + inventory['blocked_build_group']['count']
+      raise Failure, 'tag_interpretation_accounting_mismatch' unless accounted == inventory['tag_count']
       maven.each do |spec|
         coordinate = spec.is_a?(Hash) ? spec.fetch('coordinate') : spec
         group, artifact = coordinate.split(':', 2)

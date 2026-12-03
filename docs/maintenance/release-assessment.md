@@ -375,3 +375,37 @@ from advertisement order or retrieval time.
 
 Protocol references: [Git ls-remote](https://git-scm.com/docs/git-ls-remote) and
 [GitHub releases API](https://docs.github.com/en/rest/releases/releases#list-releases).
+
+## Historical release-name interpretation
+
+Kotlin naming interpretation reuses collected official release metadata and the
+complete raw tag advertisement. It adds no provider request or schedule. Input
+stays bounded to 400 published records and at most four naming-proof records;
+tag, byte, time and shared acquisition limits remain unchanged.
+
+The `build-` family needs at least two independent official published tag/title
+version correspondences with distinct numeric cores older than the selected
+baseline. IDs, official URLs, valid publication timestamps, full record hashes,
+exact baseline/core and interpreter hash bind the evidence. These records
+corroborate a naming inference; they do not prove canonical artifact identity.
+Short historical two-component/milestone names need exact tag/title token
+agreement under the supported case/separator forms and a strictly older
+major/minor namespace. An omitted patch is not used to order a short name within
+the selected major/minor namespace. Missing ordinals are never
+invented. Inconsistent duplicate identities or conflicting numeric cores remain
+unresolved; arbitrary milestone/codename/source tag families are not waived.
+
+Only strictly older numeric cores receive inferred historical classification.
+Same-core prereleases stay blocked even if the existing comparator orders their
+labels before RC. Same/newer inferred build names are one blocked group with
+counts and complete membership bound to the retained advertisement digest.
+`per_version_assessment_complete` stays false: grouping records unresolved
+coverage, without claiming full individual-version assessment. Inferred names
+cannot borrow another tag's notes/date/commit or enter candidate qualification.
+Every tag is counted as historical, newer canonical, unknown or blocked inferred
+lead; a partition mismatch fails closed before Maven acquisition.
+
+Canonical published releases, selected Maven-coordinate checks, actual-code and
+security/provenance stages and meaningful native qualification retain their
+existing behavior. Unknown metadata keeps the assessment prerequisite open;
+manual new-release assessment, adoption and retirement rules are unchanged.
