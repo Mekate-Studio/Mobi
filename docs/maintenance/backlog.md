@@ -134,6 +134,14 @@ locally/with CI artifacts and publish only compact decision evidence.
    coverage and wider source/provenance/catalog gaps remain. Continue those
    automation gaps and keep manual new-release assessment gated. No adoption,
    risk exception, workaround retirement or ceiling change was authorized.
+   The [tag inventory slice](evidence/2026-12-03-release-tag-inventories.md)
+   collects complete bounded official advertisements for all six repositories,
+   including 48,949 Kotlin tags. Both full native phases, packet verification and
+   cleanup passed on the hardened transport; the four-page tag bound is removed.
+   Unsupported tag names and published release records remain explicit catalog
+   gaps. Continue automated interpretation from official publication evidence and
+   remaining impact/security provenance coverage; keep manual assessment gated
+   and adoption/retirement decisions separate.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine

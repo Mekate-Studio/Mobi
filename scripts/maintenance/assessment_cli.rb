@@ -63,8 +63,8 @@ module Maintenance
       report = { 'schema' => 1, 'run_id' => run_id, 'created_at' => @now.iso8601, 'kind' => 'local_release_assessment',
         'source' => source.public_identity, 'source_sha256' => Maintenance.digest(source.files), 'git' => source.git_identity, 'policy_sha256' => Maintenance.file_sha(policy_path),
         'bounds' => { 'seconds' => 2700, 'official_evidence_api_requests' => AssessmentPublicationQueue::ASSESSMENT_REQUESTS,
-          'official_response_bytes' => AssessmentPublicationQueue::ASSESSMENT_BYTES, 'publication_queue' => AssessmentPublicationQueue::LIMITS,
-          'release_pages_per_provider' => 4, 'qualified_candidates' => 1, 'concurrency' => 1, 'source_git_seconds' => 120, 'source_git_storage_bytes' => AssessmentGit::MAX_STORAGE, 'source_git_changed_file_limit' => AssessmentGit::MAX_FILES, 'cache' => 'fresh_per_run_with_bound_publication_recovery' },
+          'official_request_accounting' => 'http_requests_plus_git_inventory_acquisitions', 'official_response_bytes' => AssessmentPublicationQueue::ASSESSMENT_BYTES, 'publication_queue' => AssessmentPublicationQueue::LIMITS,
+          'release_pages_per_provider' => 4, 'tag_inventory_seconds' => 30, 'tag_inventory_records' => AssessmentCatalog::MAX_TAG_RECORDS, 'tag_inventory_bytes' => AssessmentHTTP::MAX_BYTES, 'tag_inventory_acquisitions_per_repository' => 1, 'qualified_candidates' => 1, 'concurrency' => 1, 'source_git_seconds' => 120, 'source_git_storage_bytes' => AssessmentGit::MAX_STORAGE, 'source_git_changed_file_limit' => AssessmentGit::MAX_FILES, 'cache' => 'fresh_per_run_with_bound_publication_recovery' },
         'adoption_authorized' => false, 'retirement_authorized' => false, 'pr_creation_authorized' => false,
         'assessment_prerequisite_complete' => false, 'catalogs' => {}, 'assessments' => [], 'gaps' => [] }
       pins = declarations(source)
