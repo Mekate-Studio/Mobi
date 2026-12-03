@@ -142,6 +142,14 @@ locally/with CI artifacts and publish only compact decision evidence.
    gaps. Continue automated interpretation from official publication evidence and
    remaining impact/security provenance coverage; keep manual assessment gated
    and adoption/retirement decisions separate.
+   The [historical name slice](evidence/2026-12-03-historical-release-names.md)
+   classifies 48 published names and 42,447 historical tag names using bounded
+   official corroboration. Three published names and 1,330 unknown tags remain;
+   3,837 same/newer inferred leads stay explicitly blocked with full raw membership
+   retained. Both native phases, packet verification and cleanup passed. Continue
+   automated publication/source-identity binding and remaining interpretation,
+   actual-code and security/provenance coverage. Naming inference grants no
+   canonical identity, publication age, adoption or retirement authority.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine
