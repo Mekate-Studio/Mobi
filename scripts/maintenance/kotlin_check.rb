@@ -64,7 +64,7 @@ module Maintenance
           pair = Process.wait2(pid, Process::WNOHANG); status = pair && pair.last
           now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
           if @native && now - observed_at >= 1
-            @native.observe!; observed_at = now
+            observe_native!; observed_at = now
           end
           sleep 0.1 unless status
         end
@@ -81,6 +81,10 @@ module Maintenance
 
     def classify_command(_name, text, code)
       KotlinEvidence.classify(text, code)
+    end
+
+    def observe_native!
+      @native.observe!
     end
 
     def cli(name, *args)

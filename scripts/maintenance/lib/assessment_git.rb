@@ -2,6 +2,7 @@
 
 require_relative 'core'
 require_relative 'assessment_source_formats'
+require_relative 'assessment_provider_trace'
 require 'rbconfig'
 
 module Maintenance
@@ -108,11 +109,56 @@ module Maintenance
       { 'content' => text, 'content_sha256' => Digest::SHA256.hexdigest(body) }
     end
 
+    def provider_leads(repo, before, after, files, deadline:)
+      service = AssessmentProviderTrace::SERVICE
+      suffix = '/src/main/resources/META-INF/services/' + service
+      relevant = files.any? { |file| file['filename'].start_with?('compiler-compat/') && file['filename'].end_with?(suffix) }
+      return { 'state' => 'not_requested', 'targets' => [], 'gaps' => [] } unless relevant
+      trees = { 'baseline' => before, 'candidate' => after }.transform_values do |commit|
+        rows = command(repo, ['ls-tree', '-r', '-z', commit, '--', 'compiler-compat'], deadline).split("\0").filter_map do |row|
+          metadata, path = row.split("\t", 2)
+          next unless path && path.end_with?(suffix)
+          mode, type, blob = metadata.split
+          raise Failure, 'provider_descriptor_path_invalid' unless path.force_encoding(Encoding::UTF_8).valid_encoding? && !(path.split('/') & %w[. ..]).any?
+          raise Failure, 'provider_descriptor_regular_file_required' unless type == 'blob' && %w[100644 100755].include?(mode)
+          { 'path' => path, 'mode' => mode, 'blob' => blob, 'commit' => commit }
+        end
+        raise Failure, 'provider_descriptor_file_limit' if rows.size > 64
+        rows
+      end
+      paths = (files.map { |file| file['filename'] } + trees.values.flatten.map { |row| row['path'] }).uniq
+      raise Failure, 'source_git_file_limit' if paths.size > MAX_FILES
+      local = command(repo, ['cat-file', '--batch-all-objects', '--batch-check=%(objectname)'], deadline).lines.map(&:strip)
+      wanted = trees.values.flatten.map { |row| row['blob'] }.uniq - local
+      unless wanted.empty?
+        raise Failure, 'source_git_object_identity_invalid' unless wanted.all? { |sha| sha.match?(/\A[0-9a-f]{40}\z/) }
+        input = File.join(repo, 'provider-objects')
+        File.write(input, wanted.join("\n") + "\n")
+        command(repo, ['fetch', '--quiet', '--no-tags', '--stdin', 'origin'], deadline, input_path: input)
+      end
+      # Related descriptors share the transport's original aggregate text cap.
+      bytes = files.sum { |file| %w[patch baseline_content candidate_content].sum { |key| file[key].to_s.bytesize } }
+      phases = trees.transform_values do |rows|
+        rows.map do |row|
+          endpoint = format_endpoint(repo, row.fetch('blob'), row.fetch('mode'), deadline: deadline)
+          raise Failure, endpoint['gaps'].first if endpoint['gaps']
+          bytes += endpoint.fetch('content').bytesize
+          raise Failure, 'source_git_text_limit' if bytes > MAX_PATCHES
+          row.merge('content_sha256' => endpoint.fetch('content_sha256'), 'providers' => AssessmentSourceFormats.providers(endpoint.fetch('content')))
+        end
+      end
+      targets = phases.values.flatten.flat_map { |row| row['providers'] }.uniq.sort
+      AssessmentProviderTrace.targets!(targets)
+      { 'state' => 'collected', 'scope' => 'immutable_source_filter_leads_not_publication_or_execution', 'targets' => targets, 'phases' => phases, 'gaps' => [] }
+    rescue Failure, SystemCallError => error
+      { 'state' => 'incomplete', 'targets' => [], 'phases' => {}, 'gaps' => [error.is_a?(Failure) ? error.message : 'provider_descriptor_unavailable'] }
+    end
+
     def collect(repository, before, after, seconds: 120)
       raise Failure, 'unsupported_source_repository' unless repository.match?(%r{\A[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*\z})
       raise Failure, 'source_git_commit_identity_invalid' unless [before, after].all? { |sha| sha.match?(/\A[0-9a-f]{40}\z/) }
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
-      files = nil; temp = nil
+      files = nil; temp = nil; leads = nil
       Dir.mktmpdir('mobi-official-source-') do |repo|
         temp = repo
         command(repo, ['init', '--quiet'], deadline)
@@ -123,11 +169,12 @@ module Maintenance
           command(repo, ['-c', 'protocol.file.allow=never', 'fetch', '--quiet', '--filter=blob:none', '--depth=1', '--no-tags', 'origin', sha], deadline)
         end
         files = read_repository(repo, before, after, deadline: deadline)
+        leads = provider_leads(repo, before, after, files, deadline: deadline) if repository.downcase == 'zacsweers/metro'
       end
       raise Failure, 'source_git_cleanup_incomplete' if File.exist?(temp)
       { 'state' => 'collected', 'baseline_commit' => before, 'candidate_commit' => after, 'files' => files, 'gaps' => [],
         'source_method' => 'git_endpoint_diff', 'source_downloads_cleaned' => !File.exist?(temp),
-        'git_sha256' => Maintenance.file_sha('/usr/bin/git'), 'deriver_sha256' => Maintenance.file_sha(__FILE__) }
+        'git_sha256' => Maintenance.file_sha('/usr/bin/git'), 'deriver_sha256' => Maintenance.file_sha(__FILE__), 'provider_filter_leads' => leads }
     rescue Failure, SystemCallError => error
       { 'state' => 'incomplete', 'baseline_commit' => before, 'candidate_commit' => after, 'files' => files || [],
         'gaps' => [error.is_a?(Failure) ? error.message : 'source_git_unavailable'],

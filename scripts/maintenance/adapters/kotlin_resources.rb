@@ -145,16 +145,29 @@ module Maintenance
       raise Failure, 'Symlinked native observation file' if File.symlink?(path)
       observations = File.file?(path) ? JSON.parse(File.read(path)) : []
       jvms.each do |current|
-        observations << current unless observations.any? { |previous| %w[pid uid start].all? { |key| previous[key] == current[key] } }
+        retain_observation(observations, current)
       end
       RunStore.atomic(path, observations)
       path = File.join(@control, 'observed-native-children.json')
       raise Failure, 'Symlinked native child observation file' if File.symlink?(path)
       observations = File.file?(path) ? JSON.parse(File.read(path)) : []
       native_children.each do |current|
-        observations << current unless observations.any? { |previous| %w[pid uid start].all? { |key| previous[key] == current[key] } }
+        retain_observation(observations, current)
       end
       RunStore.atomic(path, observations)
+    end
+
+    def retain_observation(observations, current)
+      # Observation windows bind later JFR startup identity even when a shell
+      # spent time bootstrapping before exec. They grant no new signal rights.
+      now = Time.now.utc.iso8601(6)
+      previous = observations.find { |row| %w[pid uid start].all? { |key| row[key] == current[key] } }
+      if previous
+        first = previous.fetch('first_observed_at', now)
+        previous.merge!(current).merge!('first_observed_at' => first, 'last_observed_at' => now)
+      else
+        observations << current.merge('first_observed_at' => now, 'last_observed_at' => now)
+      end
     end
 
     def native_binaries(data)

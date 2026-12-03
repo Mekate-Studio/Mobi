@@ -128,6 +128,62 @@ partial membership credit. Inspection gaps preserve independent publication-byte
 and advisory results. Raw inventories remain ignored evidence; the summary
 reports phase observation states without upgrading adoption readiness.
 
+For changed Metro compatibility-factory registrations, the existing temporary
+Git store also reads the related descriptors at both immutable endpoints. Up to
+64 descriptors per phase share the original 2,000-file, 16-MiB text, 512-MiB
+object-store and 120-second limits. Their union supplies at most 128 exact
+binary class names under the supported compatibility namespace. These are
+filter leads, without a source-to-publication claim. No broad `create` filter
+or version-name inference is allowed.
+
+Only owned assessment native jobs enable narrowly filtered
+[JFR MethodTrace](https://docs.oracle.com/en/java/javase/25/docs/api/jdk.jfr/jdk/jfr/package-summary.html)
+events. Static/contracts, settings and dependency prerequisites run first.
+Both phases use the same filter union and zero threshold. The explicit reviewed
+host JDK preflights capabilities and decodes recordings; Toolchain-owned JVMs
+retain their own observed binary identities. No runtime is switched to enable
+tracing. The profile also records minimal JVM startup identity, parent process
+starts and data-loss notifications. Each JVM receives a 2-MiB recording/buffer
+budget and 128-frame stack depth; phase monitoring permits 64 recordings,
+4 MiB per file and 64 MiB total, checked during execution and before decoding.
+Ordinary onboarding and local/hosted native gates receive no trace flags; the
+quality tools' JDK 21 pin is unchanged.
+
+After owned JVM shutdown, a repo-owned JDK `RecordingFile` reader decodes one
+file at a time with a 128-MiB heap, 30-second per-process and 60-second per-phase
+deadline. Limits are 4,096 scanned events per file, 256 method events and 128
+retained host-Java process starts per phase, 16 startup records per file,
+128 frames per method event and 4 MiB aggregate decoded output. Names are capped
+at 512 characters, retained launch commands at 4,096 characters and startup JVM
+arguments at 128 Ki characters. Interpreted output retains only the phase-tag
+match, PID/start time and relevant host-Java launches, not full JVM arguments.
+Missing capabilities, overflow, data loss, corrupt recordings and ambiguous
+identities credit no partial execution. Diagnostic startup failures remain
+infrastructure outcomes. Failed requested filter leads remain incomplete.
+
+Credit requires the factory return descriptor, supported selector/registrar
+frames and a process binding. Every recording must contain one consistent
+startup PID/time matching its filename and the phase nonce. Live OS observations
+bind PID/UID/start to the retained observation window, allowing shell bootstrap
+before exec without accepting a reused PID observed only before JVM startup. A compiler JVM can
+finish between polls: its read-only binding instead requires one recorded launch
+from an OS-observed parent, the exact reviewed non-setuid host Java executable,
+a private argument-file pathname and matching child startup identity/tag. The
+child must start within ten seconds of the parent event; one second of event
+commit tolerance is allowed. The inferred UID basis is explicit. No arbitrary
+command, recursive ancestry, classpath content or artifact origin is inferred.
+These supplemental bindings never authorize signaling; existing live resource
+ownership and cleanup rules are unchanged.
+The adopted Toolchain uses this standard launch path: [Java argument-file execution](https://github.com/JetBrains/kotlin-toolchain/blob/f53674bce744f0b5e9ff235110dcc1d565d2c114/sources/amper-cli/src/org/jetbrains/amper/processes/JavaExec.kt) delegates to [Java ProcessBuilder](https://github.com/JetBrains/kotlin-toolchain/blob/f53674bce744f0b5e9ff235110dcc1d565d2c114/sources/libraries/async-processes/src/org/jetbrains/amper/processes/ProcessRunners.kt).
+The result proves a process/phase-scoped method execution attempt; it proves
+neither a successful return nor initialized context. Missing events never mean
+unused. Matching a recorded binary name to a selected descriptor/member remains
+only an artifact-name lead: defining bytes, complete classloader coverage,
+service impact and existing native/retirement obligations remain unresolved.
+Frozen qualification receipts are preserved; supplemental observations and raw
+recording hashes travel in the existing ignored evidence bundle and advisory
+receipts. Summaries show compact phase states and attempt counts.
+
 Protobuf schemas also use full hash-bound endpoints. The structural reader
 follows the official [proto2](https://protobuf.dev/reference/protobuf/proto2-spec/)
 and [proto3](https://protobuf.dev/reference/protobuf/proto3-spec/) references for
