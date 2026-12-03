@@ -326,8 +326,8 @@ Configured local app automations were also checked; none targets Mobi.
 
 Each checkout permits one leased assessment at a time, with concurrency one,
 a 45-minute assessment deadline, a
-25-minute per-phase check cap, 384 official HTTP requests and 256 MiB of charged
-response bodies, four 100-row pages per
+25-minute per-phase check cap, 384 logical official acquisitions (HTTP requests or Git tag inventories) and 256 MiB of charged
+response bodies, four 100-row release API pages per
 catalog, 4,000 versions per Maven metadata response, 8 MiB per HTTP body and a fresh URL/payload cache that lasts only that
 run, with only identity-bound publication recovery across interruption. Standalone
 HTTP callers retain their 128-request default. Exact source transport has 120 seconds, 512 MiB storage, 2,000 files and
@@ -346,3 +346,32 @@ the existing ownership/recovery protocol until final explicit runner cleanup.
 This reduces simultaneous disk use without weakening source/resource checks.
 Host SDK/tools/system caches and simulator runtimes remain outside the disposable
 cache boundary. Raw provider logs and inventories do not belong in source commits.
+
+## Official tag inventory coverage
+
+The assessment collects an official HTTPS Git tag advertisement through the
+existing isolated Git launcher. An empty repo with no templates is initialized
+and addressed explicitly, preventing parent-checkout configuration inheritance
+even when temporary storage is nested in another checkout. This replaces the four-page tag API walk; the
+release API still has its separate four-page bound. Each repository inventory
+costs one logical acquisition in the shared 384-acquisition budget, with at most
+30 seconds, 8 MiB stdout/stderr per file and 150,000 advertised records. Git's
+HTTPS negotiation can involve multiple protocol requests within that one session;
+there are no retries, redirects, object downloads or credential forwarding.
+The shared byte allowance reserves 8 MiB before acquisition and charges actual
+retained stdout on success; failed reservations remain charged. Temporary stores
+are removed before native qualification. Existing concurrency and total deadlines
+apply; no alternate provider is substituted on failure.
+
+Raw advertisements stay in ignored digest-bound evidence. Packets expose counts
+for unique tags, annotated tags, recognized historical/newer versions and unknown
+names. Annotated tag objects and peeled targets remain separate; candidate commit
+identity still comes from the official commit resolver. Inventory completeness
+establishes acquisition coverage, while unknown tag names remain interpretation
+gaps. Recognized releases at/below baseline are filtered before interval date and
+notes checks; unknown published release tags and malformed newer records still
+block coverage. Publication dates, notes and adoption readiness are never inferred
+from advertisement order or retrieval time.
+
+Protocol references: [Git ls-remote](https://git-scm.com/docs/git-ls-remote) and
+[GitHub releases API](https://docs.github.com/en/rest/releases/releases#list-releases).

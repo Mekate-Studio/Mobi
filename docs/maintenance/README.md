@@ -1,5 +1,10 @@
 # Quality and dependency maintenance
 
+The [official tag inventory result](evidence/2026-12-03-release-tag-inventories.md)
+binds complete advertisements for all six repositories, including 48,949 Kotlin
+tags. The tag page bound is removed; unsupported names/published records and
+actual-code/security provenance gaps still keep the prerequisite open.
+
 The [compiler provider execution result](evidence/2026-12-03-compiler-provider-execution.md)
 records 14 factory `create` attempts in each full native phase, including four
 attempts bound through startup lineage for short-lived JVMs. Successful return,

@@ -64,6 +64,99 @@ module ReleaseAssessmentTest
       assert(catalog([[row]])['state'] == 'incomplete')
     end
   end
+  test('historical publication defects do not hide newer intervals, but unknown tags still block') do
+    result = catalog([[release('0.9.0', published_at: nil, body: ''), release('1.1.0-Beta2')]])
+    assert(result['state'] == 'collected' && result['releases'].size == 1)
+    assert(catalog([[release('unknown-historical', published_at: nil)]])['state'] == 'incomplete')
+  end
+  test('complete tag advertisement validates count, identity, duplicates and annotation separately') do
+    raw = (1..450).map { |i| 'a' * 40 + "\trefs/tags/v1.1.0-Beta#{i}\n" }.join
+    raw += 'b' * 40 + "\trefs/tags/v2.0.0\n" + 'c' * 40 + "\trefs/tags/v2.0.0^{}\n"
+    tags = Maintenance::AssessmentCatalog.tag_records(raw)
+    assert(tags.size == 451 && tags.last['object_sha'] == 'b' * 40 && tags.last['peeled_sha'] == 'c' * 40)
+    [raw + raw.lines.first, "bad\trefs/tags/v3.0.0\n", 'a' * 40 + "\trefs/heads/main\n", 'a' * 40 + "\trefs/tags/v3.0.0"].each do |bad|
+      reject('tag_inventory') { Maintenance::AssessmentCatalog.tag_records(bad) }
+    end
+    reject('tag_inventory') { Maintenance::AssessmentCatalog.tag_records(raw, max_records: 450) }
+  end
+  test('tag inventory uses the shared evidence budget, cache and original raw body') do
+    Dir.mktmpdir do |dir|
+      calls = 0
+      transport = ->(_repository, seconds:) { calls += 1; assert(seconds.positive? && seconds <= 30); 'a' * 40 + "\trefs/tags/v1.1.0\n" }
+      http = Maintenance::AssessmentHTTP.new(dir, max_requests: 1, tag_transport: transport)
+      first = http.tag_refs('example/owner'); assert(first == http.tag_refs('example/owner'))
+      assert(calls == 1 && http.requests == 1 && http.receipts.size == 1)
+      receipt = http.receipts.first
+      assert(File.binread(File.join(dir, receipt['sha256'] + '.body')) == first)
+      assert(receipt['transport'] == 'git_ls_remote_tags' && receipt['transport_sha256'] == Maintenance.file_sha('/usr/bin/git'))
+      reject('budget') { http.tag_refs('example/other') }
+      reject('repository') { http.tag_refs('example/owner/../../bad') }
+    end
+  end
+  test('inventory transport is credential-free, bounded, and removes storage on success and failure') do
+    git = Maintenance::AssessmentGit
+    original = git.method(:command); paths = []
+    begin
+      git.define_singleton_method(:command) do |directory, argv, deadline, **limits|
+        paths << directory
+        if argv.first == 'init'
+          ReleaseAssessmentTest.assert(argv == ['init', '--quiet', '--template=']); next ''
+        end
+        ReleaseAssessmentTest.assert(argv.include?('--git-dir=.git'))
+        ReleaseAssessmentTest.assert(argv.include?('ls-remote') && argv.include?('--tags') && argv.last == 'https://github.com/example/owner.git')
+        ReleaseAssessmentTest.assert(argv.include?('http.followRedirects=false') && argv.include?('credential.helper='))
+        ReleaseAssessmentTest.assert(limits == { output_limit: 8 * 1024 * 1024, file_limit: 8 * 1024 * 1024 })
+        ReleaseAssessmentTest.assert(deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC) <= 30)
+        'a' * 40 + "\trefs/tags/v1.1.0\n"
+      end
+      assert(git.tag_refs('example/owner', seconds: 1).include?('v1.1.0'))
+      assert(paths.none? { |path| File.exist?(path) })
+      git.define_singleton_method(:command) do |directory, *_argv, **_limits|
+        paths << directory; raise Maintenance::Failure, 'contract_transport_failed'
+      end
+      reject('contract_transport_failed') { git.tag_refs('example/owner', seconds: 1) }
+      assert(paths.none? { |path| File.exist?(path) })
+      reject('deadline') { git.tag_refs('example/owner', seconds: 31) }
+    ensure
+      git.define_singleton_method(:command, original)
+    end
+  end
+  test('tag transport cannot inherit local configuration when temp storage is inside another checkout') do
+    git = Maintenance::AssessmentGit; original = git.method(:command); old_tmp = ENV['TMPDIR']
+    begin
+      Dir.mktmpdir('mobi-parent-config-') do |outer|
+        assert(system('/usr/bin/git', 'init', '--quiet', '--template=', outer))
+        File.open(File.join(outer, '.git/config'), 'a') { |f| f.write("\n[mobi]\ncontract = inherited-parent-config\n") }
+        ENV['TMPDIR'] = outer
+        git.define_singleton_method(:command) do |directory, argv, deadline, **limits|
+          if argv.include?('ls-remote')
+            ReleaseAssessmentTest.assert(File.directory?(File.join(directory, '.git')) && argv.include?('--git-dir=.git'))
+            ReleaseAssessmentTest.reject('source_git_transport_or_command_failed') do
+              original.call(directory, ['config', '--get', 'mobi.contract'], deadline)
+            end
+            'a' * 40 + "\trefs/tags/v1.1.0\n"
+          else
+            original.call(directory, argv, deadline, **limits)
+          end
+        end
+        assert(git.tag_refs('example/owner', seconds: 5).include?('v1.1.0'))
+      end
+    ensure
+      ENV['TMPDIR'] = old_tmp
+      git.define_singleton_method(:command, original)
+    end
+  end
+  test('unknown tag names and transport failure stay explicit without a page fallback') do
+    http = Object.new
+    http.define_singleton_method(:tag_refs) { |_repo| 'a' * 40 + "\trefs/tags/source/checkpoint\n" }
+    seed = { 'state' => 'collected', 'releases' => [], 'gaps' => [] }
+    result = Maintenance::AssessmentCatalog.channels(http, 'example/owner', '1.0.0', seed)
+    assert(result['state'] == 'incomplete' && result.dig('tag_inventory', 'state') == 'collected')
+    assert(result.dig('tag_inventory', 'unrecognized_tags') == 1 && result['gaps'].include?('unrecognized_tag_catalog_entry'))
+    http.define_singleton_method(:tag_refs) { |_repo| raise Maintenance::Failure, 'inventory_failed' }
+    failed = Maintenance::AssessmentCatalog.channels(http, 'example/owner', '1.0.0', seed)
+    assert(!failed['channels_cross_checked'] && failed.dig('tag_inventory', 'state') == 'incomplete' && failed['gaps'].include?('inventory_failed'))
+  end
   test('provider HTTP budget, byte limit, allowlist and per-payload cache are enforced') do
     Dir.mktmpdir do |dir|
       calls = 0
@@ -90,6 +183,7 @@ module ReleaseAssessmentTest
         '<metadata><groupId>example</groupId><artifactId>api</artifactId><versioning><versions><version>1.0.0</version><version>1.1.0-Beta10</version></versions></versioning></metadata>'
       end
     end
+    http.define_singleton_method(:tag_refs) { |_repo| 'a' * 40 + "\trefs/tags/v1.1.0-Beta2\n" }
     seed = { 'state' => 'collected', 'releases' => [], 'gaps' => [] }
     result = Maintenance::AssessmentCatalog.channels(http, 'example/owner', '1.0.0', seed, maven: ['example:api'])
     assert(result['channels_cross_checked'] && result['releases'].map { |row| row['version'] } == %w[1.1.0-Beta2 1.1.0-Beta10])
@@ -277,7 +371,7 @@ module ReleaseAssessmentTest
           JSON.generate('sha' => url.end_with?('v1.5.0') ? 'a' * 40 : 'b' * 40)
         end
       end
-      http = Maintenance::AssessmentHTTP.new(File.join(root, 'evidence'), transport: transport)
+      http = Maintenance::AssessmentHTTP.new(File.join(root, 'evidence'), transport: transport, tag_transport: ->(_repo, seconds:) { '' })
       called = 0
       qualifier = lambda do |_root, source, edits, _store, **_options|
         called += 1

@@ -16,16 +16,22 @@ module Maintenance
     MAX_BYTES = 8 * 1024 * 1024
     attr_reader :receipts, :requests, :failures, :output, :charged_bytes
 
-    def initialize(output, token: nil, max_requests: 128, seconds: 2700, transport: nil, max_total_bytes: 256 * 1024 * 1024)
+    def initialize(output, token: nil, max_requests: 128, seconds: 2700, transport: nil, max_total_bytes: 256 * 1024 * 1024, tag_transport: nil)
       @output, @token, @max_requests = output, token, max_requests
       @deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
       @transport = transport || method(:request)
+      @tag_transport = tag_transport
       @receipts, @requests, @cache, @failures, @backoff = [], 0, {}, [], {}
       @charged_bytes, @max_total_bytes = 0, max_total_bytes
     end
 
     def remaining_seconds
       [@deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0].max
+    end
+
+    def tag_refs(repository)
+      raise Failure, 'unsupported_tag_repository' unless repository.match?(%r{\A[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*\z})
+      fetch("https://github.com/#{repository}.git", nil, git_tags: true)
     end
 
     def request(url, payload = nil)
@@ -78,11 +84,11 @@ module Maintenance
         'response_sha256' => Digest::SHA256.hexdigest(body) }
     end
 
-    def fetch(url, payload = nil, max_bytes: MAX_BYTES, seconds: nil)
+    def fetch(url, payload = nil, max_bytes: MAX_BYTES, seconds: nil, git_tags: false)
       raise Failure, 'invalid_provider_response_limit' unless max_bytes.is_a?(Integer) && max_bytes.positive? && max_bytes <= MAX_BYTES
       raise Failure, 'provider_deadline' if seconds && (!seconds.is_a?(Numeric) || !seconds.finite? || seconds <= 0)
       uri = URI(url)
-      raise Failure, 'Unsupported assessment URL' unless uri.scheme == 'https' && HOSTS.include?(uri.host) && !uri.userinfo && !uri.fragment && [nil, 443].include?(uri.port)
+      raise Failure, 'Unsupported assessment URL' unless uri.scheme == 'https' && (git_tags ? uri.host == 'github.com' && uri.path.match?(%r{\A/[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.git\z}) : HOSTS.include?(uri.host)) && !uri.userinfo && !uri.fragment && [nil, 443].include?(uri.port)
       key = [url, Maintenance.digest(payload)]
       if @cache.key?(key)
         raise Failure, 'provider_response_size' if @cache.fetch(key).bytesize > max_bytes
@@ -96,13 +102,21 @@ module Maintenance
       @request_deadline = seconds && Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
       @requests += 1
       @charged_bytes += max_bytes
-      body = payload ? @transport.call(url, payload) : @transport.call(url)
+      body = if git_tags
+               require_relative 'assessment_git'
+               transport = @tag_transport || AssessmentGit.method(:tag_refs)
+               transport.call(uri.path.delete_prefix('/').delete_suffix('.git'), seconds: [remaining_seconds, 30].min)
+             else
+               payload ? @transport.call(url, payload) : @transport.call(url)
+             end
       raise Failure, 'provider_response_size' unless body.is_a?(String) && body.bytesize <= max_bytes
       @charged_bytes -= max_bytes - body.bytesize
       sha = Digest::SHA256.hexdigest(body)
       File.binwrite(File.join(@output, sha + '.body'), body)
       @receipts << { 'url' => url, 'retrieved_at' => Time.now.utc.iso8601, 'sha256' => sha, 'bytes' => body.bytesize, 'request_sha256' => Maintenance.digest(payload),
-        'transport_sha256' => Maintenance.file_sha('/usr/bin/curl') }
+        'transport_sha256' => Maintenance.file_sha(git_tags ? '/usr/bin/git' : '/usr/bin/curl'),
+        'transport' => git_tags ? 'git_ls_remote_tags' : 'https',
+        'deriver_sha256' => git_tags ? Maintenance.file_sha(File.join(__dir__, 'assessment_git.rb')) : nil }
       @cache[key] = body
       body
     rescue URI::InvalidURIError, JSON::ParserError => error
@@ -152,9 +166,9 @@ module Maintenance
         next if row['draft']
         begin
           value = version(row.fetch('tag_name'))
+          next unless Gem::Version.new(value.downcase) > baseline_version
           published = Time.iso8601(row.fetch('published_at'))
           raise Failure, 'future_release_date' if published > now
-          next unless Gem::Version.new(value.downcase) > baseline_version
           raise Failure, 'missing_release_notes' unless row['body'].is_a?(String) && !row['body'].strip.empty?
           { 'version' => value, 'tag' => row['tag_name'], 'published_at' => published.utc.iso8601,
             'channel' => row['prerelease'] || value.include?('-') ? 'prerelease' : 'stable',
@@ -179,6 +193,31 @@ module Maintenance
       sha
     end
 
+    MAX_TAG_RECORDS = 150_000
+
+    def tag_records(raw, max_records: MAX_TAG_RECORDS)
+      raise Failure, 'tag_inventory_encoding' unless raw.is_a?(String) && raw.dup.force_encoding(Encoding::UTF_8).valid_encoding?
+      raise Failure, 'tag_inventory_truncated' unless raw.empty? || raw.end_with?("\n")
+      lines = raw.lines
+      raise Failure, 'tag_inventory_record_limit' if lines.size > max_records
+      refs = {}
+      lines.each do |line|
+        fields = line.chomp.split("\t", -1)
+        raise Failure, 'tag_inventory_record_invalid' unless fields.size == 2
+        sha, ref = fields
+        raise Failure, 'tag_inventory_record_invalid' unless sha&.match?(/\A[0-9a-f]{40}\z/) && ref&.start_with?('refs/tags/')
+        name = ref.delete_prefix('refs/tags/'); peeled = name.end_with?('^{}'); name = name.delete_suffix('^{}') if peeled
+        # Git ref restrictions prevent malformed or ambiguous advertised names.
+        raise Failure, 'tag_inventory_name_invalid' if name.empty? || name.bytesize > 1024 || name.match?(/[\x00-\x20\x7f~^:?*\[\\]/) || name.include?('..') || name.include?('@{') || name.split('/', -1).any? { |part| part.empty? || part.start_with?('.') || part.end_with?('.', '.lock') }
+        row = (refs[name] ||= { 'name' => name })
+        key = peeled ? 'peeled_sha' : 'object_sha'
+        raise Failure, 'tag_inventory_duplicate_ref' if row.key?(key)
+        row[key] = sha
+      end
+      raise Failure, 'tag_inventory_orphan_peeled_ref' unless refs.values.all? { |row| row['object_sha'] }
+      refs.values
+    end
+
     # Releases omit unpublished-to-GitHub prereleases. Cross-check official tags
     # and the actual Maven coordinates; absent notes/dates remain blockers,
     # rather than being invented from tag order or an artifact's fetch time.
@@ -187,31 +226,34 @@ module Maintenance
       lower = Gem::Version.new(version(baseline).downcase)
       gaps = catalog.fetch('gaps').dup
       references = []
-      complete = false
-      4.times do |page|
-        rows = http.get("https://api.github.com/repos/#{repository}/tags?per_page=100&page=#{page + 1}")
-        raise Failure, 'invalid_tag_page' unless rows.is_a?(Array) && rows.size <= 100
-        rows.each do |tag|
-          raise Failure, 'invalid_tag_record' unless tag.is_a?(Hash) && tag['name'].is_a?(String)
-          begin
-            value = version(tag['name'])
-          rescue Failure
-            gaps << 'unrecognized_tag_catalog_entry'
-            next
-          end
-          next unless Gem::Version.new(value.downcase) > lower
-          next if known.key?(value.downcase)
-          sha = tag.dig('commit', 'sha')
-          raise Failure, 'invalid_tag_commit' unless sha.is_a?(String) && sha.match?(/\A[0-9a-f]{40}\z/)
-          known[value.downcase] = { 'version' => value, 'tag' => tag['name'], 'candidate_commit' => sha,
-            'channel' => value.include?('-') ? 'prerelease' : 'stable', 'published_at' => nil,
-            'url' => "https://github.com/#{repository}/tree/#{sha}", 'gaps' => ['official_release_notes_and_publication_date_unavailable'] }
+      inventory = { 'state' => 'incomplete', 'method' => 'git_ls_remote_tags' }
+      raw = http.tag_refs(repository)
+      rows = tag_records(raw)
+      inventory.merge!('state' => 'collected', 'sha256' => Digest::SHA256.hexdigest(raw), 'bytes' => raw.bytesize,
+        'tag_count' => rows.size, 'advertised_records' => raw.lines.size, 'unrecognized_tags' => 0,
+        'historical_versions' => 0, 'newer_versions' => 0, 'annotated_tags' => rows.count { |tag| tag['peeled_sha'] })
+      rows.each do |tag|
+        begin
+          value = version(tag['name'])
+        rescue Failure
+          inventory['unrecognized_tags'] += 1
+          gaps << 'unrecognized_tag_catalog_entry'
+          next
         end
-        if rows.size < 100
-          complete = true; break
+        unless Gem::Version.new(value.downcase) > lower
+          inventory['historical_versions'] += 1
+          next
         end
+        inventory['newer_versions'] += 1
+        next if known.key?(value.downcase)
+        # An advertisement can point at an annotated tag object (or other Git
+        # object). Only the existing official commit resolver grants commit identity.
+        known[value.downcase] = { 'version' => value, 'tag' => tag['name'],
+          'tag_object_sha' => tag['object_sha'], 'tag_peeled_sha' => tag['peeled_sha'],
+          'channel' => value.include?('-') ? 'prerelease' : 'stable', 'published_at' => nil,
+          'url' => "https://github.com/#{repository}/tree/#{CGI.escape(tag['name'])}",
+          'gaps' => ['official_release_notes_and_publication_date_unavailable'] }
       end
-      gaps << 'tag_catalog_page_limit' unless complete
       maven.each do |spec|
         coordinate = spec.is_a?(Hash) ? spec.fetch('coordinate') : spec
         group, artifact = coordinate.split(':', 2)
@@ -239,11 +281,11 @@ module Maintenance
         end
       end
       catalog.merge('state' => gaps.empty? ? 'collected' : 'incomplete', 'gaps' => gaps.uniq,
-        'maven_metadata' => references, 'channels_cross_checked' => true,
+        'tag_inventory' => inventory, 'maven_metadata' => references, 'channels_cross_checked' => true,
         'releases' => known.values.sort_by { |row| Gem::Version.new(row['version'].downcase) })
     rescue Failure, KeyError, TypeError, ArgumentError, NoMethodError, REXML::ParseException => error
       catalog.merge('state' => 'incomplete', 'gaps' => (gaps + [error.is_a?(Failure) ? error.message : 'malformed_channel_catalog']).uniq,
-        'maven_metadata' => references, 'channels_cross_checked' => false,
+        'tag_inventory' => inventory, 'maven_metadata' => references, 'channels_cross_checked' => false,
         'releases' => known.values.sort_by { |row| Gem::Version.new(row['version'].downcase) })
     end
 

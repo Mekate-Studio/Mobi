@@ -23,22 +23,22 @@ module Maintenance
     end
     module_function
 
-    def command(repo, argv, deadline, input_path: nil)
+    def command(repo, argv, deadline, input_path: nil, output_limit: MAX_PATCHES, file_limit: 268435456)
       remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
       raise Failure, 'source_git_deadline' unless remaining.positive?
       log = File.join(repo, 'command.log')
       env = { 'PATH' => '/usr/bin:/bin', 'HOME' => repo, 'LC_ALL' => 'C', 'GIT_CONFIG_GLOBAL' => File::NULL,
         'GIT_CONFIG_NOSYSTEM' => '1', 'GIT_TERMINAL_PROMPT' => '0', 'GIT_ASKPASS' => '/usr/bin/false', 'GIT_LITERAL_PATHSPECS' => '1', 'GIT_NO_LAZY_FETCH' => '1' }
       # Bound each output/pack file as well as the aggregate object store.
-      launcher = [File.realpath(RbConfig.ruby), '-e', 'Process.setrlimit(:FSIZE, 268435456); exec(*ARGV)', '/usr/bin/git']
+      launcher = [File.realpath(RbConfig.ruby), '-e', 'Process.setrlimit(:FSIZE, Integer(ARGV.shift)); exec(*ARGV)', file_limit.to_s, '/usr/bin/git']
       # One-shot stores have no background maintenance lifecycle. All Git work
       # must stay within this command's process group and deadline.
       status = Maintenance.run(launcher + ['-c', 'maintenance.auto=false', '-c', 'gc.auto=0'] + argv, cwd: repo, env: env, log: log, timeout: remaining, stderr_log: File.join(repo, 'command.stderr.log'), input_path: input_path)
       unless status.success?
-        diagnostic = File.binread(File.join(repo, 'command.stderr.log'), 8192).force_encoding(Encoding::UTF_8).scrub
+        diagnostic = File.binread(File.join(repo, 'command.stderr.log'), 8192).to_s.dup.force_encoding(Encoding::UTF_8).scrub
         raise TransportFailure.new('source_git_transport_or_command_failed', diagnostic)
       end
-      raise Failure, 'source_git_output_limit' if File.size(log) > MAX_PATCHES
+      raise Failure, 'source_git_output_limit' if File.size(log) > output_limit
       objects = File.join(repo, '.git', 'objects')
       size = Dir.glob(File.join(objects, '**', '*')).sum do |path|
         raise Failure, 'symlinked_source_git_object' if File.symlink?(path)
@@ -46,6 +46,29 @@ module Maintenance
       end
       raise Failure, 'source_git_storage_limit' if size > MAX_STORAGE
       File.binread(log)
+    end
+
+    # Advertisement only: no objects, checkout, credential helper or redirects.
+    # Keep this under the caller's shared evidence budget/deadline.
+    def tag_refs(repository, seconds:)
+      raise Failure, 'unsupported_tag_repository' unless repository.match?(%r{\A[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*\z})
+      raise Failure, 'tag_inventory_deadline' unless seconds.is_a?(Numeric) && seconds.finite? && seconds.positive? && seconds <= 30
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+      raw = nil; temp = nil
+      Dir.mktmpdir('mobi-official-tags-') do |repo|
+        temp = repo
+        # TMPDIR may be inside another checkout. A fresh explicit Git directory
+        # prevents ancestor URL rewrites, headers or hooks from entering transport.
+        command(repo, ['init', '--quiet', '--template='], deadline, output_limit: 8 * 1024 * 1024, file_limit: 8 * 1024 * 1024)
+        raw = command(repo, ['--git-dir=.git', '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
+          '-c', 'http.followRedirects=false', '-c', 'credential.helper=', '-c', 'protocol.version=2',
+          'ls-remote', '--tags', "https://github.com/#{repository}.git"], deadline,
+          output_limit: 8 * 1024 * 1024, file_limit: 8 * 1024 * 1024)
+      end
+      raise Failure, 'tag_inventory_cleanup_incomplete' if File.exist?(temp)
+      raw
+    rescue SystemCallError
+      raise Failure, 'tag_inventory_transport_unavailable'
     end
 
     def read_repository(repo, before, after, deadline:)
