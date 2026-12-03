@@ -313,6 +313,10 @@ module KotlinRehearsalTest
         handler.observe!
         observed = JSON.parse(File.read(File.join(handler.control, 'observed-jvms.json')))
         assert(observed.any? { |current| current['pid'] == pid })
+        first = observed.find { |current| current['pid'] == pid }.fetch('first_observed_at')
+        handler.observe!
+        updated = JSON.parse(File.read(File.join(handler.control, 'observed-jvms.json'))).find { |current| current['pid'] == pid }
+        assert(updated['first_observed_at'] == first && Time.iso8601(updated.fetch('last_observed_at')) >= Time.iso8601(first))
         handler.stop!; Process.wait(pid)
         assert(handler.quiescent?)
       ensure

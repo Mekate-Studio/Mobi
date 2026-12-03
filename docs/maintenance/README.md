@@ -1,10 +1,12 @@
 # Quality and dependency maintenance
 
-The [selected compiler service check](evidence/2026-12-02-selected-compiler-services.md)
-connects changed provider names to descriptor/class-member observations in exact
-selected plugin bytes and invocation scopes. Execution, complete classloader
-coverage and source-to-publication correspondence remain unproven. The full
-assessment and this replay keep the automation prerequisite open.
+The [compiler provider execution result](evidence/2026-12-03-compiler-provider-execution.md)
+records 14 factory `create` attempts in each full native phase, including four
+attempts bound through startup lineage for short-lived JVMs. Successful return,
+defining bytes and complete classloader coverage remain unproven. Source,
+provenance and catalog gaps keep the automation prerequisite open. The earlier
+[selected service check](evidence/2026-12-02-selected-compiler-services.md)
+retains its original membership-only qualification limits.
 
 **New-release assessment is gated until automated assessment is operational.**
 No further manual assessment of new releases is authorized. Discovery or a

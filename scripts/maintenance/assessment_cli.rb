@@ -140,7 +140,9 @@ module Maintenance
             row['patch_file'] = 'candidate-patch-' + name + '-' + release['version'] + '.json'
             RunStore.atomic(File.join(@output, row['patch_file']), edits)
             store ||= RunStore.new(File.join(parent, 'runs-release-assessment'))
-            qualification, security, cleanup = @qualifier.call(@root, source, edits, store, deadline: deadline, http: http)
+            leads = interval['provider_filter_leads']
+            provider_targets = leads.fetch('targets', []) if leads && leads['state'] != 'not_requested'
+            qualification, security, cleanup = @qualifier.call(@root, source, edits, store, deadline: deadline, http: http, provider_targets: provider_targets)
             row['stages'].merge!('qualification' => qualification, 'security' => security, 'cleanup' => cleanup)
             row['stages']['impact'] = AssessmentServices.relate(row['stages']['impact'], security)
             row['stages']['evidence'] = AssessmentBundle.export(@root, @output, qualification, security: security)
@@ -232,7 +234,13 @@ module Maintenance
         membership = row.dig('stages', 'impact', 'selected_service_membership')
         if membership
           phases = membership.fetch('phases').map { |phase, value| phase + ' ' + value.fetch('state') }
-          lines << '- Selected compiler service metadata: ' + membership.fetch('state') + ' (' + phases.join(', ') + '); execution and complete classloader coverage remain unproven.'
+          lines << '- Selected compiler service metadata: ' + membership.fetch('state') + ' (' + phases.join(', ') + '); membership alone establishes no execution or complete classloader coverage.'
+        end
+        %w[baseline candidate].each do |phase|
+          trace = row.dig('stages', 'security', 'advisories', phase, 'provider_method_observations')
+          next unless trace
+          attempts = trace.fetch('executions', []).sum { |event| event.fetch('attempts') }
+          lines << '- Provider selection-path method observation (' + phase + '): ' + trace.fetch('state') + ' (' + attempts.to_s + ' create attempts); successful return, defining bytes and complete classloader coverage remain unproven.'
         end
         ids = row.dig('stages', 'impact', 'workarounds').to_a.map { |entry| entry['id'] }
         lines << '- Workaround rechecks: ' + ids.join(', ') + '; retirement remains unqualified.' unless ids.empty?

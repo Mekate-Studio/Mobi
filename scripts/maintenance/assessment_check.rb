@@ -4,6 +4,7 @@ require_relative 'kotlin_check'
 require_relative 'lib/build_inputs'
 require_relative 'lib/assessment_ownership'
 require_relative 'lib/assessment_classpaths'
+require_relative 'lib/assessment_provider_trace'
 require_relative 'adapters/assessment_qualification'
 require 'base64'
 
@@ -32,6 +33,7 @@ module Maintenance
       # These qualify the harness and its historical fixtures, not the changed
       # library's runtime behavior. A broken prerequisite is inconclusive.
       return 'infrastructure' if name == 'maintenance-contracts' && code != 0
+      return 'infrastructure' if code != 0 && text.match?(/(?:Error occurred during initialization of (?:VM|boot layer)|Could not start recording|Failure when starting JFR|Unrecognized VM option)/)
       super
     end
 
@@ -50,6 +52,16 @@ module Maintenance
       init = File.join(@env.fetch('GRADLE_USER_HOME'), 'init.d')
       FileUtils.mkdir_p(init)
       FileUtils.cp(File.join(@work, 'scripts/maintenance/adapters/delegated_resolution.gradle'), File.join(init, 'mobi-evidence.gradle'))
+      capture = AssessmentProviderTrace.start(@control, @env.fetch('JAVA_HOME'), @assessment_host['provider_targets'])
+      options = capture.delete('java_tool_options')
+      @provider_capture = capture
+      write_evidence('provider-method-capture', capture)
+      @env['JAVA_TOOL_OPTIONS'] = [@env['JAVA_TOOL_OPTIONS'], @native.tag, options].compact.join(' ') if options
+    end
+
+    def observe_native!
+      super
+      AssessmentProviderTrace.files!(@control) if @provider_capture && @provider_capture['state'] == 'enabled'
     end
 
     def capture_owner_inputs

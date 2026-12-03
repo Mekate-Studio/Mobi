@@ -6,6 +6,7 @@ require_relative '../lib/upgrade_graph'
 require_relative '../lib/advisory_review'
 require_relative '../lib/assessment_security'
 require_relative '../lib/assessment_publication_queue'
+require_relative '../lib/assessment_provider_trace'
 
 module Maintenance
   module AssessmentPatch
@@ -73,7 +74,7 @@ module Maintenance
   class AssessmentQualification
     attr_reader :plan, :code_files
 
-    def initialize(root, source:, edits:)
+    def initialize(root, source:, edits:, provider_targets: nil)
       self.class.disk_preflight!(root)
       java = ENV['JAVA_HOME']; sdk = ENV['ANDROID_HOME'] || ENV['ANDROID_SDK_ROOT']
       raise Failure, 'qualification_requires_explicit_java_and_android_sdk' unless java && sdk && File.executable?(File.join(java, 'bin/java')) && File.directory?(File.join(sdk, 'platforms'))
@@ -83,6 +84,10 @@ module Maintenance
         'java_home' => File.realpath(java), 'android_sdk' => File.realpath(sdk), 'developer_dir' => File.realpath(developer.strip), 'macro_validation' => 'NO', 'maven_central_url' => self.class.maven_endpoint(ENV['KOTLIN_DEFAULT_MAVEN_CENTRAL_URL']) }
       quality = host['ruby'].match(%r{\A(.+/\.quality)/[^/]+/[0-9a-f]{64}/ruby/bin/ruby\z})
       host['quality_store'] = quality[1] if quality
+      if provider_targets
+        raise Failure, 'provider_trace_target_invalid' unless provider_targets.is_a?(Array)
+        host['provider_targets'] = provider_targets.empty? ? [] : AssessmentProviderTrace.targets!(provider_targets)
+      end
       parent = File.join(root, '.maintenance', 'assessment-inputs')
       raise Failure, 'Symlinked assessment inputs' if File.symlink?(File.dirname(parent)) || File.symlink?(parent)
       FileUtils.mkdir_p(parent)
@@ -90,6 +95,8 @@ module Maintenance
       RunStore.atomic(host_path, host)
       @code_files = [__FILE__, host_path] + %w[assessment_check.rb assessment_provenance.py assessment_library_member.py kotlin_check.rb lib/kotlin_evidence.rb lib/build_inputs.rb lib/assessment_ownership.rb lib/assessment_compiler_plugins.rb lib/assessment_classpaths.rb lib/assessment_compiler_libraries.rb lib/assessment_publication_queue.rb adapters/delegated_resolution.gradle adapters/kotlin_resources.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files += %w[assessment_services.py lib/assessment_services.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
+      @code_files += %w[assessment_provider_trace.java lib/assessment_provider_trace.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
+      @code_files += %w[java jfr].map { |name| File.join(java, 'bin', name) }.select { |path| File.executable?(path) }
       @code_files << '/usr/bin/python3' if File.executable?('/usr/bin/python3')
       @plan = { 'schema' => 1, 'id' => 'release-assessment-mobile', 'scope' => 'local_development_candidate_assessment',
         'resource_types' => %w[filesystem process-group kotlin-native], 'phase_workspace_retention' => 'evidence_only',
@@ -116,8 +123,8 @@ module Maintenance
       available
     end
 
-    def self.run(root, source, edits, store, deadline:, http:)
-      adapter = new(root, source: source, edits: edits)
+    def self.run(root, source, edits, store, deadline:, http:, provider_targets: nil)
+      adapter = new(root, source: source, edits: edits, provider_targets: provider_targets)
       policy = JSON.parse(File.read(File.join(root, 'maintenance-execution-policy.json')))
       remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
       raise Failure, 'assessment_deadline' unless remaining > 0
@@ -184,8 +191,24 @@ module Maintenance
         phase_evidence[phase] = { 'file' => File.join(control, evidence.fetch('assessment-provenance').fetch('file')).delete_prefix(root + '/'),
           'sha256' => evidence.fetch('assessment-provenance').fetch('sha256') }
         owners = provenance.fetch('owner_inputs', {})
+        if evidence['provider-method-capture']
+          capture = read.call('provider-method-capture')
+          # The runtime path is bound in the native resource receipt. Its
+          # identity is checked again by the post-shutdown decoder.
+          resources = JSON.parse(File.read(File.join(control, 'native-resources.json')))
+          observed = %w[observed-jvms observed-native-children].flat_map do |name|
+            path = File.join(control, name + '.json')
+            File.file?(path) && !File.symlink?(path) ? JSON.parse(File.read(path)) : []
+          end
+          trace = AssessmentProviderTrace.decode(control, resources.fetch('java_home'), capture, observed, nonce: resources.fetch('nonce'), workspace: resources.fetch('workspace'))
+          RunStore.atomic(File.join(control, 'provider-method-observations.json'), trace)
+          owners = owners.merge('provider_method_observations' => trace)
+        end
         authority = AssessmentCompilerPlugins.authority(http, owners['toolchain_version']) if owners['effective_settings']
         inputs = AssessmentSecurity.queries(graphs, provenance, plugin_authority: authority)
+        inputs['provider_method_observations'] = owners['provider_method_observations'] if owners['provider_method_observations']
+        trace = inputs['provider_method_observations']
+        inputs['gaps'] = (inputs.fetch('gaps') + trace.fetch('gaps')).uniq if trace && trace['state'] == 'incomplete'
         [phase, inputs.merge('graph_sha256' => Maintenance.digest(graphs), 'provenance_sha256' => Maintenance.digest(provenance))]
       end
       policy = JSON.parse(File.read(File.join(root, 'maintenance-policy.json')))
@@ -198,6 +221,11 @@ module Maintenance
       receipts = AssessmentSecurity.collect_pair(http, phase_inputs, publication_queue: queue)
       summaries = %w[baseline candidate].to_h do |phase|
         receipt = receipts.fetch(phase)
+        trace = phase_inputs.fetch(phase)['provider_method_observations']
+        if trace
+          trace['selected_artifact_name_leads'] = AssessmentProviderTrace.artifact_leads(trace, receipt.fetch('compiler_plugin_ownership').fetch('service_artifacts', {}))
+          receipt['provider_method_observations'] = trace
+        end
         path = File.join(store.path(id), 'assessment-advisories-' + phase + '.json')
         RunStore.atomic(path, receipt)
         plugin = receipt.fetch('compiler_plugin_ownership')
@@ -205,6 +233,7 @@ module Maintenance
         [phase, receipt.slice('state', 'advisory_state', 'queries_sha256', 'findings', 'reasons').merge('query_count' => receipt['queries'].size, 'receipt_sha256' => Maintenance.file_sha(path),
           'compiler_plugin_ownership' => plugin.slice('state', 'selected_plugins', 'verified_plugins', 'gaps', 'selected_classpath_proven').merge('sha256' => Maintenance.digest(plugin)),
           'compiler_service_artifacts' => plugin['service_artifacts'] || AssessmentServices.limits!.merge('state' => 'incomplete', 'artifacts' => [], 'gaps' => ['selected_service_artifacts_unavailable']),
+          'provider_method_observations' => AssessmentProviderTrace.summary(receipt['provider_method_observations']),
           'compiler_library_ownership' => libraries.slice('state', 'coverage', 'gaps', 'selected_classpath_proven').merge('sha256' => Maintenance.digest(libraries)))]
       end
       gaps = phase_inputs.values.flat_map { |inputs| inputs['gaps'] }

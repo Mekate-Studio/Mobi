@@ -126,6 +126,14 @@ locally/with CI artifacts and publish only compact decision evidence.
    classloader proof; service/protobuf consumption, wider source/graph provenance
    and catalog gaps remain. Keep new-release assessment gated and run fresh full
    automation after merge; no risk grant or Renovate ceiling is changed.
+   The [provider execution slice](evidence/2026-12-03-compiler-provider-execution.md)
+   records 14 factory method attempts per phase in a fresh full assessment.
+   Startup identity and an observed parent's recorded Java launch bind short
+   compiler JVMs without expanding live signaling rules. Both native phases
+   and cleanup passed; defining bytes, initialization, complete classloader
+   coverage and wider source/provenance/catalog gaps remain. Continue those
+   automation gaps and keep manual new-release assessment gated. No adoption,
+   risk exception, workaround retirement or ceiling change was authorized.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine
