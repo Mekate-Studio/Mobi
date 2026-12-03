@@ -405,7 +405,49 @@ cannot borrow another tag's notes/date/commit or enter candidate qualification.
 Every tag is counted as historical, newer canonical, unknown or blocked inferred
 lead; a partition mismatch fails closed before Maven acquisition.
 
-Canonical published releases, selected Maven-coordinate checks, actual-code and
-security/provenance stages and meaningful native qualification retain their
-existing behavior. Unknown metadata keeps the assessment prerequisite open;
-manual new-release assessment, adoption and retirement rules are unchanged.
+Selected Maven-coordinate checks, actual-code and security/provenance stages and
+meaningful native qualification retain their existing roles. Canonical published
+releases additionally require the source binding below. Unknown metadata keeps
+the assessment prerequisite open; manual new-release assessment, adoption and
+retirement rules are unchanged.
+
+## Release source identity
+
+The baseline and each canonical release retain their exact published tag,
+official URL/release ID, full publication-record hash and publication timestamp.
+Inconsistent duplicate records, reused IDs and conflicting canonical publication
+aliases stay incomplete. Repeated identical records can be deduplicated.
+Historical naming inference supplies no canonical publication identity.
+
+The exact published tag must occur in the captured advertisement. A canonical
+version alias cannot replace it or borrow its notes/date. Version aliases use the
+existing comparator's normalized case/numeric semantics; all must reference the
+same object after optional peeling. Each binding retains at most 16 aliases,
+their full count/membership digest, the original tag object, optional peeled
+object, repository, version, inventory digest and interpreter hash. Missing tags,
+conflicts and overflow stay incomplete. Groups are indexed and hashed once from
+the bounded inventory. Raw membership remains ignored evidence.
+
+An `advertised` binding does not yet prove a commit: annotated tags can peel to
+other object types. Before comparing source, the existing independent GitHub
+commit requests resolve explicit `refs/tags/<tag>` references and must agree with the
+advertised object or peeled target. Both endpoints must share the same inventory
+digest and match their repository/tag/deriver bindings. Missing, changed or
+cross-bound evidence refuses before source comparison; a moved tag cannot be
+recovered by silently selecting a different identity.
+
+Only agreement produces `verified_against_advertisement`. The API comparison must
+identify both verified endpoints and the expected merge base. Incomplete or
+mismatched comparisons may use the existing bounded exact Git fallback with those
+immutable commits; successful fallback endpoints must agree, and identity proof
+survives fallback success or failure. The unpaginated API response supplies at
+most 250 commits; its documented last commit must match the candidate. Missing,
+inconsistent or ambiguous summaries fall back to Git. An identical comparison
+requires equal endpoints, zero commits and no changed files.
+Acquisition count, byte/deadline limits and
+concurrency remain unchanged. No publication age, artifact/source equivalence,
+future tag immutability or workaround retirement follows from snapshot agreement.
+Same/newer inferred build-publication leads remain blocked.
+
+Protocol references: [Git tag advertisements and peeling](https://git-scm.com/docs/git-ls-remote)
+and [GitHub commit references and comparison](https://docs.github.com/en/rest/commits/commits).

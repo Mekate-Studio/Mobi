@@ -64,7 +64,7 @@ module Maintenance
         'source' => source.public_identity, 'source_sha256' => Maintenance.digest(source.files), 'git' => source.git_identity, 'policy_sha256' => Maintenance.file_sha(policy_path),
         'bounds' => { 'seconds' => 2700, 'official_evidence_api_requests' => AssessmentPublicationQueue::ASSESSMENT_REQUESTS,
           'official_request_accounting' => 'http_requests_plus_git_inventory_acquisitions', 'official_response_bytes' => AssessmentPublicationQueue::ASSESSMENT_BYTES, 'publication_queue' => AssessmentPublicationQueue::LIMITS,
-          'release_pages_per_provider' => 4, 'release_name_records' => AssessmentReleaseNames::MAX_RECORDS, 'release_name_proofs' => AssessmentReleaseNames::MAX_PROOFS, 'tag_inventory_seconds' => 30, 'tag_inventory_records' => AssessmentCatalog::MAX_TAG_RECORDS, 'tag_inventory_bytes' => AssessmentHTTP::MAX_BYTES, 'tag_inventory_acquisitions_per_repository' => 1, 'qualified_candidates' => 1, 'concurrency' => 1, 'source_git_seconds' => 120, 'source_git_storage_bytes' => AssessmentGit::MAX_STORAGE, 'source_git_changed_file_limit' => AssessmentGit::MAX_FILES, 'cache' => 'fresh_per_run_with_bound_publication_recovery' },
+          'release_pages_per_provider' => 4, 'release_name_records' => AssessmentReleaseNames::MAX_RECORDS, 'release_name_proofs' => AssessmentReleaseNames::MAX_PROOFS, 'source_aliases_per_version' => AssessmentReleaseIdentity::MAX_ALIASES, 'tag_inventory_seconds' => 30, 'tag_inventory_records' => AssessmentCatalog::MAX_TAG_RECORDS, 'tag_inventory_bytes' => AssessmentHTTP::MAX_BYTES, 'tag_inventory_acquisitions_per_repository' => 1, 'qualified_candidates' => 1, 'concurrency' => 1, 'source_git_seconds' => 120, 'source_git_storage_bytes' => AssessmentGit::MAX_STORAGE, 'source_git_changed_file_limit' => AssessmentGit::MAX_FILES, 'cache' => 'fresh_per_run_with_bound_publication_recovery' },
         'adoption_authorized' => false, 'retirement_authorized' => false, 'pr_creation_authorized' => false,
         'assessment_prerequisite_complete' => false, 'catalogs' => {}, 'assessments' => [], 'gaps' => [] }
       pins = declarations(source)
@@ -118,7 +118,8 @@ module Maintenance
           qualified += 1
           row['assessment_started'] = true
           report['last_component'] = name
-          interval = AssessmentCatalog.interval(http, catalog['repository'], catalog['baseline_tag'] || pins[name], release, git_fallback: AssessmentGit.method(:collect))
+          interval = AssessmentCatalog.interval(http, catalog['repository'], catalog['baseline_tag'] || pins[name], release,
+            baseline_identity: catalog['baseline_source_identity'], git_fallback: AssessmentGit.method(:collect))
           authorities = if %w[kotlin toolchain].include?(name)
             AssessmentAuthorities.collect(http, baseline_published: catalog['baseline_published_at'], candidate_published: release['published_at'])
           else
