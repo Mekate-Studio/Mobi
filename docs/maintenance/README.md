@@ -1,5 +1,12 @@
 # Quality and dependency maintenance
 
+The [source identity result](evidence/2026-12-03-release-source-identities.md)
+binds canonical publications to exact advertisements and independently resolved
+commits. The Metro confirmation passes both native phases; source transport,
+catalog and provenance gaps keep assessment incomplete. The retained RC2 cache
+failure establishes no dependency regression; provider protocol and failure
+attribution follow-ups remain explicit.
+
 The [historical naming result](evidence/2026-12-03-historical-release-names.md)
 classifies 48 published names and 42,447 historical tag names from corroborated
 Kotlin metadata. Three published names, 1,330 unknown tags and 3,837 same/newer

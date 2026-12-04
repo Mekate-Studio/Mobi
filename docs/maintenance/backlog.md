@@ -150,6 +150,16 @@ locally/with CI artifacts and publish only compact decision evidence.
    automated publication/source-identity binding and remaining interpretation,
    actual-code and security/provenance coverage. Naming inference grants no
    canonical identity, publication age, adoption or retirement authority.
+   The [source identity slice](evidence/2026-12-03-release-source-identities.md)
+   binds exact canonical publication/tag/commit identities and refuses ambiguous
+   or moved sources. A fresh Metro confirmation passes both native phases and
+   packet verification; source Git transport, catalog and broader provenance
+   remain incomplete. Preserve the separate RC2 missing-cache observation:
+   automate infrastructure-versus-candidate failure attribution before using
+   its raw regression/reject label as a dependency conclusion. Required YouTrack
+   HTTP 406 responses also need provider-protocol recovery through automation.
+   Keep manual release assessment gated and all adoption/retirement decisions
+   separate.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine

@@ -29,7 +29,8 @@ module ReleaseAssessmentTest
   end
 
   def self.release(version, **options)
-    { 'tag_name' => 'v' + version, 'draft' => false, 'prerelease' => false, 'published_at' => (NOW - 10 * 86_400).iso8601,
+    { 'id' => Digest::SHA256.hexdigest(version)[0, 12].to_i(16) + 1,
+      'tag_name' => 'v' + version, 'draft' => false, 'prerelease' => false, 'published_at' => (NOW - 10 * 86_400).iso8601,
       'body' => 'Fix API cancellation handling', 'html_url' => 'https://github.com/example/owner/releases/tag/v' + version }.merge(options.transform_keys(&:to_s))
   end
   def self.http(&transport)
@@ -68,6 +69,139 @@ module ReleaseAssessmentTest
     result = catalog([[release('0.9.0', published_at: nil, body: ''), release('1.1.0-Beta2')]])
     assert(result['state'] == 'collected' && result['releases'].size == 1)
     assert(catalog([[release('unknown-historical', published_at: nil)]])['state'] == 'incomplete')
+  end
+  def self.source_catalog(raw = nil, releases: [release('1.1.0')])
+    raw ||= 'a' * 40 + "\trefs/tags/v1.0.0\n" + 'b' * 40 + "\trefs/tags/v1.1.0\n"
+    http = Object.new; http.define_singleton_method(:tag_refs) { |_repo| raw }
+    Maintenance::AssessmentCatalog.channels(http, 'example/owner', '1.0.0', catalog([releases]))
+  end
+  def self.source_interval(value, before: 'a' * 40, after: 'b' * 40, compare: nil, fallback: nil, calls: [])
+    http = Object.new
+    http.define_singleton_method(:remaining_seconds) { 120 }
+    http.define_singleton_method(:get) do |url|
+      calls << url
+      case url
+      when %r{/commits/refs%2Ftags%2Fv1\.0\.0\z}
+        { 'sha' => before }
+      when %r{/commits/refs%2Ftags%2Fv1\.1\.0\z}
+        { 'sha' => after }
+      when %r{/compare/}
+        compare || { 'base_commit' => { 'sha' => before }, 'merge_base_commit' => { 'sha' => before },
+          'total_commits' => 1, 'commits' => [{ 'sha' => after }], 'status' => 'ahead', 'files' => [] }
+      else
+        raise 'unqualified or unexpected source request: ' + url
+      end
+    end
+    Maintenance::AssessmentCatalog.interval(http, 'example/owner', value['baseline_tag'], value['releases'].first,
+      baseline_identity: value['baseline_source_identity'], git_fallback: fallback)
+  end
+  test('published baseline and release bind exact advertised objects without claiming commit verification') do
+    raw = 'a' * 40 + "\trefs/tags/v1.0.0\n" + 'c' * 40 + "\trefs/tags/v1.1.0\n" +
+      'b' * 40 + "\trefs/tags/v1.1.0^{}\n" + 'b' * 40 + "\trefs/tags/1.1.0\n"
+    value = source_catalog(raw)
+    identity = value['releases'].first.fetch('source_identity')
+    assert(value['state'] == 'collected' && identity['state'] == 'advertised')
+    assert(identity['tag_object_sha'] == 'c' * 40 && identity['tag_peeled_sha'] == 'b' * 40)
+    assert(identity['expected_object_sha'] == 'b' * 40 && identity['alias_count'] == 2)
+    assert(identity['inventory_sha256'] == Digest::SHA256.hexdigest(raw))
+    assert(identity['publication_sha256'] == value['releases'].first.dig('publication', 'record_sha256'))
+    assert(value.dig('baseline_source_identity', 'expected_object_sha') == 'a' * 40)
+    interval = source_interval(value)
+    assert(interval['state'] == 'collected' && interval.dig('source_identity', 'state') == 'verified_against_advertisement')
+    assert(interval.dig('source_identity', 'candidate', 'tag_object_sha') == 'c' * 40)
+  end
+  test('missing exact published tags cannot borrow a canonical alias and conflicting aliases block') do
+    prefix = 'a' * 40 + "\trefs/tags/v1.0.0\n"
+    missing = source_catalog(prefix + 'b' * 40 + "\trefs/tags/1.1.0\n")
+    assert(missing['releases'].first.dig('source_identity', 'gaps').include?('published_source_tag_missing'))
+    conflict = source_catalog(prefix + 'b' * 40 + "\trefs/tags/v1.1.0\n" + 'c' * 40 + "\trefs/tags/1.1.0\n")
+    assert(conflict['releases'].first.fetch('gaps').include?('source_version_alias_conflict'))
+    assert(conflict['state'] == 'incomplete')
+    no_baseline = source_catalog('b' * 40 + "\trefs/tags/v1.1.0\n")
+    assert(no_baseline.dig('baseline_source_identity', 'state') == 'incomplete')
+  end
+  test('source alias overflow keeps bounded output and full membership evidence') do
+    raw = 'a' * 40 + "\trefs/tags/v1.0.0\n" + 'b' * 40 + "\trefs/tags/v1.1.0\n"
+    17.times { |i| raw += 'b' * 40 + "\trefs/tags/#{'0' * (i + 1)}1.1.0\n" }
+    identity = source_catalog(raw)['releases'].first.fetch('source_identity')
+    assert(identity['state'] == 'incomplete' && identity['gaps'].include?('source_version_alias_limit'))
+    assert(identity['alias_count'] == 18 && identity['aliases'].size <= 16)
+    assert(identity['aliases_sha256'].match?(/\A[0-9a-f]{64}\z/))
+  end
+  test('conflicting publication records, reused IDs and invalid official URLs remain blocked') do
+    row = release('1.1.0')
+    [row.merge('body' => 'changed notes'), row.merge('tag_name' => '1.1.0', 'html_url' => row['html_url'].delete_suffix('v1.1.0') + '1.1.0')].each do |duplicate|
+      value = source_catalog(releases: [row, duplicate])
+      assert(value['state'] == 'incomplete' && value['gaps'].include?('release_publication_identity_ambiguous'))
+    end
+    invalid = catalog([[row.merge('html_url' => 'https://example.invalid/release')]])
+    assert(invalid['state'] == 'incomplete')
+    reused = source_catalog(releases: [row, release('1.2.0', id: row['id'])])
+    assert(reused['gaps'].include?('release_publication_identity_ambiguous'))
+    baseline = release('1.0.0', body: 'contradictory baseline notes')
+    value = source_catalog(releases: [row, baseline])
+    assert(value.dig('baseline_source_identity', 'state') == 'incomplete')
+    repeated = source_catalog(releases: [row, row.dup])
+    assert(repeated['state'] == 'collected' && repeated['releases'].size == 1)
+  end
+  test('tag movement refuses comparison and fallback before crediting an interval') do
+    value = source_catalog; calls = []; fallback_calls = 0
+    fallback = ->(*) { fallback_calls += 1; raise 'must not recover a moved tag' }
+    result = source_interval(value, after: 'c' * 40, fallback: fallback, calls: calls)
+    assert(result['state'] == 'incomplete' && result['gaps'].include?('candidate_source_tag_identity_mismatch'))
+    assert(calls.size == 2 && calls.none? { |url| url.include?('/compare/') } && fallback_calls.zero?)
+    result = source_interval(value, before: 'c' * 40)
+    assert(result['gaps'].include?('baseline_source_tag_identity_mismatch'))
+  end
+  test('cross-bound, missing and changed source evidence refuses before provider requests') do
+    original = source_catalog
+    %w[missing repository tag inventory_sha256 deriver_sha256 expected_object_sha].each do |field|
+      value = JSON.parse(JSON.generate(original)); calls = []
+      identity = value['releases'].first['source_identity']
+      if field == 'missing'
+        value['releases'].first.delete('source_identity')
+      else
+        identity[field] = field.end_with?('sha256') ? 'c' * 64 : 'invalid'
+      end
+      result = source_interval(value, calls: calls)
+      assert(result['state'] == 'incomplete' && result['gaps'].include?('release_source_binding_invalid') && calls.empty?)
+    end
+  end
+  test('compare endpoint mismatch falls back only to verified immutable commits with identity retained') do
+    value = source_catalog
+    compare = { 'base_commit' => { 'sha' => 'a' * 40 }, 'merge_base_commit' => { 'sha' => 'a' * 40 },
+      'total_commits' => 1, 'commits' => [{ 'sha' => 'c' * 40 }], 'status' => 'ahead', 'files' => [] }
+    result = source_interval(value, compare: compare)
+    assert(result['state'] == 'incomplete' && result['gaps'].include?('source_interval_head_mismatch'))
+    seen = []
+    fallback = lambda do |repository, before, after, seconds:|
+      seen << [repository, before, after, seconds]
+      { 'state' => 'collected', 'baseline_commit' => before, 'candidate_commit' => after, 'files' => [], 'gaps' => [] }
+    end
+    result = source_interval(value, compare: compare, fallback: fallback)
+    assert(result['state'] == 'collected' && seen == [['example/owner', 'a' * 40, 'b' * 40, 120]])
+    assert(result.dig('source_identity', 'state') == 'verified_against_advertisement')
+    assert(result['api_fallback_reasons'].include?('source_interval_head_mismatch'))
+    wrong = ->(*) { { 'state' => 'collected', 'baseline_commit' => 'a' * 40, 'candidate_commit' => 'c' * 40, 'files' => [], 'gaps' => [] } }
+    refused = source_interval(value, compare: compare, fallback: wrong)
+    assert(refused['state'] == 'incomplete' && refused['gaps'].include?('source_interval_fallback_identity_mismatch'))
+  end
+  test('unpaginated comparison limits and identical endpoints preserve actual API semantics') do
+    value = source_catalog
+    commits = (1..249).map { |i| { 'sha' => i.to_s(16).rjust(40, '0') } } + [{ 'sha' => 'b' * 40 }]
+    compare = { 'base_commit' => { 'sha' => 'a' * 40 }, 'merge_base_commit' => { 'sha' => 'a' * 40 },
+      'total_commits' => 251, 'commits' => commits, 'status' => 'ahead', 'files' => [] }
+    assert(source_interval(value, compare: compare)['state'] == 'collected')
+    [compare.merge('total_commits' => 249), compare.merge('commits' => commits.take(249)),
+      compare.merge('commits' => Array.new(250) { { 'sha' => 'b' * 40 } }), compare.reject { |key, _| key == 'commits' }].each do |bad|
+      result = source_interval(value, compare: bad)
+      assert(result['state'] == 'incomplete' && result['gaps'].include?('source_interval_head_mismatch'))
+    end
+    value = source_catalog('a' * 40 + "\trefs/tags/v1.0.0\n" + 'a' * 40 + "\trefs/tags/v1.1.0\n")
+    identical = compare.merge('status' => 'identical', 'total_commits' => 0, 'commits' => [])
+    assert(source_interval(value, after: 'a' * 40, compare: identical)['state'] == 'collected')
+    bad = identical.merge('files' => [{ 'filename' => 'Api.kt', 'patch' => '+class Api' }])
+    assert(source_interval(value, after: 'a' * 40, compare: bad)['state'] == 'incomplete')
   end
   test('complete tag advertisement validates count, identity, duplicates and annotation separately') do
     raw = (1..450).map { |i| 'a' * 40 + "\trefs/tags/v1.1.0-Beta#{i}\n" }.join
@@ -290,16 +424,9 @@ module ReleaseAssessmentTest
     end
   end
   test('diverged or truncated compare responses cannot complete upstream evidence') do
-    http = Object.new
-    http.define_singleton_method(:get) do |url|
-      if url.include?('/compare/')
-        { 'base_commit' => { 'sha' => 'a' * 40 }, 'merge_base_commit' => { 'sha' => 'b' * 40 }, 'status' => 'diverged',
-          'files' => [{ 'filename' => 'Api.kt' }] }
-      else
-        { 'sha' => url.end_with?('1.0.0') ? 'a' * 40 : 'c' * 40 }
-      end
-    end
-    value = Maintenance::AssessmentCatalog.interval(http, 'example/owner', '1.0.0', { 'tag' => '1.1.0' })
+    compare = { 'base_commit' => { 'sha' => 'a' * 40 }, 'merge_base_commit' => { 'sha' => 'b' * 40 }, 'status' => 'diverged',
+      'total_commits' => 1, 'commits' => [{ 'sha' => 'b' * 40 }], 'files' => [{ 'filename' => 'Api.kt' }] }
+    value = source_interval(source_catalog, compare: compare)
     assert(value['state'] == 'incomplete' && value['gaps'].include?('source_interval_diverged') && value['gaps'].include?('source_interval_patch_missing'))
   end
   def self.stages
@@ -444,15 +571,22 @@ module ReleaseAssessmentTest
           version = url.include?('ZacSweers/metro') ? '1.5.0' : url.include?('kotlin-toolchain') ? '0.14.1' : '2.5.0-RC'
           rows = [release(version)]
           rows << release('1.6.0') if version == '1.5.0'
+          repository = url[%r{/repos/(.+)/releases\?}, 1]
+          rows.each { |row| row['html_url'] = "https://github.com/#{repository}/releases/tag/#{row['tag_name']}" }
           JSON.generate(rows)
         elsif url.include?('/compare/')
           JSON.generate('base_commit' => { 'sha' => 'a' * 40 }, 'merge_base_commit' => { 'sha' => 'a' * 40 }, 'status' => 'ahead',
+            'total_commits' => 1, 'commits' => [{ 'sha' => 'b' * 40 }],
             'files' => [{ 'filename' => 'FeedApi.kt', 'status' => 'modified', 'patch' => '+ class FeedApi', 'additions' => 1, 'deletions' => 0 }])
         else
           JSON.generate('sha' => url.end_with?('v1.5.0') ? 'a' * 40 : 'b' * 40)
         end
       end
-      http = Maintenance::AssessmentHTTP.new(File.join(root, 'evidence'), transport: transport, tag_transport: ->(_repo, seconds:) { '' })
+      tags = lambda do |repository, seconds:|
+        versions = repository == 'ZacSweers/metro' ? %w[1.5.0 1.6.0] : repository.include?('kotlin-toolchain') ? ['0.14.1'] : ['2.5.0-RC']
+        versions.each_with_index.map { |version, index| (index.zero? ? 'a' : 'b') * 40 + "\trefs/tags/v#{version}\n" }.join
+      end
+      http = Maintenance::AssessmentHTTP.new(File.join(root, 'evidence'), transport: transport, tag_transport: tags)
       called = 0
       qualifier = lambda do |_root, source, edits, _store, **_options|
         called += 1

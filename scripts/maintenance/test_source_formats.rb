@@ -37,6 +37,20 @@ module SourceFormatsTest
 
   SERVICE = 'runtime/src/main/resources/META-INF/services/example.Spi$Factory'
 
+  def self.source_endpoints
+    records = %w[1.0.0 1.1.0].each_with_index.map do |version, index|
+      { 'id' => index + 1, 'tag_name' => version, 'draft' => false, 'prerelease' => false,
+        'published_at' => '2026-01-01T00:00:00Z', 'body' => 'Published notes',
+        'html_url' => 'https://github.com/example/owner/releases/tag/' + version }
+    end
+    http = Object.new
+    http.define_singleton_method(:get) { |_url| records }
+    http.define_singleton_method(:tag_refs) { |_repo| 'a' * 40 + "\trefs/tags/1.0.0\n" + 'b' * 40 + "\trefs/tags/1.1.0\n" }
+    catalog = Maintenance::AssessmentCatalog.collect(http, 'example/owner', '1.0.0', now: Time.utc(2026, 2, 1))
+    value = Maintenance::AssessmentCatalog.channels(http, 'example/owner', '1.0.0', catalog)
+    { release: value['releases'].first, baseline_identity: value['baseline_source_identity'] }
+  end
+
   test('service removal uses whole files so unchanged duplicate entries preserve membership') do
     change = file(SERVICE, "example.First\nexample.First # duplicate\nexample.Second\n", "example.First\nexample.Second\n")
     report = impact([change], 'shared-core/src/Client.kt' => 'import example.Spi.Factory')
@@ -263,12 +277,15 @@ module SourceFormatsTest
     http.define_singleton_method(:remaining_seconds) { 77 }
     http.define_singleton_method(:get) do |url|
       url.include?('/compare/') ? { 'status' => 'ahead', 'base_commit' => { 'sha' => 'a' * 40 }, 'merge_base_commit' => { 'sha' => 'a' * 40 },
+        'total_commits' => 1, 'commits' => [{ 'sha' => 'b' * 40 }],
         'files' => [{ 'filename' => 'metadata.proto', 'patch' => '+message B {}' }] } : { 'sha' => url.end_with?('1.0.0') ? 'a' * 40 : 'b' * 40 }
     end
-    fallback = ->(_repo, _before, _after, **_options) { { 'state' => 'collected', 'files' => [change], 'gaps' => [] } }
-    result = Maintenance::AssessmentCatalog.interval(http, 'example/owner', '1.0.0', { 'tag' => '1.1.0' }, git_fallback: fallback)
+    fallback = ->(_repo, before, after, **_options) { { 'state' => 'collected', 'baseline_commit' => before, 'candidate_commit' => after, 'files' => [change], 'gaps' => [] } }
+    endpoints = source_endpoints
+    result = Maintenance::AssessmentCatalog.interval(http, 'example/owner', '1.0.0', endpoints[:release],
+      baseline_identity: endpoints[:baseline_identity], git_fallback: fallback)
     assert(result['files'].first['candidate_content'] == change['candidate_content'])
-    missing = Maintenance::AssessmentCatalog.interval(http, 'example/owner', '1.0.0', { 'tag' => '1.1.0' })
+    missing = Maintenance::AssessmentCatalog.interval(http, 'example/owner', '1.0.0', endpoints[:release], baseline_identity: endpoints[:baseline_identity])
     assert(missing['state'] == 'incomplete' && missing['gaps'].include?('source_format_endpoint_text_required'))
   end
 
@@ -279,6 +296,7 @@ module SourceFormatsTest
     http.define_singleton_method(:get) do |url|
       if url.include?('/compare/')
         { 'status' => 'ahead', 'base_commit' => { 'sha' => 'a' * 40 }, 'merge_base_commit' => { 'sha' => 'a' * 40 },
+          'total_commits' => 1, 'commits' => [{ 'sha' => 'b' * 40 }],
           'files' => [{ 'filename' => SourceFormatsTest::SERVICE, 'patch' => '-example.First\n+example.Second' }] }
       else
         { 'sha' => url.end_with?('1.0.0') ? 'a' * 40 : 'b' * 40 }
@@ -287,12 +305,14 @@ module SourceFormatsTest
     calls = []
     fallback = lambda do |repository, before, after, seconds:|
       calls << [repository, before, after, seconds]
-      { 'state' => 'collected', 'files' => [change], 'gaps' => [] }
+      { 'state' => 'collected', 'baseline_commit' => before, 'candidate_commit' => after, 'files' => [change], 'gaps' => [] }
     end
-    result = Maintenance::AssessmentCatalog.interval(http, 'example/owner', '1.0.0', { 'tag' => '1.1.0' }, git_fallback: fallback)
+    endpoints = source_endpoints
+    result = Maintenance::AssessmentCatalog.interval(http, 'example/owner', '1.0.0', endpoints[:release],
+      baseline_identity: endpoints[:baseline_identity], git_fallback: fallback)
     assert(result['state'] == 'collected' && result['files'].first['baseline_content'] == 'example.First')
     assert(calls == [['example/owner', 'a' * 40, 'b' * 40, 77]])
-    missing = Maintenance::AssessmentCatalog.interval(http, 'example/owner', '1.0.0', { 'tag' => '1.1.0' })
+    missing = Maintenance::AssessmentCatalog.interval(http, 'example/owner', '1.0.0', endpoints[:release], baseline_identity: endpoints[:baseline_identity])
     assert(missing['state'] == 'incomplete' && missing['gaps'].include?('source_format_endpoint_text_required'))
   end
 

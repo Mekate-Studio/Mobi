@@ -4,6 +4,7 @@ require_relative 'core'
 require_relative 'run_store'
 require_relative 'assessment_source_formats'
 require_relative 'assessment_release_names'
+require_relative 'assessment_release_identity'
 require_relative '../adapters/kotlin_watch'
 require 'cgi'
 require 'rubygems/version'
@@ -163,6 +164,7 @@ module Maintenance
       gaps << 'release_catalog_page_limit' unless complete
       baseline_version = Gem::Version.new(version(baseline).downcase)
       names = AssessmentReleaseNames.analyze(rows, repository, baseline, now: now)
+      ambiguous = AssessmentReleaseIdentity.ambiguous_versions(rows)
       releases = rows.filter_map do |row|
         raise Failure, 'invalid_release_record' unless row.is_a?(Hash) && [true, false].include?(row['draft']) && [true, false].include?(row['prerelease'])
         next if row['draft']
@@ -173,9 +175,13 @@ module Maintenance
           published = Time.iso8601(row.fetch('published_at'))
           raise Failure, 'future_release_date' if published > now
           raise Failure, 'missing_release_notes' unless row['body'].is_a?(String) && !row['body'].strip.empty?
+          publication = AssessmentReleaseIdentity.publication(row, repository, now: now,
+            ambiguous: ambiguous.key?(AssessmentReleaseIdentity.version_key(value)))
+          gaps.concat(publication['gaps'])
           { 'version' => value, 'tag' => row['tag_name'], 'published_at' => published.utc.iso8601,
             'channel' => row['prerelease'] || value.include?('-') ? 'prerelease' : 'stable',
-            'url' => row.fetch('html_url'), 'notes_sha256' => Digest::SHA256.hexdigest(row['body']) }
+            'url' => row.fetch('html_url'), 'notes_sha256' => Digest::SHA256.hexdigest(row['body']),
+            'publication' => publication, 'gaps' => publication['gaps'] }
         rescue Failure, KeyError, ArgumentError, TypeError
           gaps << 'unreadable_release_record'
           nil
@@ -183,14 +189,24 @@ module Maintenance
       end
       baseline_row = rows.find { |r| r['tag_name'].to_s.delete_prefix('v').downcase == baseline.downcase }
       gaps << 'baseline_release_tag_unavailable' unless baseline_row
+      baseline_publication = begin
+        if baseline_row
+          AssessmentReleaseIdentity.publication(baseline_row, repository, now: now,
+            ambiguous: ambiguous.key?(AssessmentReleaseIdentity.version_key(baseline)))
+        end
+      rescue Failure, KeyError, TypeError, ArgumentError
+        { 'state' => 'incomplete', 'gaps' => ['baseline_publication_identity_invalid'] }
+      end
+      gaps.concat(baseline_publication.fetch('gaps', [])) if baseline_publication
       { 'state' => gaps.empty? ? 'collected' : 'incomplete', 'baseline' => baseline, 'baseline_tag' => baseline_row && baseline_row['tag_name'], 'baseline_published_at' => baseline_row && baseline_row['published_at'], 'repository' => repository,
-        'name_interpretation' => names, 'releases' => releases.uniq { |r| r['tag'] }.sort_by { |r| Gem::Version.new(r['version'].downcase) }, 'gaps' => gaps.uniq }
+        'baseline_publication' => baseline_publication, 'name_interpretation' => names,
+        'releases' => releases.uniq { |r| r['tag'] }.sort_by { |r| Gem::Version.new(r['version'].downcase) }, 'gaps' => gaps.uniq }
     rescue Failure, KeyError, ArgumentError, TypeError => error
       { 'state' => 'incomplete', 'baseline' => baseline, 'repository' => repository, 'releases' => [], 'gaps' => [error.message] }
     end
 
     def commit(http, repository, tag)
-      data = http.get("https://api.github.com/repos/#{repository}/commits/#{CGI.escape(tag)}")
+      data = http.get("https://api.github.com/repos/#{repository}/commits/#{CGI.escape('refs/tags/' + tag)}")
       sha = data.fetch('sha')
       raise Failure, 'invalid_release_commit' unless sha.is_a?(String) && sha.match?(/\A[0-9a-f]{40}\z/)
       sha
@@ -225,7 +241,7 @@ module Maintenance
     # and the actual Maven coordinates; absent notes/dates remain blockers,
     # rather than being invented from tag order or an artifact's fetch time.
     def channels(http, repository, baseline, catalog, maven: [])
-      known = catalog.fetch('releases').to_h { |row| [row['version'].downcase, row] }
+      known = catalog.fetch('releases').to_h { |row| [row['version'].downcase, row.dup] }
       lower = Gem::Version.new(version(baseline).downcase)
       gaps = catalog.fetch('gaps').dup
       references = []
@@ -301,7 +317,19 @@ module Maintenance
           end
         end
       end
+      groups = AssessmentReleaseIdentity.tag_groups(rows)
+      baseline_identity = AssessmentReleaseIdentity.bind(repository, baseline, catalog['baseline_tag'],
+        catalog['baseline_publication'], groups, inventory['sha256'])
+      gaps.concat(baseline_identity['gaps'])
+      known.each_value do |release|
+        identity = AssessmentReleaseIdentity.bind(repository, release['version'], release['tag'],
+          release['publication'], groups, inventory['sha256'])
+        release['source_identity'] = identity
+        release['gaps'] = (Array(release['gaps']) + identity['gaps']).uniq
+        gaps.concat(identity['gaps'])
+      end
       catalog.merge('state' => gaps.empty? ? 'collected' : 'incomplete', 'gaps' => gaps.uniq,
+        'baseline_source_identity' => baseline_identity,
         'tag_inventory' => inventory, 'maven_metadata' => references, 'channels_cross_checked' => true,
         'releases' => known.values.sort_by { |row| Gem::Version.new(row['version'].downcase) })
     rescue Failure, KeyError, TypeError, ArgumentError, NoMethodError, REXML::ParseException => error
@@ -310,21 +338,40 @@ module Maintenance
         'releases' => known.values.sort_by { |row| Gem::Version.new(row['version'].downcase) })
     end
 
-    def interval(http, repository, baseline, release, git_fallback: nil)
+    def interval(http, repository, baseline, release, baseline_identity: nil, git_fallback: nil)
+      identity = AssessmentReleaseIdentity.pair!(baseline_identity, release['source_identity'], repository, baseline, release['tag'])
+      raise Failure, 'release_source_binding_invalid' unless release['version'] == release.dig('source_identity', 'version') &&
+        release.dig('publication', 'record_sha256') == release.dig('source_identity', 'publication_sha256')
       before = commit(http, repository, baseline)
+      raise Failure, 'baseline_source_tag_identity_mismatch' unless before == baseline_identity['expected_object_sha']
       after = commit(http, repository, release.fetch('tag'))
+      raise Failure, 'candidate_source_tag_identity_mismatch' unless after == release.dig('source_identity', 'expected_object_sha')
+      identity['state'] = 'verified_against_advertisement'
       data = http.get("https://api.github.com/repos/#{repository}/compare/#{before}...#{after}")
       files = data.fetch('files')
       raise Failure, 'invalid_source_interval' unless files.is_a?(Array) && files.all? { |f| f.is_a?(Hash) && f['filename'].is_a?(String) }
       gaps = []
       gaps << 'source_interval_file_limit' if files.size >= 300
       gaps << 'source_interval_diverged' unless %w[ahead identical].include?(data['status']) && data.dig('base_commit', 'sha') == before && data.dig('merge_base_commit', 'sha') == before
+      # This request has no pagination parameters. GitHub documents its last
+      # returned commit as the comparison's most recent, even at the 250 limit.
+      # There is no head_commit field; ambiguous ordering falls back to Git.
+      commits = data['commits']; total = data['total_commits']
+      commit_summary = total.is_a?(Integer) && total >= 0 && commits.is_a?(Array) && commits.size == [total, 250].min &&
+        commits.all? { |row| row.is_a?(Hash) && row['sha'].is_a?(String) && row['sha'].match?(AssessmentReleaseIdentity::SHA) } &&
+        commits.map { |row| row['sha'] }.uniq.size == commits.size
+      head_matches = commit_summary && (data['status'] == 'identical' ? before == after && total.zero? && files.empty? :
+        data['status'] == 'ahead' && total.positive? && commits.last['sha'] == after)
+      gaps << 'source_interval_head_mismatch' unless head_matches
       gaps << 'source_interval_patch_missing' if files.any? { |f| !f['patch'].is_a?(String) }
       # These formats need whole endpoint files even when all diff hunks fit in
       # the compare response. The same bounded Git transport owns that evidence.
       gaps << 'source_format_endpoint_text_required' if files.any? { |f| AssessmentSourceFormats.needs_content?(f['filename']) }
       if !gaps.empty? && git_fallback
         result = git_fallback.call(repository, before, after, seconds: [http.remaining_seconds, 120].min)
+        result['source_identity'] = identity
+        raise Failure, 'source_interval_fallback_identity_mismatch' if result['state'] == 'collected' &&
+          (result['baseline_commit'] != before || result['candidate_commit'] != after)
         result['api_fallback_reasons'] = gaps
         if result['state'] != 'collected'
           result['files'] = files if result['files'].empty?
@@ -333,9 +380,9 @@ module Maintenance
         return result
       end
       { 'state' => gaps.empty? ? 'collected' : 'incomplete', 'baseline_commit' => before, 'candidate_commit' => after,
-        'files' => files, 'gaps' => gaps }
+        'source_identity' => identity, 'files' => files, 'gaps' => gaps }
     rescue Failure, KeyError, TypeError => error
-      { 'state' => 'incomplete', 'files' => [], 'gaps' => [error.message] }
+      { 'state' => 'incomplete', 'source_identity' => identity, 'files' => [], 'gaps' => [error.message] }
     end
   end
 
