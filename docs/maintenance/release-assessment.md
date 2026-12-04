@@ -23,6 +23,17 @@ host receipt is written. Optional
 `MOBI_WATCH_GITHUB_TOKEN` is used only for public GitHub API requests, through
 standard input, and never forwarded to builds or retained in evidence.
 
+Content negotiation is provider-specific: the GitHub API receives its vendor
+JSON media type; YouTrack and OSV receive `application/json`; raw artifact and
+document hosts receive `*/*`. POST payloads retain JSON Content-Type. HTTP success
+and failure receipts record `request_accept`; this describes the request,
+without claiming the server's response format or granting parsing credit.
+GitHub credentials remain confined to its exact API host through stdin.
+Protocol/access errors stay incomplete within existing request/byte/deadline
+bounds, with no alternate-media retry, credential forwarding or endpoint fallback.
+See [YouTrack's request headers](https://www.jetbrains.com/help/youtrack/devportal/yt-api-headers.html)
+and [GitHub's media types](https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api).
+
 ```bash
 ./scripts/dev/dependency_updates.sh assess-releases
 ./scripts/dev/dependency_updates.sh verify-release-assessment \
@@ -56,6 +67,20 @@ or evidence drift requires a fresh assessment before requesting approval.
 Exit 0 means the bounded assessment has complete required evidence; exit 2 means
 it recorded an incomplete assessment. Exceptions fail the operation. A passing
 native build alone never produces an adoption recommendation.
+
+Command evidence retains `classification` beside the actual exit status, duration
+and log digest. Explicit Kotlin/test markers and compiler source-location
+diagnostics can establish a failed check; dependency inventory words cannot.
+In particular, COMPILE scope and an `error_prone` artifact path do not establish
+compilation failure. Unsupported diagnostic syntax and unexplained nonzero exits
+remain infrastructure/inconclusive, while existing network, prerequisite and
+unsupported-target rules retain their precedence. Logs and raw failures remain
+visible; classification does not establish dependency causality.
+
+A digest-verified historical log can be reinterpreted as separate replay
+evidence. It renews no native execution, provider freshness or approval and never
+rewrites the original packet. A baseline failure remains inconclusive, and
+candidate infrastructure failure cannot become a semantic regression/rejection.
 
 ## What is assessed
 

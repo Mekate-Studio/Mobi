@@ -100,7 +100,8 @@ module Maintenance
     end
 
     def self.classify(log, code)
-      unsupported_target = clean(log).match?(/ERROR: Platform [A-Za-z0-9]+ is not supported by the library [A-Za-z0-9_.:-]+/)
+      log = clean(log)
+      unsupported_target = log.match?(/ERROR: Platform [A-Za-z0-9]+ is not supported by the library [A-Za-z0-9_.:-]+/)
       # The reviewed CLI can continue compiling another platform after this
       # diagnostic. A nominal zero exit does not establish target compatibility.
       return unsupported_target ? 'failed' : 'passed' if code == 0
@@ -110,7 +111,11 @@ module Maintenance
       if log.include?('CheckAarMetadataWorkAction') && log.match?(/requires libraries and applications that\s+depend on it to compile against version \d+ or later of the\s+Android APIs\./) && log.match?(/:android-app is currently compiled against android-\d/)
         return 'failed'
       end
-      return 'failed' if unsupported_target || log.match?(/Compilation failed|compile.*error|(?:^|\n)e: .*\.kt:|tests? failed|\*\* TEST FAILED \*\*|error:.*(?:incompatible|unresolved reference|cannot find|no such module)/i)
+      # COMPILE scope and error_prone artifact paths can share an inventory
+      # line. Only explicit diagnostics establish a failed semantic check.
+      source_error = log.match?(/^[^\r\n]+\.(?:kt|kts|java|swift|m|mm|c|cc|cpp|h):\d+(?::\d+)?:[ \t]*(?:fatal )?error:/i)
+      return 'failed' if unsupported_target || source_error ||
+        log.match?(/Compilation failed|(?:^|\n)e: .*\.(?:kt|kts):|tests? failed|\*\* TEST FAILED \*\*|error:.*(?:incompatible|unresolved reference|cannot find|no such module)/i)
       'infrastructure' # An unexplained nonzero exit is not a causal regression.
     end
   end

@@ -74,6 +74,7 @@ module Maintenance
         verify_source!
         text = File.read(log, encoding: 'UTF-8', invalid: :replace, undef: :replace)
         classified = classify_command(name, text, code)
+        @report['commands'].last['classification'] = classified
         throw :outcome, classified unless classified == 'passed'
         text
       end

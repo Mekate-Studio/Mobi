@@ -1,5 +1,12 @@
 # Quality and dependency maintenance
 
+The [protocol and attribution result](evidence/2026-12-04-assessment-protocol-attribution.md)
+acquires both required YouTrack snapshots and corrects the retained inventory
+false positive without rewriting the old packet. Fresh qualification rejects
+the scoped exporter-only RC2 patch at the existing Kotlin/Native matching guard.
+Primary history, catalog and broader provenance gaps keep the prerequisite open;
+no dependency adoption or retirement follows.
+
 The [source identity result](evidence/2026-12-03-release-source-identities.md)
 binds canonical publications to exact advertisements and independently resolved
 commits. The Metro confirmation passes both native phases; source transport,
