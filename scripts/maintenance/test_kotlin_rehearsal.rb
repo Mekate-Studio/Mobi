@@ -239,6 +239,30 @@ module KotlinRehearsalTest
     assert(Maintenance::KotlinEvidence.classify(unsupported, 0) == 'failed')
     assert(Maintenance::KotlinEvidence.classify(unsupported + ' Connection reset', 1) == 'infrastructure')
   end
+  test('compiler scopes and error-prone artifact paths cannot establish a semantic regression') do
+    inventory = "scope=COMPILE, changes: '/cache/com/google/errorprone/error_prone_annotations.jar' CREATED"
+    cache_failure = inventory + "\nCaused by: java.nio.file.NoSuchFileException: /cache/gradle/caches/9.8.0/groovy-dsl/hash/instrumented/cp_init"
+    [inventory, cache_failure, 'compiler statistics: error_count=0'].each do |log|
+      assert(Maintenance::KotlinEvidence.classify(log, 1) == 'infrastructure')
+      assert(Maintenance::KotlinEvidence.classify(log, 0) == 'passed')
+    end
+    assert(Maintenance::KotlinEvidence.classify(cache_failure + "\n** TEST FAILED **", 1) == 'failed')
+    assert(Maintenance::KotlinEvidence.classify(cache_failure + "\nCompilation failed", 1) == 'failed')
+  end
+  test('explicit source diagnostics remain failures without broad compiler word matching') do
+    [
+      '/project/Client.swift:12:8: error: cannot convert value of type A to expected type B',
+      '/project/Client.java:12: error: illegal start of expression',
+      '/project/build.gradle.kts:12:8: error: type mismatch',
+      '/project/native.c:12:8: fatal error: header.h file not found',
+      'e: file:///project/Client.kt:12:8 Unresolved reference name',
+      'e: file:///project/build.gradle.kts:12:8 Unresolved reference name',
+      "\e[31m/project/Client.swift:12:8: error:\e[0m cannot convert value of type A"
+    ].each do |log|
+      assert(Maintenance::KotlinEvidence.classify(log, 1) == 'failed')
+    end
+    assert(Maintenance::KotlinEvidence.classify('/project/Client.java:12: error: illegal start of expression' + "\nHTTP 503", 1) == 'infrastructure')
+  end
 
   test('a tool mutating authored inputs in the generated copy is refused despite exit zero') do
     Dir.mktmpdir('mobi-kotlin-source-test-') do |root|

@@ -389,6 +389,62 @@ module ReleaseAssessmentTest
       reject('size') { large.get('https://api.github.com/large') }
     end
   end
+  def self.curl_contract(&server)
+    calls = []
+    status = Object.new; status.define_singleton_method(:success?) { true }
+    Open3.define_singleton_method(:capture3) do |*args, **options|
+      raise 'unexpected command' unless args[1] == '/usr/bin/curl'
+      url = args.last; headers = options.fetch(:stdin_data).lines.map(&:chomp)
+      calls << { 'url' => url, 'headers' => headers, 'argv' => args.drop(1) }
+      response = server.call(url, headers)
+      [response, '', status]
+    end
+    calls
+  end
+  test('actual curl transport negotiates each provider and confines credentials to GitHub API stdin') do
+    previous = Open3.method(:capture3)
+    calls = curl_contract do |url, headers|
+      expected = URI(url).host == 'api.github.com' ? 'application/vnd.github+json' :
+        %w[youtrack.jetbrains.com api.osv.dev].include?(URI(url).host) ? 'application/json' : '*/*'
+      headers.include?('Accept: ' + expected) ? "{}\n200" : "{}\n406"
+    end
+    Dir.mktmpdir do |dir|
+      count = Maintenance::AssessmentHTTP::HOSTS.size
+      http = Maintenance::AssessmentHTTP.new(dir, token: 'contract-token', max_requests: count + 1)
+      Maintenance::AssessmentHTTP::HOSTS.each do |host|
+        url = 'https://' + host + '/contract'
+        http.get(url)
+        http.get(url)
+      end
+      http.packet('https://api.osv.dev/v1/querybatch', { 'queries' => [] })
+      assert(http.requests == count + 1 && calls.size == count + 1 && http.receipts.size == count + 1)
+      assert(calls.last['headers'].include?('Content-Type: application/json') && calls.last['argv'].include?('--data-binary'))
+      calls.each do |call|
+        github = URI(call['url']).host == 'api.github.com'
+        assert(call['headers'].include?('Authorization: Bearer contract-token') == github)
+        assert(call['argv'].none? { |arg| arg.to_s.include?('contract-token') })
+        receipt = http.receipts.find { |row| row['url'] == call['url'] }
+        assert(receipt['request_accept'] == call['headers'].find { |line| line.start_with?('Accept: ') }.delete_prefix('Accept: '))
+      end
+    end
+  ensure
+    Open3.define_singleton_method(:capture3, previous)
+  end
+  test('protocol errors retain negotiated media and do not retry or forward credentials') do
+    previous = Open3.method(:capture3)
+    calls = curl_contract { |_url, _headers| "{}\n406" }
+    Dir.mktmpdir do |dir|
+      http = Maintenance::AssessmentHTTP.new(dir, token: 'contract-token', max_requests: 1)
+      reject('provider_http_406') { http.get('https://youtrack.jetbrains.com/api/issues/contract') }
+      reject('provider_request_budget') { http.get('https://youtrack.jetbrains.com/api/issues/another') }
+      assert(calls.size == 1 && http.requests == 1 && http.receipts.empty?)
+      assert(calls.first['headers'].include?('Accept: application/json'))
+      assert(calls.first['headers'].none? { |line| line.start_with?('Authorization:') })
+      assert(http.failures.first['reason'] == 'provider_http_406' && http.failures.first['request_accept'] == 'application/json')
+    end
+  ensure
+    Open3.define_singleton_method(:capture3, previous)
+  end
   test('tag and Maven-only prereleases remain visible and missing publication evidence blocks them') do
     http = Object.new
     http.define_singleton_method(:get) do |url, **_options|
@@ -461,6 +517,30 @@ module ReleaseAssessmentTest
     assert(Maintenance::AssessmentQualification.phase_outcome(result, 'candidate') == 'failed')
     result['attempts'].pop; result['reason'] = 'baseline_infrastructure'; result['steps'] = []
     assert(Maintenance::AssessmentQualification.phase_outcome(result, 'candidate') == 'not_attempted')
+  end
+  test('command evidence records infrastructure classification and keeps candidate decisions incomplete') do
+    Dir.mktmpdir do |root|
+      check = Maintenance::AssessmentCheck.allocate
+      check.instance_variable_set(:@work, root); check.instance_variable_set(:@control, root)
+      check.instance_variable_set(:@env, { 'PATH' => '/usr/bin:/bin' })
+      check.instance_variable_set(:@report, { 'commands' => [] })
+      check.define_singleton_method(:verify_source!) {}
+      log = "scope=COMPILE changes: '/cache/com/google/errorprone/error_prone_annotations.jar' CREATED\nCaused by: java.nio.file.NoSuchFileException: /cache/gradle/cp_init"
+      script = 'puts ' + log.dump + '; exit 1'
+      outcome = catch(:outcome) { check.command('android-test', [RbConfig.ruby, '-e', script]) }
+      command = check.report['commands'].last
+      assert(outcome == 'infrastructure' && command['classification'] == outcome && command['exit'] == 1)
+      assert(command['sha256'] == Maintenance.file_sha(File.join(root, 'android-test.log')))
+      result = { 'reason' => 'check_infrastructure_failure', 'steps' => [
+        { 'phase' => 'baseline', 'status' => 'passed' }, { 'phase' => 'candidate', 'status' => outcome } ],
+        'attempts' => [{ 'id' => 'baseline-toolchain-mobile' }, { 'id' => 'candidate-toolchain-mobile' }] }
+      value = stages
+      value['qualification'].merge!('state' => 'incomplete', 'baseline' => Maintenance::AssessmentQualification.phase_outcome(result, 'baseline'),
+        'candidate' => Maintenance::AssessmentQualification.phase_outcome(result, 'candidate'))
+      assert(value['qualification']['candidate'] == 'inconclusive')
+      decision = Maintenance::AssessmentDecision.evaluate(value, age_eligible: true, source_verified: true)
+      assert(decision['recommendation'] == 'incomplete' && !decision['adoption_authorized'])
+    end
   end
   test('contract subprocesses cannot overwrite the enclosing executor control file') do
     Dir.mktmpdir do |root|

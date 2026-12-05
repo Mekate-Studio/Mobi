@@ -160,6 +160,14 @@ locally/with CI artifacts and publish only compact decision evidence.
    HTTP 406 responses also need provider-protocol recovery through automation.
    Keep manual release assessment gated and all adoption/retirement decisions
    separate.
+   The [protocol/attribution slice](evidence/2026-12-04-assessment-protocol-attribution.md)
+   now collects both required YouTrack snapshots and reinterprets the verified
+   historical cache log as infrastructure/inconclusive, preserving its old packet.
+   The fresh full run passes the baseline and rejects the exporter-only RC2
+   proposal at the existing matching-version guard. Automate coordinated
+   compiler/exporter candidate preparation before qualifying that tuple; retain
+   primary-document history, unsupported formats, catalog and broader provenance
+   work. No release-wide regression or adoption/retirement conclusion is implied.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine

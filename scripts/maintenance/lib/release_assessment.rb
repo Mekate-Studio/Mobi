@@ -36,9 +36,17 @@ module Maintenance
       fetch("https://github.com/#{repository}.git", nil, git_tags: true)
     end
 
+    def response_accept(uri)
+      # GitHub's vendor type is not a generic JSON type: YouTrack rejects it.
+      # Raw Maven/artifact bodies must remain independent of JSON negotiation.
+      return 'application/vnd.github+json' if uri.host == 'api.github.com'
+      return 'application/json' if %w[youtrack.jetbrains.com api.osv.dev].include?(uri.host)
+      '*/*'
+    end
+
     def request(url, payload = nil)
       uri = URI(url)
-      headers = ['Accept: application/vnd.github+json', 'User-Agent: Mobi-Release-Assessment']
+      headers = ['Accept: ' + response_accept(uri), 'User-Agent: Mobi-Release-Assessment']
       if uri.host == 'api.github.com' && @token && !@token.empty?
         raise Failure, 'Invalid assessment credential format' unless @token.match?(/\A[!-~]+\z/)
         headers << 'Authorization: Bearer ' + @token
@@ -116,6 +124,7 @@ module Maintenance
       sha = Digest::SHA256.hexdigest(body)
       File.binwrite(File.join(@output, sha + '.body'), body)
       @receipts << { 'url' => url, 'retrieved_at' => Time.now.utc.iso8601, 'sha256' => sha, 'bytes' => body.bytesize, 'request_sha256' => Maintenance.digest(payload),
+        'request_accept' => git_tags ? nil : response_accept(uri),
         'transport_sha256' => Maintenance.file_sha(git_tags ? '/usr/bin/git' : '/usr/bin/curl'),
         'transport' => git_tags ? 'git_ls_remote_tags' : 'https',
         'deriver_sha256' => git_tags ? Maintenance.file_sha(File.join(__dir__, 'assessment_git.rb')) : nil }
@@ -129,6 +138,7 @@ module Maintenance
         failed_url.user = nil; failed_url.password = nil; failed_url.query = nil; failed_url.fragment = nil
       end
       @failures << { 'url' => failed_url&.to_s, 'url_sha256' => Digest::SHA256.hexdigest(url), 'request_sha256' => Maintenance.digest(payload),
+        'request_accept' => uri && !git_tags ? response_accept(uri) : nil,
         'retrieved_at' => Time.now.utc.iso8601, 'reason' => error.message,
         'retry_after' => uri && @backoff[uri.host]&.iso8601 }
       raise
