@@ -7,6 +7,7 @@ require_relative '../lib/advisory_review'
 require_relative '../lib/assessment_security'
 require_relative '../lib/assessment_publication_queue'
 require_relative '../lib/assessment_provider_trace'
+require_relative '../lib/assessment_kotlin_tuple'
 
 module Maintenance
   module AssessmentPatch
@@ -33,11 +34,7 @@ module Maintenance
         # Keep the exporter/CI reviewed-version guards unchanged. A new owner
         # tuple must demonstrate compatibility; this patch cannot grant it.
       when 'kotlin'
-        source.files.keys.grep(%r{(?:^|/)module\.yaml\z}).each do |path|
-          before = File.read(File.join(source.root, path))
-          after = before.gsub(/(org\.jetbrains\.kotlin:swift-export-embeddable:)#{Regexp.escape(baseline)}(?=\s|$)/, '\\1' + version)
-          edits << edit(source, path, after) unless before == after
-        end
+        edits = AssessmentKotlinTuple.prepare(source, baseline, version)
       when 'metro'
         source.files.keys.grep(%r{(?:^|/)module\.yaml\z}).each do |path|
           before = File.read(File.join(source.root, path))
@@ -96,6 +93,7 @@ module Maintenance
       @code_files = [__FILE__, host_path] + %w[assessment_check.rb assessment_provenance.py assessment_library_member.py kotlin_check.rb lib/kotlin_evidence.rb lib/build_inputs.rb lib/assessment_ownership.rb lib/assessment_compiler_plugins.rb lib/assessment_classpaths.rb lib/assessment_compiler_libraries.rb lib/assessment_publication_queue.rb adapters/delegated_resolution.gradle adapters/kotlin_resources.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files += %w[assessment_services.py lib/assessment_services.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files += %w[assessment_provider_trace.java lib/assessment_provider_trace.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
+      @code_files << File.join(root, 'scripts/maintenance/lib/assessment_kotlin_tuple.rb')
       @code_files += %w[java jfr].map { |name| File.join(java, 'bin', name) }.select { |path| File.executable?(path) }
       @code_files << '/usr/bin/python3' if File.executable?('/usr/bin/python3')
       @plan = { 'schema' => 1, 'id' => 'release-assessment-mobile', 'scope' => 'local_development_candidate_assessment',

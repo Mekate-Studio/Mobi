@@ -40,6 +40,17 @@ and [GitHub's media types](https://docs.github.com/en/rest/using-the-rest-api/ge
   .maintenance/release-assessments/<run-id>/report.json
 ```
 
+To qualify one component through the same full pipeline, use—for example—
+`./scripts/dev/dependency_updates.sh assess-releases --component kotlin`.
+Supported names are `kotlin`, `toolchain`, `metro`, `tca`, `clocks` and
+`concurrency_extras`. This selects a component, not a version: official catalog
+collection, newest eligible lead selection, age gates, one-candidate limit,
+request/byte/time limits and baseline/candidate qualification remain in force.
+Other components stay visible with explicit deferrals. Focused runs bind the
+component into their scope and use `release-assessment-<component>-state.json`
+under `.maintenance/`; they neither consume nor advance default rotation history.
+No flag changes the scheduled invocation or authorizes adoption.
+
 Interrupted publication work can be continued locally with:
 
 ```bash
@@ -98,6 +109,20 @@ recorded in the existing history snapshot. Other versions remain age-blocked,
 incomplete or budget-deferred. Candidate preparation changes only owned copies;
 it never relaxes reviewed exporter/output guards or Renovate ceilings. Existing
 baseline inconsistencies are distinguished from newly exceeded ceilings.
+
+Kotlin preparation treats compiler and exporter as one tuple. It reads the exact
+`project.yaml` module list, requires captured module-file coverage and an explicit
+common `settings.kotlin.version` in every module, and updates those versions
+together with `swift-export-embeddable`, `kotlin-native-utils` and
+`kotlin-compiler-embeddable` in `tools/swift-export/module.yaml`. YAML scalar spans
+preserve unrelated pins and comments; parsed before/after comparison limits the
+semantic edits. Every input and output remains hash-bound in the candidate patch.
+Inputs are capped at 256 KiB each and 128 modules. Missing/mixed versions,
+duplicate keys, aliases, conditional compiler versions, templates, additional
+project configuration or unknown compiler-owned dependencies refuse before
+native allocation. These unsupported cases need an adapter extension, never a
+partial exporter-only fallback. Matching declarations establish no compatibility;
+the actual native generation guard and full qualification remain required.
 
 The official commit interval includes source, configuration and documentation.
 A bounded exact Git diff replaces truncated/missing GitHub patches. Deterministic
