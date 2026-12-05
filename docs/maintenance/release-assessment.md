@@ -327,7 +327,23 @@ shared finding records are fetched once; archive checksum leads run afterward.
 Each receipt reports `advisory_state` independently from its broader provider
 state, so checksum-budget exhaustion cannot erase completed advisory coverage.
 Partial byte/provenance evidence still blocks adoption and keeps the existing
-finding-comparison guard conservative. The existing owned Gradle observer and compiler
+finding-comparison guard conservative.
+
+Downloaded-JAR inspection prioritizes captured compiler/library and plugin file
+hints before incidental archives. A retained manifest binds the existing capture
+digests; only exact owned cache/home path, SHA-256 and size matches receive
+priority. The reader accepts at most 1,536 hints and 32 MiB of manifest text,
+under the unchanged 768-archive inspection cap. Matched and remaining pairs each
+use deterministic scope/path order. Receipts show unmatched hints and deferred
+priority/total JAR counts; overflow and missing inventory entries remain gaps.
+Unavailable capture retains bounded incidental inspection with an explicit
+incomplete-priority state. Contradictory identities and unsafe or malformed
+evidence refuse. Actual archives are still rehashed and symlink/special-file
+paths are rejected before metadata reads. Priority allocates coverage only;
+embedded Maven metadata remains a claim, complete selected-classpath coverage
+remains unproven, and existing independent attribution/native checks remain.
+
+The existing owned Gradle observer and compiler
 telemetry reader capture selected plugin paths and artifact identities. Their
 selected-byte join preserves configuration, variant and producer identities and
 matches archives/plugins by SHA-256 **and** byte size. A unique selected Maven

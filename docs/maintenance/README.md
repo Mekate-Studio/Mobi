@@ -1,5 +1,12 @@
 # Quality and dependency maintenance
 
+The [prioritized inspection result](evidence/2026-12-05-selected-archive-inspection.md)
+inspects all 155 matched compiler/library/plugin JAR hints per phase within the
+existing 768-JAR cap. Remaining inventories stay explicitly deferred. Both native
+phases, paired advisory requests and cleanup complete; the packet verifies.
+Catalog and independent graph/byte provenance gaps keep the overall assessment
+incomplete. Continue automation; manual assessment and adoption remain gated.
+
 The [literal ownerless-record result](evidence/2026-12-05-ownerless-review-records.md)
 retains complete ordered policy structure without asserting policy validity or
 effective routing. The fresh bounded source-impact stage completes; both native
