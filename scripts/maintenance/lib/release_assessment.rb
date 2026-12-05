@@ -432,7 +432,9 @@ module Maintenance
               'symbols' => [], 'qualified_names' => [], 'structural_change' => false }
           end
         end
-        kind = if format == 'java_service_provider'
+        kind = if format == 'space_codeowners'
+                 'upstream_review_configuration'
+               elsif format == 'java_service_provider'
                  'service_registration'
                elsif format == 'protobuf_schema'
                  'protobuf_schema'
@@ -458,6 +460,7 @@ module Maintenance
           'patch_sha256' => Digest::SHA256.hexdigest(patch) }
         if analysis
           fact['format_analysis'] = analysis
+          fact['effect_changes'] = [] if format == 'space_codeowners'
           # Simple names do not identify overload removals. The full signature
           # records below preserve them without claiming the whole name vanished.
           old = analysis.fetch('baseline_symbols', [])
@@ -526,7 +529,13 @@ module Maintenance
             { 'path' => path, 'names' => matches, 'sha256' => source.files.fetch(path).fetch('sha256') }
           end
           next unless analysis['state'] == 'complete' && analysis['structural_change']
-          if fact['kind'] == 'service_registration'
+          if fact['kind'] == 'upstream_review_configuration'
+            # Reviewer declarations describe upstream merge routing. Their names
+            # are neither Mobi API consumers nor selected runtime/artifact owners.
+            next { 'upstream_path' => fact['path'], 'risk' => 'upstream_review_metadata_changed',
+              'consumed_removed_symbols' => [], 'effect_changes' => [], 'qualification' => [],
+              'runtime_ownership_proven' => false, 'pattern_matching' => 'not_evaluated' }
+          elsif fact['kind'] == 'service_registration'
             gaps << 'service_provider_owner_unproven'
             risk = 'service_provider_configuration_changed'
             removed_consumed = []

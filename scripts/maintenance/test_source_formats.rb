@@ -37,6 +37,73 @@ module SourceFormatsTest
 
   SERVICE = 'runtime/src/main/resources/META-INF/services/example.Spi$Factory'
 
+  test('Space review declarations preserve order quoting duplicates and literal roles') do
+    body = "# routing only\r\n* alice bob@example.invalid\r\n/compiler/ \"Kotlin JVM\" \"Kotlin Frontend\" # review\r\n/compiler/ \"Kotlin JVM\" \"Kotlin Frontend\"\r\n"
+    change = file('.space/CODEOWNERS', body, body.sub('# routing only', '# changed comment'))
+    parsed = Maintenance::AssessmentSourceFormats.analyze(change)
+    assert(parsed['format'] == 'space_codeowners' && parsed['state'] == 'complete', parsed['gaps'].inspect)
+    assert(!parsed['structural_change'] && parsed['baseline_rules'].size == 3)
+    rule = parsed['baseline_rules'][1]
+    assert(rule['pattern'] == '/compiler/' && rule['owners'] == [{ 'name' => 'Kotlin JVM', 'quoted' => true }, { 'name' => 'Kotlin Frontend', 'quoted' => true }])
+    assert(parsed['baseline_rules'][1] == parsed['baseline_rules'][2] && parsed['symbols'].empty? && parsed['qualified_names'].empty?)
+    assert(parsed['pattern_matching'] == 'not_evaluated' && parsed['identity_resolution'] == 'not_performed' && !parsed['runtime_ownership_proven'])
+  end
+
+  test('Space review rule occurrence and order changes cannot disappear through set comparison') do
+    one = "/compiler/ \"Kotlin JVM\"\n"; two = "/compiler/native/ \"Kotlin Native\"\n"
+    removed = Maintenance::AssessmentSourceFormats.analyze(file('.space/CODEOWNERS', one + one + two, one + two))
+    assert(removed['state'] == 'complete' && removed['structural_change'] && removed['removed_rules'].size == 1)
+    reordered = Maintenance::AssessmentSourceFormats.analyze(file('.space/CODEOWNERS', one + two, two + one))
+    assert(reordered['structural_change'] && reordered['removed_rules'].empty? && reordered['added_rules'].empty?)
+    assert(reordered['baseline_rules'] == reordered['candidate_rules'].reverse)
+    quoted = Maintenance::AssessmentSourceFormats.analyze(file('.space/CODEOWNERS', '* Alice', '* "Alice"'))
+    assert(quoted['structural_change'])
+    created = Maintenance::AssessmentSourceFormats.analyze(file('.space/CODEOWNERS', nil, one))
+    deleted = Maintenance::AssessmentSourceFormats.analyze(file('.space/CODEOWNERS', one, nil))
+    assert(created['state'] == 'complete' && created['added_rules'] == deleted['removed_rules'])
+  end
+
+  test('Space review syntax and bounds refuse without partial structural credit') do
+    invalid = ["/src/", '/src/ "unfinished', '/src/ "escaped\\\\role"', '/src/ ""',
+      '/src/ @github-owner', '[Section] owner', '!excluded/ owner', '/src/[ab] owner',
+      '/src/../other/ owner', '/src/ Alice#comment', '/src/ "Alice"joined', "/src/ Alice\fBob",
+      '/src/ ' + 'a' * 257, '/' + 'a' * 1024 + ' owner', '/src/ ' + Array.new(65, 'owner').join(' '),
+      Array.new(2001, '/src/ owner').join("\n")]
+    invalid.each do |body|
+      parsed = Maintenance::AssessmentSourceFormats.analyze(file('.space/CODEOWNERS', '/old/ owner', body))
+      assert(parsed['state'] == 'incomplete' && !parsed['gaps'].empty?, body[0, 100])
+      assert(!parsed.key?('baseline_rules') && !parsed.key?('added_rules') && !parsed['structural_change'])
+    end
+    normal = file('.space/CODEOWNERS', '/old/ owner', '/new/ owner')
+    [normal.reject { |key, _| key == 'baseline_content' }, normal.merge('candidate_content_sha256' => 'a' * 64),
+      normal.merge('candidate_mode' => '120000'), normal.merge('binary' => true),
+      file('.space/CODEOWNERS', '', 'x' * (256 * 1024 + 1))].each do |change|
+      assert(Maintenance::AssessmentSourceFormats.analyze(change)['state'] == 'incomplete')
+    end
+    # Keep input within the shared endpoint cap while normalized owner records
+    # exercise their own cap rather than relying on a record-count refusal.
+    many_owners = Array.new(1500, '/src/ ' + Array.new(32, 'a').join(' ')).join("\n")
+    parsed = Maintenance::AssessmentSourceFormats.analyze(file('.space/CODEOWNERS', '', many_owners))
+    assert(parsed['gaps'].include?('space_codeowners_record_byte_limit') && !parsed.key?('added_rules'))
+  end
+
+  test('Space review metadata never becomes Mobi API consumption or runtime owner evidence') do
+    change = file('.space/CODEOWNERS', '/shared-core/ "Old Owner"', '/shared-core/ "class Client async Factory"')
+    report = impact([change], 'shared-core/src/Client.kt' => 'class Client { fun Factory() {} }')
+    assert(report['state'] == 'complete', report['gaps'].inspect)
+    assert(report['changed_files'].first['kind'] == 'upstream_review_configuration')
+    assert(report['actual_source_matches'].empty? && report['changed_files'].first['qualified_source_matches'].empty?)
+    assert(report['changed_files'].first['effect_changes'].empty? && report['changed_files'].first['added_declarations'].empty?)
+    finding = report['findings'].first
+    assert(finding['risk'] == 'upstream_review_metadata_changed' && finding['qualification'].empty? && finding['consumed_removed_symbols'].empty?)
+    assert(!report['retirement_authorized'])
+    assert(Maintenance::AssessmentSourceFormats.format('.github/CODEOWNERS').nil? && Maintenance::AssessmentSourceFormats.format('CODEOWNERS').nil?)
+    unsupported = impact([change, { 'filename' => 'metadata.unknown', 'patch' => '+unknown' }], 'shared-core/src/Client.kt' => 'class Client')
+    assert(unsupported['state'] == 'incomplete' && unsupported['gaps'].include?('unsupported_source_change_format'))
+    runtime = impact([change, file('src/Client.kt', 'class Client { fun old() {} }', 'class Client { fun refresh() {} }')], 'shared-core/src/Client.kt' => 'Client().refresh()')
+    assert(runtime['findings'].any? { |entry| entry['risk'] != 'upstream_review_metadata_changed' && entry['qualification'] == %w[android-test ios-test android-build-debug ios-build-debug] })
+  end
+
   def self.source_endpoints
     records = %w[1.0.0 1.1.0].each_with_index.map do |version, index|
       { 'id' => index + 1, 'tag_name' => version, 'draft' => false, 'prerelease' => false,
@@ -269,6 +336,37 @@ module SourceFormatsTest
     assert(!refused.empty? && refused.all? { |fact| !fact['format_analysis'].key?('added_records') })
   ensure
     mod.send(:remove_const, :MAX_FORMAT_BYTES); mod.const_set(:MAX_FORMAT_BYTES, previous)
+  end
+
+  test('small Space policy comparisons require complete verified endpoints') do
+    change = file('.space/CODEOWNERS', '/src/ "Old Team"', '/src/ "New Team"')
+    http = Object.new
+    http.define_singleton_method(:remaining_seconds) { 77 }
+    http.define_singleton_method(:get) do |url|
+      url.include?('/compare/') ? { 'status' => 'ahead', 'base_commit' => { 'sha' => 'a' * 40 }, 'merge_base_commit' => { 'sha' => 'a' * 40 },
+        'total_commits' => 1, 'commits' => [{ 'sha' => 'b' * 40 }],
+        'files' => [{ 'filename' => '.space/CODEOWNERS', 'patch' => '+/src/ "New Team"' }] } : { 'sha' => url.end_with?('1.0.0') ? 'a' * 40 : 'b' * 40 }
+    end
+    endpoints = source_endpoints; calls = []
+    fallback = lambda do |_repo, before, after, **options|
+      calls << options
+      { 'state' => 'collected', 'baseline_commit' => before, 'candidate_commit' => after, 'files' => [change], 'gaps' => [] }
+    end
+    result = Maintenance::AssessmentCatalog.interval(http, 'example/owner', '1.0.0', endpoints[:release], baseline_identity: endpoints[:baseline_identity], git_fallback: fallback)
+    assert(result['state'] == 'collected' && result['files'].first['baseline_content'] == change['baseline_content'] && calls == [{ seconds: 77 }])
+    missing = Maintenance::AssessmentCatalog.interval(http, 'example/owner', '1.0.0', endpoints[:release], baseline_identity: endpoints[:baseline_identity])
+    assert(missing['gaps'].include?('source_format_endpoint_text_required'))
+  end
+
+  test('real Git captures Space policy content instead of using a partial hunk') do
+    before = "/src/ \"Owners\"\n/src/ \"Owners\"\n/other/ user\n"
+    after = before.sub("/src/ \"Owners\"\n", '')
+    repository([{ '.space/CODEOWNERS' => ['100644', before] }, { '.space/CODEOWNERS' => ['100644', after] }]) do |repo, first, last|
+      facts = Maintenance::AssessmentGit.read_repository(repo, first, last, deadline: Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30)
+      assert(facts.first['baseline_content'] == before && facts.first['candidate_content'] == after)
+      parsed = Maintenance::AssessmentSourceFormats.analyze(facts.first)
+      assert(parsed['state'] == 'complete' && parsed['removed_rules'].size == 1 && parsed['baseline_rules'].size == 3)
+    end
   end
 
   test('small protobuf comparisons require exact endpoints instead of trusting patches') do
