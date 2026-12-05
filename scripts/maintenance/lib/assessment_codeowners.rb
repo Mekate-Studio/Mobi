@@ -37,7 +37,8 @@ module Maintenance
           owners << { 'name' => name, 'quoted' => quoted }
           raise Failure, 'space_codeowners_owner_limit' if owners.size > MAX_OWNERS
         end
-        raise Failure, 'space_codeowners_owners_missing' if owners.empty?
+        # Retain token absence literally. Empty lists do not establish that
+        # Space accepts the policy or treats the pattern as an exclusion.
         entry = { 'pattern' => pattern, 'owners' => owners }
         bytes += JSON.generate(entry).bytesize
         raise Failure, 'space_codeowners_record_byte_limit' if bytes > MAX_RECORD_BYTES
@@ -64,6 +65,11 @@ module Maintenance
         'removed_rules' => difference(old, current), 'added_rules' => difference(current, old),
         'structural_change' => old != current, 'precedence' => 'last_matching_rule_wins',
         'scope' => 'upstream_review_routing_declarations', 'pattern_matching' => 'not_evaluated',
+        'interpretation' => 'structural_declarations_only', 'policy_validity' => 'not_established',
+        'effective_routing' => 'not_evaluated',
+        'ownerless_declarations' => { 'baseline' => old.count { |rule| rule['owners'].empty? },
+          'candidate' => current.count { |rule| rule['owners'].empty? } },
+        'ownerless_semantics' => (old + current).any? { |rule| rule['owners'].empty? } ? 'not_interpreted' : 'not_applicable',
         'identity_resolution' => 'not_performed', 'runtime_ownership_proven' => false,
         'limits' => { 'pattern_bytes' => MAX_PATTERN, 'owner_bytes' => MAX_OWNER, 'owners_per_rule' => MAX_OWNERS, 'record_bytes_per_endpoint' => MAX_RECORD_BYTES } }
     end

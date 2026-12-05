@@ -47,6 +47,41 @@ module SourceFormatsTest
     assert(rule['pattern'] == '/compiler/' && rule['owners'] == [{ 'name' => 'Kotlin JVM', 'quoted' => true }, { 'name' => 'Kotlin Frontend', 'quoted' => true }])
     assert(parsed['baseline_rules'][1] == parsed['baseline_rules'][2] && parsed['symbols'].empty? && parsed['qualified_names'].empty?)
     assert(parsed['pattern_matching'] == 'not_evaluated' && parsed['identity_resolution'] == 'not_performed' && !parsed['runtime_ownership_proven'])
+    assert(parsed['policy_validity'] == 'not_established' && parsed['effective_routing'] == 'not_evaluated' && parsed['ownerless_semantics'] == 'not_applicable')
+  end
+
+  test('ownerless review records remain literal without exclusion or policy validity credit') do
+    body = "* Alice\n*Generated.java\n/src/ Bob\n*Generated.java # literal\n"
+    parsed = Maintenance::AssessmentSourceFormats.analyze(file('.space/CODEOWNERS', body, body.sub('/src/ Bob', '/src/ Carol')))
+    assert(parsed['state'] == 'complete', parsed['gaps'].inspect)
+    assert(parsed['interpretation'] == 'structural_declarations_only' && parsed['policy_validity'] == 'not_established')
+    assert(parsed['effective_routing'] == 'not_evaluated' && parsed['ownerless_semantics'] == 'not_interpreted')
+    assert(parsed['ownerless_declarations'] == { 'baseline' => 2, 'candidate' => 2 })
+    assert(parsed['baseline_rules'][1] == { 'pattern' => '*Generated.java', 'owners' => [] })
+    assert(parsed['baseline_rules'][1] == parsed['baseline_rules'][3])
+    assert(parsed['added_rules'] == [{ 'pattern' => '/src/', 'owners' => [{ 'name' => 'Carol', 'quoted' => false }] }])
+    unchanged = Maintenance::AssessmentSourceFormats.analyze(file('.space/CODEOWNERS', '*Generated.java', "\t*Generated.java \t# comment\r\n"))
+    assert(unchanged['state'] == 'complete' && !unchanged['structural_change'])
+    empty = Maintenance::AssessmentSourceFormats.analyze(file('.space/CODEOWNERS', '', ''))
+    assert(empty['ownerless_semantics'] == 'not_applicable' && empty['policy_validity'] == 'not_established')
+    removed = Maintenance::AssessmentSourceFormats.analyze(file('.space/CODEOWNERS', body, body.sub("*Generated.java\n", '')))
+    assert(removed['removed_rules'] == [{ 'pattern' => '*Generated.java', 'owners' => [] }])
+    reordered = Maintenance::AssessmentSourceFormats.analyze(file('.space/CODEOWNERS', "* Alice\n*Generated.java\n", "*Generated.java\n* Alice\n"))
+    assert(reordered['structural_change'] && reordered['added_rules'].empty? && reordered['removed_rules'].empty?)
+    assigned = Maintenance::AssessmentSourceFormats.analyze(file('.space/CODEOWNERS', '*Generated.java', '*Generated.java Alice'))
+    assert(assigned['removed_rules'].first['owners'].empty? && !assigned['added_rules'].first['owners'].empty?)
+  end
+
+  test('ownerless metadata findings preserve unevaluated routing and runtime isolation') do
+    report = impact([file('.space/CODEOWNERS', '* Alice', '*Generated.java')], 'shared-core/src/Client.kt' => 'class Generated')
+    assert(report['state'] == 'complete', report['gaps'].inspect)
+    finding = report['findings'].first
+    assert(finding['interpretation'] == 'structural_declarations_only' && finding['policy_validity'] == 'not_established')
+    assert(finding['effective_routing'] == 'not_evaluated' && finding['ownerless_semantics'] == 'not_interpreted')
+    assert(finding['qualification'].empty? && finding['consumed_removed_symbols'].empty? && finding['effect_changes'].empty?)
+    assert(report['actual_source_matches'].empty? && !finding['runtime_ownership_proven'] && !report['retirement_authorized'])
+    malformed = impact([file('.space/CODEOWNERS', '*Generated.java', '*Generated.java ""')], {})
+    assert(malformed['state'] == 'incomplete' && malformed['findings'].empty?)
   end
 
   test('Space review rule occurrence and order changes cannot disappear through set comparison') do
@@ -64,11 +99,11 @@ module SourceFormatsTest
   end
 
   test('Space review syntax and bounds refuse without partial structural credit') do
-    invalid = ["/src/", '/src/ "unfinished', '/src/ "escaped\\\\role"', '/src/ ""',
+    invalid = ['/src/ "unfinished', '/src/ "escaped\\\\role"', '/src/ ""',
       '/src/ @github-owner', '[Section] owner', '!excluded/ owner', '/src/[ab] owner',
       '/src/../other/ owner', '/src/ Alice#comment', '/src/ "Alice"joined', "/src/ Alice\fBob",
       '/src/ ' + 'a' * 257, '/' + 'a' * 1024 + ' owner', '/src/ ' + Array.new(65, 'owner').join(' '),
-      Array.new(2001, '/src/ owner').join("\n")]
+      Array.new(2001, '/src/ owner').join("\n"), Array.new(2001, '*Generated.java').join("\n")]
     invalid.each do |body|
       parsed = Maintenance::AssessmentSourceFormats.analyze(file('.space/CODEOWNERS', '/old/ owner', body))
       assert(parsed['state'] == 'incomplete' && !parsed['gaps'].empty?, body[0, 100])

@@ -1,5 +1,12 @@
 # Quality and dependency maintenance
 
+The [literal ownerless-record result](evidence/2026-12-05-ownerless-review-records.md)
+retains complete ordered policy structure without asserting policy validity or
+effective routing. The fresh bounded source-impact stage completes; both native
+phases pass with complete cleanup and paired advisory requests. Catalog and
+security/provenance gaps keep the overall assessment incomplete. Continue those
+automation gaps; manual assessment and adoption remain gated.
+
 The [Space review-metadata result](evidence/2026-12-05-space-review-metadata.md)
 adds ordered, bounded policy interpretation and complete endpoint acquisition.
 The full policy hits a specific missing-owner refusal and receives no partial
