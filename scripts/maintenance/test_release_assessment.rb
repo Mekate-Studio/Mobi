@@ -608,6 +608,79 @@ module ReleaseAssessmentTest
       reject('distributions_disagree') { Maintenance::AssessmentPatch.prepare(source, 'toolchain', '0.14.1', { 'version' => '0.15.0' }, {}, http: http) }
     end
   end
+  def self.kotlin_project(root)
+    root = File.realpath(root)
+    modules = %w[shared-core ios-app tools/swift-export]
+    File.write(File.join(root, 'project.yaml'), "modules:\n" + modules.map { |name| "  - #{name}\n" }.join)
+    modules.each do |name|
+      FileUtils.mkdir_p(File.join(root, name))
+      dependencies = name == 'tools/swift-export' ? %w[swift-export-embeddable kotlin-native-utils kotlin-compiler-embeddable].map { |id| "  - org.jetbrains.kotlin:#{id}:2.5.0-RC\n" }.join : "  - dev.zacsweers.metro:runtime:1.5.0\n"
+      File.write(File.join(root, name, 'module.yaml'), "product: jvm/app\ndependencies:\n#{dependencies}settings:\n  kotlin:\n    version: 2.5.0-RC # keep comment\n")
+    end
+    files = (['project.yaml'] + modules.map { |name| name + '/module.yaml' }).to_h { |path| [path, { 'sha256' => Maintenance.file_sha(File.join(root, path)) }] }
+    Struct.new(:root, :files).new(root, files)
+  end
+
+  test('Kotlin patch coordinates all module compilers and exporter companions without writing source') do
+    Dir.mktmpdir do |root|
+      source = kotlin_project(root)
+      before = source.files.keys.to_h { |path| [path, File.binread(File.join(root, path))] }
+      edits = Maintenance::AssessmentPatch.prepare(source, 'kotlin', '2.5.0-RC', { 'version' => '2.5.0-RC2' }, {})
+      assert(edits.map { |edit| edit['path'] }.sort == source.files.keys.reject { |path| path == 'project.yaml' }.sort)
+      edits.each do |edit|
+        content = edit['content']
+        assert(content.include?('version: 2.5.0-RC2 # keep comment') && !content.match?(/2\.5\.0-RC(?!2)/))
+        assert(edit['before_sha256'] == source.files[edit['path']]['sha256'] && edit['after_sha256'] == Digest::SHA256.hexdigest(content))
+      end
+      assert(edits.find { |edit| edit['path'] == 'shared-core/module.yaml' }['content'].include?('metro:runtime:1.5.0'))
+      assert(before.all? { |path, body| File.binread(File.join(root, path)) == body })
+    end
+  end
+
+  test('Kotlin preparation refuses mixed missing ambiguous conditional and unknown coupled declarations') do
+    mutations = [
+      ['ios-app/module.yaml', ->(text) { text.sub('version: 2.5.0-RC', 'version: 2.5.0-Beta2') }],
+      ['ios-app/module.yaml', ->(text) { text.sub(/    version:.*\n/, '') }],
+      ['ios-app/module.yaml', ->(text) { text + "    version: 2.5.0-RC\n" }],
+      ['ios-app/module.yaml', ->(text) { text + "settings@ios:\n  kotlin:\n    version: 2.5.0-RC\n" }],
+      ['tools/swift-export/module.yaml', ->(text) { text.sub(/  - org.jetbrains.kotlin:kotlin-native-utils:.*\n/, '') }],
+      ['tools/swift-export/module.yaml', ->(text) { text.sub('kotlin-native-utils:2.5.0-RC', 'kotlin-native-utils:2.5.0-Beta2') }],
+      ['tools/swift-export/module.yaml', ->(text) { text.sub('dependencies:', "dependencies:\n  - org.jetbrains.kotlin:unrecognized-compiler-owner:2.5.0-RC") }],
+      ['ios-app/module.yaml', ->(text) { text.sub('product: jvm/app', "product: &kind jvm/app\nother: *kind") }],
+      ['project.yaml', ->(text) { text.sub('  - ios-app', '  - ../escape') }],
+      ['project.yaml', ->(text) { text.sub("  - ios-app\n", '') }]
+    ]
+    mutations.each do |path, transform|
+      Dir.mktmpdir do |root|
+        source = kotlin_project(root)
+        File.write(File.join(root, path), transform.call(File.read(File.join(root, path))))
+        source.files[path]['sha256'] = Maintenance.file_sha(File.join(root, path))
+        reject('kotlin_tuple_') { Maintenance::AssessmentPatch.prepare(source, 'kotlin', '2.5.0-RC', { 'version' => '2.5.0-RC2' }, {}) }
+      end
+    end
+  end
+
+  test('Kotlin preparation refuses captured input drift before producing a patch') do
+    Dir.mktmpdir do |root|
+      source = kotlin_project(root)
+      File.write(File.join(root, 'shared-core/module.yaml'), 'changed')
+      reject('kotlin_tuple_source_drift') { Maintenance::AssessmentPatch.prepare(source, 'kotlin', '2.5.0-RC', { 'version' => '2.5.0-RC2' }, {}) }
+    end
+  end
+
+  test('current app tuple patch covers every declared module and preserves production guards') do
+    source = Maintenance::Source.new(File.expand_path('../..', __dir__))
+    text = File.read(File.join(source.root, 'tools/swift-export/module.yaml'))
+    baseline = text[/swift-export-embeddable:([^\s]+)/, 1]
+    edits = Maintenance::AssessmentPatch.prepare(source, 'kotlin', baseline, { 'version' => '9.9.9-CONTRACT' }, {})
+    modules = YAML.safe_load(File.read(File.join(source.root, 'project.yaml')))['modules']
+    assert(edits.map { |edit| edit['path'] }.sort == modules.map { |name| name + '/module.yaml' }.sort)
+    assert(edits.all? { |edit| YAML.safe_load(edit['content']).dig('settings', 'kotlin', 'version') == '9.9.9-CONTRACT' })
+    exporter = YAML.safe_load(edits.find { |edit| edit['path'] == 'tools/swift-export/module.yaml' }['content'])
+    assert(exporter['dependencies'].all? { |dep| dep.end_with?(':9.9.9-CONTRACT') })
+    source.verify!
+  end
+
   test('disk bound refuses paired native allocation and missing measurements fail closed') do
     ok = Object.new
     ok.define_singleton_method(:success?) { true }
@@ -626,6 +699,7 @@ module ReleaseAssessmentTest
 
   test('end-to-end packet binds an isolated patch and recommendation never authorizes adoption') do
     Dir.mktmpdir('mobi-assessment-app-') do |root|
+      root = File.realpath(root)
       system('/usr/bin/git', 'init', '--quiet', root) || raise('git init failed')
       File.write(File.join(root, '.gitignore'), ".maintenance/\nevidence/\n")
       File.write(File.join(root, 'kotlin'), "kotlin_cli_version=0.14.1\n")
@@ -686,6 +760,25 @@ module ReleaseAssessmentTest
       second = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW + 1).run
       assert(second['history_state'] == 'restored' && second['selection_order'].first == 'tca')
       assert(called == 2)
+      assert(second['selection'] == { 'mode' => 'rotation' })
+      default_history = File.join(root, '.maintenance/release-assessment-state.json')
+      default_sha = Maintenance.file_sha(default_history)
+      focused = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW + 2, component: 'metro').run
+      assert(called == 3 && focused['selection'] == { 'mode' => 'component', 'component' => 'metro' })
+      assert(focused['history_state'] == 'missing' && focused['catalogs'].size == 6)
+      assert(focused['bounds']['qualified_candidates'] == 1 && focused['bounds']['official_evidence_api_requests'] == second['bounds']['official_evidence_api_requests'])
+      assert(Maintenance.file_sha(default_history) == default_sha && File.file?(File.join(root, '.maintenance/release-assessment-metro-state.json')))
+      restored = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW + 3, component: 'metro').run
+      assert(called == 4 && restored['history_state'] == 'restored')
+      excluded = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW + 4, component: 'kotlin', previous: default_history).run
+      assert(called == 4 && excluded['history_state'] != 'restored')
+      assert(excluded['assessments'].find { |entry| entry['component'] == 'metro' }.dig('decision', 'reason') == 'component_not_selected')
+      assert(excluded['assessments'].none? { |entry| entry['assessment_started'] } && !excluded['assessment_prerequisite_complete'])
+      assert(Maintenance.file_sha(default_history) == default_sha)
+      young = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW - 9 * 86_400, component: 'metro').run
+      assert(called == 4 && young['assessments'].find { |entry| entry['component'] == 'metro' }.dig('decision', 'reason') == 'release_age_blocked')
+      reject('Unknown assessment component') { Maintenance::AssessmentCLI.call(root, ['--component', 'unknown']) }
+      reject('Usage:') { Maintenance::AssessmentCLI.call(root, ['--component', 'metro', '--component', 'kotlin']) }
       broken = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: ->(*_args, **_options) { raise IOError, 'fixture failure' }, now: NOW + 2)
       begin
         broken.run

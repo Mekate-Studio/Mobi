@@ -8,11 +8,14 @@ require_relative 'lib/assessment_bundle'
 
 module Maintenance
   class ReleaseAssessment
+    COMPONENTS = %w[metro tca clocks concurrency_extras toolchain kotlin].freeze
     attr_reader :output
 
-    def initialize(root, http: nil, qualifier: AssessmentQualification.method(:run), now: Time.now.utc, previous: nil, output: nil)
+    def initialize(root, http: nil, qualifier: AssessmentQualification.method(:run), now: Time.now.utc, previous: nil, output: nil, component: nil)
+      raise Failure, 'Unknown assessment component' unless component.nil? || COMPONENTS.include?(component)
       @root, @http, @qualifier, @now = File.realpath(root), http, qualifier, now
       @previous, @requested_output = previous, output
+      @component = component
     end
 
     def declarations(source)
@@ -70,7 +73,11 @@ module Maintenance
       pins = declarations(source)
       scope = { 'adapter' => 'local-release-assessment-v1', 'tuple_sha256' => Maintenance.digest(pins),
         'policy_sha256' => report['policy_sha256'], 'channel' => ENV.fetch('MOBI_WATCH_SCOPE', 'local') }
-      previous_path = @previous ? File.expand_path(@previous, @root) : File.join(parent, 'release-assessment-state.json')
+      # Focused verification uses the same pipeline and budgets, but cannot
+      # consume or advance the scheduled/default rotation's history.
+      scope['component'] = @component if @component
+      history_path = File.join(parent, @component ? "release-assessment-#{@component}-state.json" : 'release-assessment-state.json')
+      previous_path = @previous ? File.expand_path(@previous, @root) : history_path
       raise Failure, 'Assessment history must be inside ignored maintenance storage' unless previous_path.start_with?(parent + '/')
       raise Failure, 'Symlinked assessment history' if File.exist?(previous_path) && File.realpath(previous_path) != previous_path
       prior, continuity = Watch.previous(previous_path, scope, now: @now)
@@ -78,10 +85,11 @@ module Maintenance
         prior = nil; continuity = 'restore_incomplete'
       end
       report['history_state'] = continuity
-      order = %w[metro tca clocks concurrency_extras toolchain kotlin]
+      order = COMPONENTS.dup
       cursor = prior && prior.dig('observation', 'selection_cursor', 'last_component')
       order = order.rotate(order.index(cursor) + 1) if order.include?(cursor)
       report['selection_order'] = order
+      report['selection'] = @component ? { 'mode' => 'component', 'component' => @component } : { 'mode' => 'rotation' }
 
       repositories = ReleaseWatch::REPOSITORIES.reject { |key, _| key == 'skie' }.merge(ReleaseWatch::SWIFT_PACKAGES.transform_values { |value| 'pointfreeco/' + value })
       repositories.each do |name, repository|
@@ -111,8 +119,9 @@ module Maintenance
             row['decision'] = { 'recommendation' => 'incomplete', 'reason' => 'official_release_metadata_missing', 'gaps' => release['gaps'], 'adoption_authorized' => false }
             next
           end
-          if !age_eligible || qualified >= 1 || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-            row['decision'] = { 'recommendation' => 'defer', 'reason' => !age_eligible ? 'release_age_blocked' : 'candidate_budget_deferred', 'adoption_authorized' => false }
+          excluded = @component && name != @component
+          if !age_eligible || excluded || qualified >= 1 || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+            row['decision'] = { 'recommendation' => 'defer', 'reason' => !age_eligible ? 'release_age_blocked' : excluded ? 'component_not_selected' : 'candidate_budget_deferred', 'adoption_authorized' => false }
             next
           end
           qualified += 1
@@ -191,7 +200,7 @@ module Maintenance
       semantic = ->(value) { value && value.merge('observation' => value['observation'].reject { |key, _| key == 'selection_cursor' }) }
       report['notification'] = Watch.compare(semantic.call(snapshot), semantic.call(prior), continuity: continuity)
       RunStore.atomic(File.join(@output, 'snapshot.json'), snapshot)
-      RunStore.atomic(File.join(parent, 'release-assessment-state.json'), snapshot)
+      RunStore.atomic(history_path, snapshot)
 
       checkpoint(report, http)
       report
@@ -261,10 +270,10 @@ module Maintenance
       options = {}
       until args.empty?
         flag = args.shift
-        raise Failure, 'Usage: assess-releases [--previous FILE] [--output DIR]' unless %w[--previous --output].include?(flag) && args.first && !options.key?(flag)
+        raise Failure, 'Usage: assess-releases [--previous FILE] [--output DIR] [--component NAME]' unless %w[--previous --output --component].include?(flag) && args.first && !options.key?(flag)
         options[flag] = args.shift
       end
-      runner = ReleaseAssessment.new(root, previous: options['--previous'], output: options['--output'])
+      runner = ReleaseAssessment.new(root, previous: options['--previous'], output: options['--output'], component: options['--component'])
       report = runner.run
       if ENV['GITHUB_STEP_SUMMARY']
         File.open(ENV.fetch('GITHUB_STEP_SUMMARY'), 'a') { |file| file.write(File.read(File.join(runner.output, 'summary.md'))) }

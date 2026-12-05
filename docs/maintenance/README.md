@@ -1,8 +1,15 @@
 # Quality and dependency maintenance
 
+The [coordinated Kotlin result](evidence/2026-12-05-coordinated-kotlin-candidates.md)
+qualifies one complete compiler/exporter RC2 proposal: both native phases pass,
+all nine executed module settings agree, packet verification passes and cleanup
+completes. Fresh advisory collection covers both captured query sets, while
+upstream, impact and security/provenance gaps keep the assessment incomplete.
+Continue those automation gaps; manual release assessment and adoption stay gated.
+
 The [protocol and attribution result](evidence/2026-12-04-assessment-protocol-attribution.md)
 acquires both required YouTrack snapshots and corrects the retained inventory
-false positive without rewriting the old packet. Fresh qualification rejects
+false positive without rewriting the old packet. Its December 4 run rejects
 the scoped exporter-only RC2 patch at the existing Kotlin/Native matching guard.
 Primary history, catalog and broader provenance gaps keep the prerequisite open;
 no dependency adoption or retirement follows.

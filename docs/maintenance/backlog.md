@@ -168,6 +168,16 @@ locally/with CI artifacts and publish only compact decision evidence.
    compiler/exporter candidate preparation before qualifying that tuple; retain
    primary-document history, unsupported formats, catalog and broader provenance
    work. No release-wide regression or adoption/retirement conclusion is implied.
+   The [coordinated Kotlin slice](evidence/2026-12-05-coordinated-kotlin-candidates.md)
+   now prepares all nine compiler selections and three exporter companions as
+   one source-bound patch, refusing unsupported/mixed declarations before native
+   allocation. One focused full run passes both native phases, packet verification
+   and cleanup without changing default scheduled rotation. Advisory requests
+   complete for both captured query sets; upstream history/catalog, CODEOWNERS
+   source interpretation and selected graph/byte provenance remain incomplete.
+   Continue those automation gaps. The original exporter-only rejection retains
+   its scope; no new native regression, security clearance, adoption or retirement
+   decision follows from this coordinated qualification.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine
