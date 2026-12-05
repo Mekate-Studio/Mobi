@@ -1,5 +1,13 @@
 # Quality and dependency maintenance
 
+The [dated primary-guide result](evidence/2026-12-05-authority-document-history.md)
+resolves the official guide from dated trees and completes its bounded history
+collection, removing the previous primary-document lookup gap. The baseline
+passes; the candidate is infrastructure/inconclusive after a Toolchain bootstrap
+504 before native execution. Catalog, source-analysis and provenance gaps keep
+the assessment incomplete. Continue automation; manual assessment and adoption
+remain gated.
+
 The [coordinated Kotlin result](evidence/2026-12-05-coordinated-kotlin-candidates.md)
 qualifies one complete compiler/exporter RC2 proposal: both native phases pass,
 all nine executed module settings agree, packet verification passes and cleanup

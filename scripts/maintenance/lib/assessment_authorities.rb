@@ -1,12 +1,11 @@
 # frozen_string_literal: true
 
 require_relative 'release_assessment'
-require 'base64'
+require_relative 'assessment_authority_documents'
 
 module Maintenance
   module AssessmentAuthorities
-    DOC_REPOSITORY = 'JetBrains/kotlin-web-site'
-    DOC_PATH = 'docs/topics/native-swift-export.md'
+    DOC_REPOSITORY = AssessmentAuthorityDocuments::REPOSITORY
     SAMPLE_REPOSITORY = 'Kotlin/swift-export-sample'
     ISSUES = %w[KT-64572 KT-80305].freeze
     module_function
@@ -20,37 +19,9 @@ module Maintenance
       rows.first.fetch('sha')
     end
 
-    def document(http, commit)
-      url = "https://api.github.com/repos/#{DOC_REPOSITORY}/contents/#{DOC_PATH}?ref=#{commit}"
-      data = http.get(url)
-      raise Failure, 'unsupported_authority_document' unless data.is_a?(Hash) && data['encoding'] == 'base64' && data['path'] == DOC_PATH && data['content'].is_a?(String)
-      body = Base64.strict_decode64(data.fetch('content').delete("\n"))
-      sha = Digest::SHA1.hexdigest("blob #{body.bytesize}\0" + body)
-      raise Failure, 'authority_document_identity_mismatch' unless sha == data.fetch('sha')
-      { 'commit' => commit, 'url' => url, 'blob_sha' => sha, 'body_sha256' => Digest::SHA256.hexdigest(body), 'body' => body }
-    end
-
     def collect(http, baseline_published:, candidate_published:)
-      gaps = []; documents = {}; sample = {}; issues = []
-      begin
-        before = commit_at(http, DOC_REPOSITORY, baseline_published, path: DOC_PATH)
-        after = commit_at(http, DOC_REPOSITORY, candidate_published, path: DOC_PATH)
-        documents = { 'baseline' => document(http, before), 'candidate' => document(http, after) }
-        history = []; complete = false
-        4.times do |page|
-          query = URI.encode_www_form('path' => DOC_PATH, 'since' => baseline_published, 'until' => candidate_published, 'per_page' => '100', 'page' => (page + 1).to_s)
-          rows = http.get("https://api.github.com/repos/#{DOC_REPOSITORY}/commits?#{query}")
-          raise Failure, 'authority_history_invalid' unless rows.is_a?(Array) && rows.size <= 100 && rows.all? { |row| row.is_a?(Hash) && row['sha'].to_s.match?(/\A[0-9a-f]{40}\z/) }
-          history.concat(rows.map { |row| row.slice('sha', 'html_url') })
-          if rows.size < 100
-            complete = true; break
-          end
-        end
-        documents['history'] = history
-        gaps << 'authority_document_history_limit' unless complete
-      rescue Failure, KeyError, ArgumentError, TypeError, NoMethodError => error
-        gaps << (error.is_a?(Failure) ? error.message : 'authority_document_interval_unavailable')
-      end
+      documents = AssessmentAuthorityDocuments.collect(http, baseline_published: baseline_published, candidate_published: candidate_published)
+      gaps = documents.fetch('gaps').dup; sample = {}; issues = []
       begin
         before = commit_at(http, SAMPLE_REPOSITORY, baseline_published)
         after = commit_at(http, SAMPLE_REPOSITORY, candidate_published)
@@ -74,6 +45,7 @@ module Maintenance
         end
       end
       { 'state' => gaps.empty? ? 'complete' : 'incomplete', 'primary_document' => documents, 'supporting_sample' => sample,
+        'primary_document_summary' => AssessmentAuthorityDocuments.summary(documents),
         'issues' => issues, 'gaps' => gaps.uniq, 'retirement_authorized' => false }
     end
   end

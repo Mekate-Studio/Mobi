@@ -70,6 +70,7 @@ module Maintenance
           'release_pages_per_provider' => 4, 'release_name_records' => AssessmentReleaseNames::MAX_RECORDS, 'release_name_proofs' => AssessmentReleaseNames::MAX_PROOFS, 'source_aliases_per_version' => AssessmentReleaseIdentity::MAX_ALIASES, 'tag_inventory_seconds' => 30, 'tag_inventory_records' => AssessmentCatalog::MAX_TAG_RECORDS, 'tag_inventory_bytes' => AssessmentHTTP::MAX_BYTES, 'tag_inventory_acquisitions_per_repository' => 1, 'qualified_candidates' => 1, 'concurrency' => 1, 'source_git_seconds' => 120, 'source_git_storage_bytes' => AssessmentGit::MAX_STORAGE, 'source_git_changed_file_limit' => AssessmentGit::MAX_FILES, 'cache' => 'fresh_per_run_with_bound_publication_recovery' },
         'adoption_authorized' => false, 'retirement_authorized' => false, 'pr_creation_authorized' => false,
         'assessment_prerequisite_complete' => false, 'catalogs' => {}, 'assessments' => [], 'gaps' => [] }
+      report['bounds']['authority_documents'] = AssessmentAuthorityDocuments.limits
       pins = declarations(source)
       scope = { 'adapter' => 'local-release-assessment-v1', 'tuple_sha256' => Maintenance.digest(pins),
         'policy_sha256' => report['policy_sha256'], 'channel' => ENV.fetch('MOBI_WATCH_SCOPE', 'local') }
@@ -240,6 +241,11 @@ module Maintenance
           lines << '- ' + stage + ': ' + result['state'].to_s + (reasons.empty? ? '' : ' (' + reasons.join(', ') + ')')
         end
         checks = row.dig('stages', 'qualification')
+        primary = row.dig('stages', 'upstream', 'authorities', 'primary_document_summary')
+        if primary
+          lines << '- Primary guide: acquisition ' + primary.fetch('acquisition_state') + ', assessment ' + primary.fetch('state') +
+            ', retained history snapshots ' + primary.fetch('retained_history_snapshots').to_s + '; acquisition alone grants no applicability or retirement credit.'
+        end
         lines << '- Native comparison: baseline ' + checks.fetch('baseline', 'unavailable') + ', candidate ' + checks.fetch('candidate', 'unavailable') + '.' if checks
         membership = row.dig('stages', 'impact', 'selected_service_membership')
         if membership

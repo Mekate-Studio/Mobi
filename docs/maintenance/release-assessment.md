@@ -31,6 +31,8 @@ without claiming the server's response format or granting parsing credit.
 GitHub credentials remain confined to its exact API host through stdin.
 Protocol/access errors stay incomplete within existing request/byte/deadline
 bounds, with no alternate-media retry, credential forwarding or endpoint fallback.
+curl's [size-limit exit 63](https://curl.se/docs/manpage.html#EXIT-CODES) records
+`provider_response_size`; other transport failures retain their network state.
 See [YouTrack's request headers](https://www.jetbrains.com/help/youtrack/devportal/yt-api-headers.html)
 and [GitHub's media types](https://docs.github.com/en/rest/using-the-rest-api/getting-started-with-the-rest-api).
 
@@ -133,6 +135,37 @@ and opaque runtime binaries remain gaps. Kotlin/Toolchain updates additionally
 collect dated official Kotlin Swift-export docs and implementation, the official
 sample as supporting guidance, and KT-64572/KT-80305 snapshots. Issue closure or
 a release never establishes workaround retirement.
+
+Primary Swift-export guide acquisition selects dated revisions of the official
+`JetBrains/kotlin-web-site` repository, then resolves one
+`native-swift-export.md` under its English `docs/topics/` tree. It requires a
+complete recursive tree, safe unique paths, regular-file modes and matching
+commit/tree/path/blob content identities. It never substitutes today's page or
+guesses another path when dated evidence is missing or ambiguous. See the
+[GitHub tree response and truncation contract](https://docs.github.com/en/rest/git/trees#get-a-tree).
+
+Guide history is pinned to the candidate revision and traversed to a proven
+baseline ancestor, rather than filtered only by dates. Each supported modified
+guide snapshot is retained, including backdated and change-and-revert cases.
+Endpoint and boundary content checks prevent an omitted change from being
+credited as unchanged. This uses the official API's path-history model;
+unsupported moves, additions/removals/renames, merges, diverged relations,
+missing boundaries and truncated commit-file lists stay incomplete. See
+[the commit query contract](https://docs.github.com/en/rest/commits/commits#list-commits).
+Ancestry comparisons request a subsequent page, which omits first-page file
+patches under [GitHub's comparison pagination contract](https://docs.github.com/en/rest/commits/commits#compare-two-commits).
+The 512-KiB ancestry-response cap stays unchanged; no larger response retry is used.
+
+The collector examines at most 16 history records. Trees retain the shared
+8-MiB response bound and a 100,000-entry cap; commit details/encoded contents are
+capped at 512 KiB per response, decoded nonempty guide bodies at 256 KiB each
+and 2 MiB total. All acquisitions share the existing request/byte/deadline/cache
+budget. More authority requests can defer publication-byte work; no budget,
+retry, fallback or schedule is added. Collection reports acquisition separately
+from assessment: any intervening guide changes retain
+`authority_document_applicability_unproven` until automation relates them to
+Mobi's actual code. Sample guidance and issue snapshots cannot replace the
+primary guide or establish release inclusion of fixes or workaround retirement.
 
 Java `META-INF/services` configurations and a bounded JVM `.api` dump subset use
 complete before/after regular-file text from the existing exact Git transport,

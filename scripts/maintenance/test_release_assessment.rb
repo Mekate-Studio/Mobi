@@ -389,9 +389,10 @@ module ReleaseAssessmentTest
       reject('size') { large.get('https://api.github.com/large') }
     end
   end
-  def self.curl_contract(&server)
+  def self.curl_contract(status_code: 0, &server)
     calls = []
-    status = Object.new; status.define_singleton_method(:success?) { true }
+    status = Object.new; status.define_singleton_method(:success?) { status_code.zero? }
+    status.define_singleton_method(:exitstatus) { status_code }
     Open3.define_singleton_method(:capture3) do |*args, **options|
       raise 'unexpected command' unless args[1] == '/usr/bin/curl'
       url = args.last; headers = options.fetch(:stdin_data).lines.map(&:chomp)
@@ -425,6 +426,20 @@ module ReleaseAssessmentTest
         assert(call['argv'].none? { |arg| arg.to_s.include?('contract-token') })
         receipt = http.receipts.find { |row| row['url'] == call['url'] }
         assert(receipt['request_accept'] == call['headers'].find { |line| line.start_with?('Accept: ') }.delete_prefix('Accept: '))
+      end
+    end
+  ensure
+    Open3.define_singleton_method(:capture3, previous)
+  end
+
+  test('curl byte-limit exits retain size attribution without retrying as network failures') do
+    previous = Open3.method(:capture3)
+    { 63 => 'provider_response_size', 28 => 'provider_network_failure' }.each do |code, reason|
+      calls = curl_contract(status_code: code) { |_url, _headers| "\n000" }
+      Dir.mktmpdir do |dir|
+        http = Maintenance::AssessmentHTTP.new(dir, max_requests: 1)
+        reject(reason) { http.get('https://api.github.com/contract', max_bytes: 1024) }
+        assert(http.requests == 1 && calls.size == 1 && http.failures.last['reason'] == reason)
       end
     end
   ensure
@@ -1171,15 +1186,188 @@ module ReleaseAssessmentTest
     end
   end
 
+  class AuthorityFixture
+    attr_accessor :mutate, :history, :bodies, :paths
+    attr_reader :calls
+    def initialize
+      @calls = []; @history = ['c' * 40]
+      @paths = %w[a b].to_h { |key| [key * 40, 'docs/topics/native/native-swift-export.md'] }
+      @bodies = %w[a b c].to_h { |key| [key * 40, 'Official Swift export API documentation'] }
+    end
+
+    def blob(body)
+      Digest::SHA1.hexdigest("blob #{body.bytesize}\0" + body)
+    end
+
+    def get(url, **options)
+      @calls << { 'url' => url, 'options' => options }
+      uri = URI(url); query = URI.decode_www_form(uri.query.to_s).to_h
+      data = if uri.path.end_with?('/commits') && query['until']
+        commit = Time.iso8601(query['until']) < NOW ? 'a' * 40 : 'b' * 40
+        [{ 'sha' => commit, 'commit' => { 'tree' => { 'sha' => commit.start_with?('a') ? '1' * 40 : '2' * 40 }, 'committer' => { 'date' => (Time.iso8601(query['until']) - 1).iso8601 } } }]
+      elsif uri.path.include?('/git/trees/')
+        commit = uri.path.end_with?('1' * 40) ? 'a' * 40 : 'b' * 40
+        path = paths.fetch(commit)
+        parents = path.split('/')[0...-1].each_index.map { |i| { 'path' => path.split('/').take(i + 1).join('/'), 'type' => 'tree', 'mode' => '040000', 'sha' => 'f' * 40 } }
+        { 'sha' => uri.path.split('/').last, 'truncated' => false, 'tree' => parents + [{ 'path' => path, 'type' => 'blob', 'mode' => '100644', 'sha' => blob(bodies.fetch(commit)), 'size' => bodies.fetch(commit).bytesize }] }
+      elsif uri.path.include?('/contents/')
+        commit = query.fetch('ref'); body = bodies.fetch(commit)
+        { 'type' => 'file', 'path' => uri.path.split('/contents/', 2).last, 'encoding' => 'base64', 'content' => Base64.strict_encode64(body), 'sha' => blob(body), 'size' => body.bytesize }
+      elsif uri.path.include?('/compare/')
+        before, after = uri.path.split('/').last.split('...')
+        status = after == 'c' * 40 ? 'behind' : before == after ? 'identical' : 'ahead'
+        { 'base_commit' => { 'sha' => before }, 'merge_base_commit' => { 'sha' => status == 'behind' ? after : before }, 'status' => status }
+      elsif uri.path.end_with?('/commits')
+        history.map { |sha| { 'sha' => sha } }
+      elsif uri.path.include?('/commits/')
+        commit = uri.path.split('/').last
+        { 'sha' => commit, 'parents' => [{ 'sha' => 'f' * 40 }], 'commit' => { 'committer' => { 'date' => (NOW - 1000).iso8601 } },
+          'files' => [{ 'filename' => paths.fetch('b' * 40), 'status' => 'modified', 'sha' => blob(bodies.fetch(commit)) }] }
+      else
+        raise 'Unexpected authority request: ' + url
+      end
+      mutate ? mutate.call(url, data) : data
+    end
+  end
+
+  def self.authority_document(fixture)
+    Maintenance::AssessmentAuthorityDocuments.collect(fixture, baseline_published: (NOW - 100).iso8601, candidate_published: NOW.iso8601)
+  end
+
+  test('dated authority discovery binds complete trees and document bytes without a guessed path') do
+    fixture = AuthorityFixture.new
+    result = authority_document(fixture)
+    assert(result['state'] == 'complete' && result['acquisition_state'] == 'complete' && result['history'].empty?)
+    assert(result['baseline']['path'] == 'docs/topics/native/native-swift-export.md' && result['baseline']['blob_sha'] == fixture.blob(fixture.bodies['a' * 40]))
+    assert(result['history_boundary']['commit'] == 'c' * 40 && result['history_boundary']['relation'] == 'baseline_ancestor')
+    query = URI.decode_www_form(URI(fixture.calls.find { |call| call['url'].include?('/commits?') && call['url'].include?('path=') }['url']).query).to_h
+    assert(query['sha'] == 'b' * 40 && !query.key?('since') && !query.key?('until'))
+    assert(fixture.calls.none? { |call| call['url'].include?('ref=main') || call['url'].include?('native-swift-export.md?ref=HEAD') })
+  end
+
+  test('authority tree ambiguity truncation unsafe modes and identity drift refuse without fallback') do
+    mutations = [
+      ->(data) { data['truncated'] = true },
+      ->(data) { data['sha'] = '0' * 40 },
+      ->(data) { data['tree'] = [] },
+      ->(data) { data['tree'] << data['tree'].last.dup },
+      ->(data) { data['tree'] << data['tree'].last.merge('path' => 'docs/topics/native-swift-export.md') },
+      ->(data) { data['tree'].last['mode'] = '120000' },
+      ->(data) { data['tree'].first.delete('mode'); data['tree'].first.delete('type') },
+      ->(data) { data['tree'].last['size'] = 256 * 1024 + 1 },
+      ->(data) { data['tree'].last['path'] = '../native-swift-export.md' },
+      ->(data) { data['tree'] *= 25_001 }
+    ]
+    mutations.each do |mutation|
+      fixture = AuthorityFixture.new
+      fixture.mutate = ->(url, data) { mutation.call(data) if url.include?('/git/trees/'); data }
+      result = authority_document(fixture)
+      assert(result['state'] == 'incomplete' && result['gaps'].any? && result['acquisition_state'] != 'complete')
+    end
+    %w[sha content path encoding size].each do |field|
+      fixture = AuthorityFixture.new
+      fixture.mutate = ->(url, data) { data[field] = field == 'size' ? 100 : 'wrong' if url.include?('/contents/'); data }
+      assert(authority_document(fixture)['state'] == 'incomplete')
+    end
+  end
+
+  test('authority selection rejects absent malformed future reversed and unrelated dated revisions') do
+    [
+      ->(url, data) { url.include?('/commits?until=') ? [] : data },
+      ->(url, data) { data.first['commit']['committer']['date'] = (NOW + 1).iso8601 if url.include?('/commits?until='); data },
+      ->(url, data) { data.first['commit']['tree']['sha'] = 'wrong' if url.include?('/commits?until='); data },
+      ->(url, data) { data['status'] = 'diverged' if url.include?('/compare/'); data }
+    ].each do |mutation|
+      fixture = AuthorityFixture.new; fixture.mutate = mutation
+      assert(authority_document(fixture)['state'] == 'incomplete')
+    end
+    result = Maintenance::AssessmentAuthorityDocuments.collect(AuthorityFixture.new, baseline_published: NOW.iso8601, candidate_published: (NOW - 100).iso8601)
+    assert(result['gaps'].include?('authority_document_interval_dates'))
+    fixture = AuthorityFixture.new
+    result = Maintenance::AssessmentAuthorityDocuments.collect(fixture, baseline_published: NOW.iso8601, candidate_published: (Time.now.utc + 60).iso8601)
+    assert(result['gaps'].include?('authority_document_interval_dates') && fixture.calls.empty?)
+  end
+
+  test('authority history retains backdated changes and reverts without granting applicability') do
+    fixture = AuthorityFixture.new
+    fixture.history = %w[e d c].map { |key| key * 40 }
+    fixture.bodies['d' * 40] = 'Changed guide with different supported APIs'
+    fixture.bodies['e' * 40] = fixture.bodies['a' * 40]
+    result = authority_document(fixture)
+    assert(result['acquisition_state'] == 'complete' && result['state'] == 'incomplete')
+    assert(result['history'].map { |row| row['commit'] } == %w[e d].map { |key| key * 40 })
+    assert(result['history'].last['body'] == fixture.bodies['d' * 40] && result['baseline']['body_sha256'] == result['candidate']['body_sha256'])
+    assert(result['gaps'] == ['authority_document_applicability_unproven'] && !result['retirement_authorized'])
+  end
+
+  test('authority history refuses unproven boundaries moves merges truncated files and overflow') do
+    mutations = [
+      ->(url, data) { data['files'].first['status'] = 'renamed' if url.include?('/commits/d'); data },
+      ->(url, data) { data['parents'] *= 2 if url.include?('/commits/d'); data },
+      ->(url, data) { data['files'] *= 100 if url.include?('/commits/d'); data },
+      ->(url, data) { data['sha'] = 'f' * 40 if url.include?('/commits/d'); data }
+    ]
+    mutations.each do |mutation|
+      fixture = AuthorityFixture.new; fixture.history = ['d' * 40, 'c' * 40]; fixture.bodies['d' * 40] = fixture.bodies['b' * 40]; fixture.mutate = mutation
+      assert(authority_document(fixture)['acquisition_state'] != 'complete')
+    end
+    fixture = AuthorityFixture.new; fixture.history = []
+    assert(authority_document(fixture)['gaps'].include?('authority_document_history_boundary_unproven'))
+    fixture = AuthorityFixture.new; fixture.paths['b' * 40] = 'docs/topics/native-swift-export.md'
+    assert(authority_document(fixture)['gaps'].include?('authority_document_path_changed'))
+    fixture = AuthorityFixture.new
+    fixture.history = (1..17).map { |i| format('%040x', i + 100) }
+    fixture.history.each { |sha| fixture.bodies[sha] = fixture.bodies['b' * 40] }
+    result = authority_document(fixture)
+    assert(result['gaps'].include?('authority_document_history_limit') && result['history'].size <= 16)
+    fixture = AuthorityFixture.new; fixture.bodies['b' * 40] = 'Changed endpoint omitted by history'
+    assert(authority_document(fixture)['gaps'].include?('authority_document_history_endpoint_mismatch'))
+    fixture = AuthorityFixture.new; fixture.bodies['c' * 40] = 'Wrong boundary'
+    assert(authority_document(fixture)['gaps'].include?('authority_document_boundary_content_mismatch'))
+    fixture = AuthorityFixture.new
+    fixture.history = (1..9).map { |i| format('%040x', i + 100) } + ['c' * 40]
+    (fixture.bodies.keys + fixture.history).each { |sha| fixture.bodies[sha] = 'x' * (256 * 1024) }
+    assert(authority_document(fixture)['gaps'].include?('authority_document_total_body_limit'))
+  end
+
+  test('authority collection shares the provider request budget without alternate acquisition') do
+    Dir.mktmpdir do |root|
+      fixture = AuthorityFixture.new
+      http = Maintenance::AssessmentHTTP.new(root, max_requests: 2, transport: ->(url) { JSON.generate(fixture.get(url)) })
+      result = authority_document(http)
+      assert(result['gaps'].include?('provider_request_budget') && http.requests == 2)
+    end
+  end
+
+  test('authority ancestry avoids first-page patches within the original response cap') do
+    Dir.mktmpdir do |root|
+      fixture = AuthorityFixture.new
+      transport = lambda do |url|
+        query = URI.decode_www_form(URI(url).query.to_s).to_h
+        if url.include?('/compare/') && query['page'] != '2'
+          JSON.generate('patches' => 'x' * (512 * 1024 + 1))
+        else
+          JSON.generate(fixture.get(url))
+        end
+      end
+      http = Maintenance::AssessmentHTTP.new(root, transport: transport)
+      result = authority_document(http)
+      assert(result['acquisition_state'] == 'complete' && result['state'] == 'complete')
+      compares = http.receipts.select { |receipt| receipt['url'].include?('/compare/') }
+      assert(compares.size == 2 && compares.all? { |receipt| URI.decode_www_form(URI(receipt['url']).query).to_h == { 'per_page' => '1', 'page' => '2' } })
+      assert(http.failures.empty?)
+    end
+  end
+
   test('Swift export authority uses dated primary docs, supporting sample and issue identities without retirement') do
     http = Object.new
-    body = 'Official Swift export API documentation'
-    http.define_singleton_method(:get) do |url|
-      if url.include?('youtrack.jetbrains.com')
+    fixture = AuthorityFixture.new
+    body = fixture.bodies['a' * 40]
+    http.define_singleton_method(:get) do |url, **options|
+      if url.include?('/JetBrains/kotlin-web-site/')
+        fixture.get(url, **options)
+      elsif url.include?('youtrack.jetbrains.com')
         { 'idReadable' => url[/KT-\d+/], 'summary' => 'Issue', 'updated' => 1 }
-      elsif url.include?('/contents/')
-        { 'path' => Maintenance::AssessmentAuthorities::DOC_PATH, 'encoding' => 'base64', 'content' => Base64.strict_encode64(body),
-          'sha' => Digest::SHA1.hexdigest("blob #{body.bytesize}\0" + body) }
       elsif url.include?('/compare/')
         { 'files' => [], 'status' => 'identical', 'base_commit' => { 'sha' => 'a' * 40 }, 'merge_base_commit' => { 'sha' => 'a' * 40 } }
       else
@@ -1190,7 +1378,10 @@ module ReleaseAssessmentTest
     assert(result['state'] == 'complete' && !result['retirement_authorized'])
     assert(result['primary_document']['baseline']['body'] == body && result['issues'].map { |row| row['id'] } == %w[KT-64572 KT-80305])
     assert(result['supporting_sample']['role'].include?('not_primary'))
-    http.define_singleton_method(:get) { |_url| [] }
+    primary = result.fetch('primary_document_summary')
+    assert(primary['acquisition_state'] == 'complete' && primary['retained_history_snapshots'] == 0 && primary['limits']['history_records'] == 16)
+    assert(primary['endpoints']['candidate']['path'] == fixture.paths['b' * 40] && !JSON.generate(primary).include?(body))
+    http.define_singleton_method(:get) { |_url, **_options| [] }
     assert(Maintenance::AssessmentAuthorities.collect(http, baseline_published: nil, candidate_published: NOW.iso8601)['state'] == 'incomplete')
   end
 

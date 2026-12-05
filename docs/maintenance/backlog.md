@@ -178,6 +178,15 @@ locally/with CI artifacts and publish only compact decision evidence.
    Continue those automation gaps. The original exporter-only rejection retains
    its scope; no new native regression, security clearance, adoption or retirement
    decision follows from this coordinated qualification.
+   The [dated primary-guide slice](evidence/2026-12-05-authority-document-history.md)
+   now resolves the official guide from immutable dated trees and reaches a
+   baseline history boundary, with no intervening guide changes in the selected
+   interval. Identity, lineage, overflow and changed-guide applicability limits
+   remain explicit. The fresh baseline passes; candidate bootstrap stops on a
+   Toolchain 0.14.1 HTTP 504 before native execution, leaving qualification
+   inconclusive and paired advisory collection unavailable. Preserve that
+   attribution; continue catalog/publication, CODEOWNERS and graph/byte provenance
+   automation. No manual investigation, adoption or retirement is authorized.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine
