@@ -64,7 +64,11 @@ module Maintenance
           stdin_data: headers.join("\n") + "\n", unsetenv_others: true)
         response_headers = File.binread(header_file, 64 * 1024) if File.file?(header_file)
       end
-      raise Failure, 'provider_network_failure' unless status.success?
+      unless status.success?
+        # curl 63 is the configured response cap, not a network diagnosis.
+        raise Failure, 'provider_response_size' if status.respond_to?(:exitstatus) && status.exitstatus == 63
+        raise Failure, 'provider_network_failure'
+      end
       body, _, code = out.rpartition("\n")
       retry_after = response_headers[/^Retry-After:\s*([^\r\n]+)/i, 1]
       if retry_after

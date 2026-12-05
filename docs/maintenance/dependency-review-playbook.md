@@ -45,6 +45,14 @@ The assessment automation itself has its own implementation PR.
 Use the implemented [local command and packet verifier](release-assessment.md);
 its incomplete states keep the prerequisite above open.
 
+Primary Swift-export documentation must remain dated and identity-bound. The
+automated collector resolves the official source guide from complete dated
+trees and retains bounded candidate-pinned history through a baseline ancestor;
+it refuses missing/ambiguous identity or unsupported lineage. Acquisition alone
+does not establish applicability: changed guide snapshots remain explicitly
+blocked pending automated actual-code interpretation. The official sample and
+issue snapshots retain their supporting roles. See the [collector limits](release-assessment.md#what-is-assessed).
+
 ## Purpose
 
 Assess whether a dependency/toolchain change improves this repository, map
