@@ -285,6 +285,25 @@ reserved/extension declarations, maps, services, unsupported literals
 and unknown syntax remain incomplete. Field-type resolution, generated-code
 ownership and wire compatibility are not established by structural parsing.
 
+The exact root `.space/CODEOWNERS` path uses full hash-bound endpoints and a
+bounded subset of the official [Space rule syntax](https://www.jetbrains.com/help/space/code-owners.html#codeowners-file-syntax):
+ASCII unquoted path/glob tokens, bare identifiers and double-quoted literal owner
+names. Comments and external whitespace are normalized; rule/owner order,
+quotation and duplicate occurrences remain. Ordered declarations matter because
+Space uses the last matching rule. The reader reports structural changes,
+including reordering, without evaluating patterns or resolving user/team identity.
+It accepts at most 2,000 rules, 1,024 bytes per pattern, 256 bytes per owner,
+64 owners per rule and 1 MiB of normalized records per endpoint, within existing
+endpoint, line, transport and aggregate interpretation limits. Escapes, sections,
+negation, character classes, malformed tokens and unfamiliar syntax remain
+explicitly incomplete, without partial structural credit. Other CODEOWNERS paths
+and platform dialects receive no Space parsing credit.
+
+Changed declarations produce `upstream_review_metadata_changed`. Reviewer labels
+never become Mobi API matches, runtime effects, artifact ownership or retirement
+evidence. Metadata alone adds no native qualification requirement; dependency
+qualification for the interval's actual code changes remains unchanged.
+
 Both baseline and candidate run static quality, all maintenance contracts, the
 Android/shared tests, iOS PullRequest test plan and both Debug builds. A failed
 baseline is inconclusive; only a passing baseline and classified candidate

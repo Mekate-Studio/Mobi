@@ -1,5 +1,13 @@
 # Quality and dependency maintenance
 
+The [Space review-metadata result](evidence/2026-12-05-space-review-metadata.md)
+adds ordered, bounded policy interpretation and complete endpoint acquisition.
+The full policy hits a specific missing-owner refusal and receives no partial
+structural credit. Both native phases pass with complete cleanup and fresh paired
+advisory requests; catalog, policy syntax and security/provenance gaps keep the
+assessment incomplete. Continue automation; manual assessment and adoption stay
+gated.
+
 The [dated primary-guide result](evidence/2026-12-05-authority-document-history.md)
 resolves the official guide from dated trees and completes its bounded history
 collection, removing the previous primary-document lookup gap. The baseline

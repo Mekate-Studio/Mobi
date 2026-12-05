@@ -187,6 +187,15 @@ locally/with CI artifacts and publish only compact decision evidence.
    inconclusive and paired advisory collection unavailable. Preserve that
    attribution; continue catalog/publication, CODEOWNERS and graph/byte provenance
    automation. No manual investigation, adoption or retirement is authorized.
+   The [Space policy slice](evidence/2026-12-05-space-review-metadata.md) now
+   acquires complete endpoints and preserves ordered declarations/duplicates
+   without treating reviewer labels as runtime or artifact owners. The live
+   policy encounters `space_codeowners_owners_missing`; no partial structural
+   credit is granted. Both native phases and paired advisory requests pass,
+   with complete cleanup. Continue documented policy-syntax support, catalog
+   publication/name bindings and selected graph/byte provenance automation.
+   The prerequisite remains incomplete; no manual investigation, adoption,
+   risk renewal or retirement follows.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine

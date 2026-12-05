@@ -2,6 +2,7 @@
 
 require_relative 'core'
 require_relative 'assessment_proto'
+require_relative 'assessment_codeowners'
 
 module Maintenance
   # Structural observations only. Full endpoint text prevents patch-context and
@@ -19,6 +20,7 @@ module Maintenance
     module_function
 
     def format(path)
+      return 'space_codeowners' if path == '.space/CODEOWNERS'
       return 'java_service_provider' if path.match?(SERVICE)
       return 'protobuf_schema' if path.end_with?('.proto')
       return 'unsupported_klib_api' if path.end_with?('.klib.api')
@@ -27,7 +29,7 @@ module Maintenance
     end
 
     def needs_content?(path)
-      %w[java_service_provider jvm_api_dump protobuf_schema].include?(format(path))
+      %w[java_service_provider jvm_api_dump protobuf_schema space_codeowners].include?(format(path))
     end
 
     def content(file, phase)
@@ -114,7 +116,9 @@ module Maintenance
       result['gaps'].concat(Array(file['content_gaps']))
       return result unless result['gaps'].empty?
       before, after = %w[baseline candidate].map { |phase| content(file, phase) }
-      if result['format'] == 'protobuf_schema'
+      if result['format'] == 'space_codeowners'
+        result.merge!(AssessmentSpaceCodeowners.analyze(before, after, max_entries: MAX_ENTRIES))
+      elsif result['format'] == 'protobuf_schema'
         old, current = [before, after].map.with_index do |text, index|
           phase = index.zero? ? 'baseline' : 'candidate'
           file[phase + '_mode'] == '000000' ? [] : AssessmentProto.new(text).parse
