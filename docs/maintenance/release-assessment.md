@@ -286,12 +286,21 @@ and unknown syntax remain incomplete. Field-type resolution, generated-code
 ownership and wire compatibility are not established by structural parsing.
 
 The exact root `.space/CODEOWNERS` path uses full hash-bound endpoints and a
-bounded subset of the official [Space rule syntax](https://www.jetbrains.com/help/space/code-owners.html#codeowners-file-syntax):
+bounded structural reader informed by the official [Space rule syntax](https://www.jetbrains.com/help/space/code-owners.html#codeowners-file-syntax):
 ASCII unquoted path/glob tokens, bare identifiers and double-quoted literal owner
 names. Comments and external whitespace are normalized; rule/owner order,
 quotation and duplicate occurrences remain. Ordered declarations matter because
 Space uses the last matching rule. The reader reports structural changes,
 including reordering, without evaluating patterns or resolving user/team identity.
+It also retains patterns with no owner tokens as literal empty-owner records,
+including their order and duplicate occurrences. The Space documentation
+describes one or more owners; this reader does not establish empty-list behavior.
+It assigns no exclusion, clearing or approval semantics. Results and findings
+explicitly identify `structural_declarations_only`, policy validity
+`not_established` and effective routing `not_evaluated`; ownerless semantics are
+`not_interpreted` when such records exist. A complete structural comparison
+means all records were retained under this bounded model, not that Space will
+accept or enforce the policy.
 It accepts at most 2,000 rules, 1,024 bytes per pattern, 256 bytes per owner,
 64 owners per rule and 1 MiB of normalized records per endpoint, within existing
 endpoint, line, transport and aggregate interpretation limits. Escapes, sections,

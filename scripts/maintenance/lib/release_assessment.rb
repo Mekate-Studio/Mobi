@@ -534,7 +534,9 @@ module Maintenance
             # are neither Mobi API consumers nor selected runtime/artifact owners.
             next { 'upstream_path' => fact['path'], 'risk' => 'upstream_review_metadata_changed',
               'consumed_removed_symbols' => [], 'effect_changes' => [], 'qualification' => [],
-              'runtime_ownership_proven' => false, 'pattern_matching' => 'not_evaluated' }
+              'runtime_ownership_proven' => false, 'pattern_matching' => 'not_evaluated',
+              'interpretation' => analysis.fetch('interpretation'), 'policy_validity' => analysis.fetch('policy_validity'),
+              'effective_routing' => analysis.fetch('effective_routing'), 'ownerless_semantics' => analysis.fetch('ownerless_semantics') }
           elsif fact['kind'] == 'service_registration'
             gaps << 'service_provider_owner_unproven'
             risk = 'service_provider_configuration_changed'

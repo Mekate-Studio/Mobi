@@ -196,6 +196,13 @@ locally/with CI artifacts and publish only compact decision evidence.
    publication/name bindings and selected graph/byte provenance automation.
    The prerequisite remains incomplete; no manual investigation, adoption,
    risk renewal or retirement follows.
+   The [ownerless-record follow-up](evidence/2026-12-05-ownerless-review-records.md)
+   now retains empty owner lists literally with explicit unproven policy validity
+   and unevaluated routing. One fresh full run completes the bounded source-impact
+   stage, both native phases, paired advisory requests and cleanup. Catalog
+   publication/name bindings and selected graph/byte provenance remain incomplete.
+   Continue those automation gaps; structural records grant no effective-owner,
+   adoption, risk-renewal or retirement authority. Manual assessment stays gated.
 3. Revisit interop only through that automation: nine active entries, two
    qualified removals and six historical experiments. IOS-10 custom exporter,
    IOS-08 Swift 5 exception, IOS-02 caller-isolation profile and IOS-17 coroutine
