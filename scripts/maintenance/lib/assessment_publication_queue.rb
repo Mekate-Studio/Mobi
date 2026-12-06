@@ -186,7 +186,7 @@ module Maintenance
         fetch: ->(target, limit) { fetch(http, target, limit, cached_only: cached_only) }, artifact_fallback: true)
     rescue Failure => error
       raise if cached_only && %w[publication_cached_response_missing publication_body_changed publication_receipt_mismatch].include?(error.message)
-      rows.first.fetch('lead').slice('component', 'extension', 'url').merge('state' => 'incomplete', 'reason' => error.message)
+      rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url').merge('state' => 'incomplete', 'reason' => error.message)
     end
 
     def collect(http, specifications)
@@ -231,7 +231,7 @@ module Maintenance
         @pending_count = @groups.size - @state['finished'].size
         stop_reason ||= 'publication_batch_yield' if @pending_count.positive?
         references += @groups.reject { |url, _| @state['finished'].include?(url) }.map do |url, rows|
-          rows.first.fetch('lead').slice('component', 'extension', 'url').merge('state' => 'incomplete', 'reason' => stop_reason)
+          rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url').merge('state' => 'incomplete', 'reason' => stop_reason)
         end
         validate
         cost = { 'state' => @pending_count.zero? ? 'exhausted' : 'paused', 'pending_publications' => @pending_count,

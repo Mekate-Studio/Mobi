@@ -71,6 +71,25 @@ module PublicationQueueTest
     end
   end
 
+  test('queued main and classified URLs stay distinct in verified and budget-paused references') do
+    paths = { CompilerLibrariesTest.path => CompilerLibrariesTest::BODY,
+      CompilerLibrariesTest.path('example/library/1.0/library-1.0-cinterop-utils.klib') => 'classified bytes' }
+    specs = pair(CompilerLibrariesTest.spec(CompilerLibrariesTest.provenance(paths)))
+    bodies = specs['baseline']['inputs'].to_h { |input| [input['lead']['url'], paths.fetch(input['path'])] }
+    transport = ->(url) { Digest::SHA256.hexdigest(bodies.fetch(url.delete_suffix('.sha256'))) }
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory); client = http(directory, transport)
+      rows = queue(directory).collect(client, specs)
+      assert(client.requests == 2 && rows.values.all? { |row| row['coverage']['verified_inputs'] == 2 })
+      assert(rows['baseline']['references'].find { |ref| ref['classifier'] }['classifier'] == 'cinterop-utils')
+      with_limits('requests' => 0) do
+        paused = MOD.new(path: File.join(directory, 'paused.json'), binding: binding).collect(http(directory, transport), specs)
+        reference = paused['baseline']['references'].find { |ref| ref['classifier'] }
+        assert(reference && reference['classifier'] == 'cinterop-utils' && reference['state'] == 'incomplete')
+      end
+    end
+  end
+
   test('resume validates raw bodies and keeps original receipt dates without refetching finished publications') do
     fixture do |directory, specs, transport|
       first = queue(directory, batches: 1).collect(http(directory, transport), specs)

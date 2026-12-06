@@ -68,8 +68,56 @@ module CompilerLibrariesTest
     assert(row['state'] == 'reference_lead' && !row['verified'] && row['priority'].zero?)
   end
 
-  test('unsafe layouts classifiers snapshots and arbitrary extracted members cannot invent coordinates') do
-    ['{cache}/example.jar', path('example/library/../library-1.0.jar'), path('example/library/1.0/library-1.0-sources.jar'),
+  test('direct classified publications preserve exact safe filename tokens as unverified leads') do
+    %w[jar aar klib].each do |extension|
+      input = path("example/library/1.0/library-1.0-cinterop-utils.#{extension}")
+      lead = MOD.lead(input)
+      assert(lead['classifier'] == 'cinterop-utils' && lead['extension'] == extension && !lead['member'])
+      assert(lead['url'].end_with?("/example/library/1.0/library-1.0-cinterop-utils.#{extension}"))
+      row = spec(provenance(input => BODY))['inputs'].first
+      assert(row['state'] == 'reference_lead' && !row['verified'])
+    end
+    assert(MOD.lead(path('example/library/1.0/library-1.0-' + 'a' * 80 + '.klib'))['classifier'].size == 80)
+    ['a' * 81, '.hidden', '%2fescape', 'bad name', 'bad?query', 'bad#fragment'].each do |classifier|
+      reject { MOD.lead(path('example/library/1.0/library-1.0-' + classifier + '.klib')) }
+    end
+    reject { MOD.lead(path('example/library/1.0/library-2.0-cinterop-utils.klib')) }
+    reject { MOD.lead(path('example/library/1.0/library-1.0-classified/classes.jar')) }
+  end
+
+  test('main and classified artifacts require separate exact paired references and matching bytes') do
+    classified = path('example/library/1.0/library-1.0-cinterop-utils.klib')
+    body = BODY + ' native interop'
+    specification = spec(provenance(path => BODY, classified => body))
+    pair = { 'baseline' => specification, 'candidate' => specification }
+    transport = ->(url) { identity(url.include?('-cinterop-utils.klib') ? body : BODY)['sha256'] }
+    collect(pair, transport: transport) do |rows, http|
+      assert(http.requests == 2)
+      rows.each_value do |row|
+        assert(row['coverage']['verified_inputs'] == 2 && !row['selected_classpath_proven'] && !row['adoption_authorized'])
+        assert(row['references'].map { |ref| ref['url'] }.uniq.size == 2)
+        assert(row['references'].find { |ref| ref['classifier'] }['classifier'] == 'cinterop-utils')
+      end
+    end
+    collect(pair) do |rows, _http|
+      row = rows['candidate']['bindings'].find { |input| input['path'] == classified }
+      assert(!row['verified'] && row['state'] == 'compiler_library_published_bytes_differ')
+    end
+  end
+
+  test('classifier tampering and wrong sidecar filename cannot borrow main artifact proof') do
+    classified = path('example/library/1.0/library-1.0-cinterop-utils.klib')
+    specification = spec(provenance(classified => BODY))
+    tampered = Marshal.load(Marshal.dump(specification)); tampered['inputs'].first['lead']['classifier'] = 'other'
+    reject { MOD.publications('baseline' => tampered) }
+    collect({ 'baseline' => specification }, transport: ->(_url) { identity['sha256'] + '  library-1.0.jar' }) do |rows, _http|
+      assert(rows['baseline']['coverage']['verified_inputs'].zero?)
+      assert(rows['baseline']['gaps'].include?('compiler_library_sha256_unavailable'))
+    end
+  end
+
+  test('unsafe layouts malformed classifiers snapshots and arbitrary extracted members cannot invent coordinates') do
+    ['{cache}/example.jar', path('example/library/../library-1.0.jar'), path('example/library/1.0/library-1.0-.jar'),
      path('example/library/1.0-SNAPSHOT/library-1.0-SNAPSHOT.jar'), path('example/library/1.0/library-1.0/other.jar'),
      path('example/library/1.0/library-1.0.jar?x'), path('example/library/1.0/library-1.0//classes.jar')].each { |item| reject { MOD.lead(item) } }
   end

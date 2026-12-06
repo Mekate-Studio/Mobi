@@ -9,6 +9,7 @@ module Maintenance
     MAX_BYTES = 32 * 1024 * 1024
     MAX_BODY = 8 * 1024 * 1024
     MAX_CHECKSUM = 4096
+    CLASSIFIER = '[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}'
     CACHE = '{home}/Library/Caches/JetBrains/Kotlin/.m2.cache/'
     module_function
 
@@ -22,17 +23,24 @@ module Maintenance
       component = { 'group' => parts.join('.'), 'name' => name, 'version' => version }
       AssessmentCompilerPlugins.component!(component)
       raise Failure, 'unsupported_library_snapshot' if version.upcase.include?('SNAPSHOT')
-      # Only an exact standard publication filename is addressable here. Cache
-      # names are untrusted leads; classifiers and transforms are not guessed.
+      # An explicit classifier belongs to the exact publication address. Cache
+      # filenames remain leads until independent published bytes match.
       stem = name + '-' + version
-      extension = member ? 'aar' : filename.delete_prefix(stem + '.')
-      expected = member ? stem : stem + '.' + extension
-      unless filename == expected && %w[jar aar klib].include?(extension) && parts.all? { |part| part.match?(/\A[A-Za-z0-9_+\-]+\z/) }
-        raise Failure, 'unsupported_library_classifier_or_member'
+      classifier = nil
+      if member
+        raise Failure, 'unsupported_library_classifier_or_member' unless filename == stem
+        extension = 'aar'
+      else
+        match = filename.match(/\A#{Regexp.escape(stem)}(?:-(#{CLASSIFIER}))?\.(jar|aar|klib)\z/)
+        raise Failure, 'unsupported_library_classifier_or_member' unless match
+        classifier, extension = match.captures
       end
+      raise Failure, 'unsupported_library_classifier_or_member' unless parts.all? { |part| part.match?(/\A[A-Za-z0-9_+\-]+\z/) }
       jar_url = AssessmentCompilerPlugins.artifact_url(component)
-      { 'component' => component, 'extension' => extension, 'member' => member,
-        'url' => jar_url.delete_suffix('.jar') + '.' + extension }
+      lead = { 'component' => component, 'extension' => extension, 'member' => member,
+        'url' => jar_url.delete_suffix('.jar') + (classifier ? '-' + classifier : '') + '.' + extension }
+      lead['classifier'] = classifier if classifier
+      lead
     rescue Failure => error
       raise Failure, error.message.sub('plugin_reference', 'library_reference')
     end
@@ -95,7 +103,7 @@ module Maintenance
     end
 
     def reference(http, url, rows, fetch:, artifact_fallback: false)
-      root = rows.first.fetch('lead').slice('component', 'extension', 'url')
+      root = rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url')
       needs_member = rows.any? { |row| row.dig('lead', 'member') }
       full_body = needs_member
       request_url = needs_member ? url : url + '.sha256'
@@ -142,7 +150,7 @@ module Maintenance
       groups = publications(specifications)
       used = 0
       references = groups.each_with_index.map do |(url, rows), index|
-        root = rows.first.fetch('lead').slice('component', 'extension', 'url')
+        root = rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url')
         has_member = rows.any? { |row| row.dig('lead', 'member') }
         request_url = has_member ? url : url + '.sha256'
         begin
