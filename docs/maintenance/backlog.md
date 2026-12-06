@@ -16,6 +16,29 @@ separate. Do not publish intermediate investigation PRs. The automation's own
 implementation PR is separate from dependency adoption. Preserve raw evidence
 locally/with CI artifacts and publish only compact decision evidence.
 
+## Completion contract and current ordering
+
+Use the [finite completion matrix](maintenance-completion.md) to track the
+remaining workflow work. New automated packets expose the same MNT-01–04 IDs,
+source-bound blockers and supporting stage states. This supplements the dated
+history below; completed implementation slices do not establish complete workflow
+coverage or a meaningful completion percentage.
+
+1. MNT-01: complete official catalog/publication and interval identity coverage.
+2. MNT-02/03: complete selected-input/byte provenance and paired security/provider
+   coverage through cohesive, bounded implementation increments.
+3. MNT-04: implement and prove exact-packet human approval, drift-safe application
+   and one validated adoption PR. Scoped Toolchain machinery is not a generic
+   handoff, and no existing approval transfers.
+4. Continue remaining app-maintenance items 3–8 below using that operational
+   workflow where release assessment is needed. Keep device/delivery acceptance
+   and human decisions separate.
+
+Keep small reviewable implementation PRs, but complete each candidate assessment
+locally before requesting approval; do not publish investigation PRs. Merge
+remains the maintainer's decision. No manual release assessment is authorized
+while the existing automation prerequisite remains incomplete.
+
 ## Ordered increments
 
 1. **Complete in [PR #136](https://github.com/Mekate-Studio/Mobi/pull/136):**

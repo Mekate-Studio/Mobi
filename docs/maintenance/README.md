@@ -1,5 +1,17 @@
 # Quality and dependency maintenance
 
+The [completion-report replay](evidence/2026-12-06-maintenance-completion.md)
+retains three incomplete evidence milestones and one unimplemented handoff,
+alongside five complete supporting stages, without renewing the old packet.
+
+The [maintenance completion contract](maintenance-completion.md) defines four
+finite workflow milestones, their acceptance evidence and remaining human
+boundaries. New assessment packets and summaries expose those IDs with explicit
+blockers and supporting stage states. The index adds no assessment coverage or
+approval authority; the generic adoption handoff remains unimplemented. Use the
+[ordered completion backlog](backlog.md#completion-contract-and-current-ordering)
+for cohesive next increments; the dated results below retain their limits.
+
 The [classified publication result](evidence/2026-12-06-classified-publications.md)
 verifies all three captured native-interop classifier inputs in both phases.
 Each phase has 258 publication-matched inputs out of 279 captured inputs. Both

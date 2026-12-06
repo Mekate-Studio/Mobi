@@ -11,6 +11,23 @@ An incomplete packet is evidence of a blocker, not permission to resume manual
 new-release investigation. The older [compatibility watch](compatibility-watch.md)
 remains available for historical reviewed-tuple comparisons.
 
+## Completion tracking
+
+New packets include an informational `completion` matrix for the four stable
+[maintenance milestones](maintenance-completion.md): official evidence,
+selected-input provenance, security/provider coverage and approved adoption.
+The existing summary shows their states and blocker-group counts; JSON retains
+source identity, exact candidate scope, evidence paths, full gaps, supporting
+stage states and recorded decisions. Known gaps are routed explicitly, unknowns
+stay blocking, and absent candidate/phase/stage evidence is never treated as
+complete. The generic adoption handoff is explicitly `not_implemented`.
+
+This is a view of existing evidence, not a new assessment or approval gate. It
+adds no providers, jobs, schedule, completion percentage or authorization. The
+existing assessment recommendation and prerequisite state are unchanged. The
+matrix is included before sealing the new packet digest; retained older packets
+are not rewritten or made fresh by a reporting replay.
+
 ## Run and inspect
 
 Use the README's Apple Silicon/Xcode/Android setup, installed pinned quality

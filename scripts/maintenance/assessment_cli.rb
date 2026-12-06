@@ -5,6 +5,7 @@ require_relative 'adapters/assessment_qualification'
 require_relative 'lib/assessment_authorities'
 require_relative 'lib/assessment_git'
 require_relative 'lib/assessment_bundle'
+require_relative 'lib/assessment_completion'
 
 module Maintenance
   class ReleaseAssessment
@@ -223,6 +224,7 @@ module Maintenance
       report['provider_evidence'] = http.receipts
       report['provider_requests'] = http.requests
       report['provider_failures'] = http.failures
+      report['completion'] = AssessmentCompletion.build(report, components: COMPONENTS)
       report['packet_sha256'] = Maintenance.digest(report.reject { |key, _| key == 'packet_sha256' })
       RunStore.atomic(File.join(@output, 'report.json'), report)
       lines = ['# Local release assessment', '', 'State: ' + report.fetch('state', 'running') + '. Adoption is not authorized.',
@@ -264,6 +266,7 @@ module Maintenance
       end
       lines += ['', 'The automation prerequisite remains open while required assessment stages are incomplete.',
         'No assessment PR is created. Complete local assessment precedes exact-packet human approval and one adoption PR.']
+      lines += AssessmentCompletion.summary(report.fetch('completion'))
       lines += ['', 'Packet: `' + report['packet_sha256'] + '`.']
       File.write(File.join(@output, 'summary.md'), lines.join("\n") + "\n")
     end
