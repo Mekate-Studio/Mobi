@@ -398,7 +398,14 @@ Compiler library publication verification reuses those captured inputs. The
 supported normalized Kotlin Maven-cache layout supplies unverified standard
 JAR/AAR/KLib coordinate leads following the
 [Maven repository layout](https://maven.apache.org/repositories/layout.html).
-Classifiers, snapshots, unknown layouts and missing fingerprints remain gaps.
+Direct JAR/AAR/KLib filenames can carry an explicit classifier of 1–80 ASCII
+characters: an alphanumeric or underscore followed by alphanumerics, underscores,
+dots or hyphens. The exact classifier is retained in leads and references, and
+distinct URLs remain separate through paired collection and queue recovery.
+Main-artifact or other-classifier references cannot substitute for the requested
+publication. These filenames remain unverified leads until independent bytes
+match. Snapshots, unknown layouts, classified extracted folders, other unsupported
+members and missing fingerprints remain gaps.
 Direct files require independent published SHA-256 correspondence. For captured
 `classes.jar` inputs, a bounded published AAR download supplies the exact member
 identity; its outer checksum alone cannot establish member correspondence.

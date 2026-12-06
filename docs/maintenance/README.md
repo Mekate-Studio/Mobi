@@ -1,5 +1,12 @@
 # Quality and dependency maintenance
 
+The [classified publication result](evidence/2026-12-06-classified-publications.md)
+verifies all three captured native-interop classifier inputs in both phases.
+Each phase has 258 publication-matched inputs out of 279 captured inputs. Both
+native phases, paired advisory requests and cleanup complete; the packet verifies.
+Catalog and wider graph/byte provenance gaps keep the overall assessment
+incomplete. Continue automation; manual assessment and adoption remain gated.
+
 The [prioritized inspection result](evidence/2026-12-05-selected-archive-inspection.md)
 inspects all 155 matched compiler/library/plugin JAR hints per phase within the
 existing 768-JAR cap. Remaining inventories stay explicitly deferred. Both native
