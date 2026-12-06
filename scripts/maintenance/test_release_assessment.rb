@@ -772,6 +772,9 @@ module ReleaseAssessmentTest
       assert(!result['assessment_prerequisite_complete'] && !result['adoption_authorized'] && !result['pr_creation_authorized'])
       assert(File.file?(File.join(runner.output, row.fetch('patch_file'))) && File.file?(File.join(runner.output, 'summary.md')))
       assert(result['packet_sha256'] == Maintenance.digest(result.reject { |key, _| key == 'packet_sha256' }))
+      assert(result['completion']['source_binding']['source_sha256'] == result['source_sha256'])
+      assert(result['completion']['milestones'].last['state'] == 'not_implemented')
+      assert(File.read(File.join(runner.output, 'summary.md')).include?('MNT-01'))
       second = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW + 1).run
       assert(second['history_state'] == 'restored' && second['selection_order'].first == 'tca')
       assert(called == 2)
@@ -1507,6 +1510,97 @@ module ReleaseAssessmentTest
       inputs = Maintenance::Source.new(work)
       assert(inputs.files.keys.sort == %w[.gitignore candidate.kt])
       assert(Maintenance::Source.new(parent).public_identity == before)
+    end
+  end
+
+  def self.completion_report
+    value = stages
+    value['qualification'].merge!('baseline' => 'passed', 'candidate' => 'passed')
+    value['security'].merge!('gaps' => [], 'blocking_findings' => [],
+      'provenance' => %w[baseline candidate].to_h { |phase| [phase, { 'gaps' => [], 'provenance_sha256' => 'f' * 64 }] },
+      'advisories' => %w[baseline candidate].to_h { |phase| [phase, { 'advisory_state' => 'complete', 'reasons' => [] }] },
+      'finding_delta' => { 'state' => 'complete' })
+    { 'run_id' => 'a' * 32, 'source_sha256' => 'b' * 64, 'policy_sha256' => 'c' * 64,
+      'git' => { 'head' => 'd' * 40, 'index_sha256' => 'e' * 64 }, 'state' => 'complete',
+      'operation_state' => 'assessment_packet_recorded', 'assessment_prerequisite_complete' => true, 'gaps' => [],
+      'catalogs' => Maintenance::ReleaseAssessment::COMPONENTS.to_h { |name| [name, { 'state' => 'collected', 'gaps' => [] }] },
+      'assessments' => [{ 'component' => 'metro', 'release' => { 'version' => '1.6.0' }, 'assessment_started' => true,
+        'stages' => value, 'decision' => { 'recommendation' => 'defer', 'reason' => 'security_decision_required' } }] }
+  end
+
+  def self.completion(value)
+    Maintenance::AssessmentCompletion.build(value, components: Maintenance::ReleaseAssessment::COMPONENTS)
+  end
+
+  test('completion reporting separates complete evidence from unimplemented adoption and preserves decisions') do
+    report = completion_report
+    report['assessments'][0]['stages']['security']['blocking_findings'] = [{ 'id' => 'GHSA-observed' }]
+    before = JSON.generate(report); result = completion(report)
+    assert(result['milestones'].map { |m| m['id'] } == %w[MNT-01 MNT-02 MNT-03 MNT-04])
+    assert(result['milestones'].map { |m| m['state'] } == %w[complete complete complete not_implemented])
+    assert(result['state'] == 'incomplete' && result['supporting_stages'].all? { |s| s['state'] == 'complete' })
+    assert(result['source_binding']['source_sha256'] == report['source_sha256'])
+    assert(result['candidates'][0]['blocking_finding_count'] == 1 && result['candidates'][0]['decision'] == report['assessments'][0]['decision'])
+    assert(JSON.generate(report) == before && !result.key?('adoption_authorized') && !result.key?('percentage'))
+  end
+
+  test('completion reporting keeps provenance unknowns and provider gaps despite complete query subsets') do
+    report = completion_report; security = report['assessments'][0]['stages']['security']
+    security.merge!('state' => 'incomplete', 'gaps' => %w[complete_selected_classpaths_unproven provider_network_failure future_unknown_requirement])
+    result = completion(report); provenance = result['milestones'][1]; providers = result['milestones'][2]
+    assert(provenance['state'] == 'incomplete' && providers['state'] == 'incomplete')
+    assert(provenance['blockers'][0]['gaps'].include?('complete_selected_classpaths_unproven'))
+    assert(provenance['blockers'][0]['unmapped_gaps'] == ['future_unknown_requirement'])
+    assert(providers['blockers'][0]['gaps'].include?('provider_network_failure'))
+    assert(providers['blocked_by'] == ['MNT-02'])
+    assert(result['candidates'][0]['advisory_phases'].values == %w[complete complete])
+  end
+
+  test('completion reporting refuses missing catalog candidate stage and phase evidence') do
+    report = completion_report; report['catalogs'].delete('kotlin')
+    assert(completion(report)['milestones'][0]['blockers'].any? { |b| b['path'] == 'catalogs.kotlin' })
+    report = completion_report; report['assessments'].clear
+    result = completion(report)
+    assert(result['report_blockers'].include?('no_started_candidate') && result['supporting_stages'].empty?)
+    assert(result['milestones'].take(3).all? { |m| m['state'] == 'incomplete' })
+    report = completion_report; stages = report['assessments'][0]['stages']; stages.delete('qualification')
+    assert(completion(report)['supporting_stages'].find { |s| s['stage'] == 'qualification' }['state'] == 'missing')
+    %w[provenance advisories].each do |field|
+      value = completion_report; value['assessments'][0]['stages']['security'][field].delete('candidate')
+      assert(completion(value)['milestones'][field == 'provenance' ? 1 : 2]['state'] == 'incomplete')
+    end
+    report = completion_report; report['assessments'][0]['stages']['security']['provenance']['candidate'] = {}
+    assert(completion(report)['milestones'][1]['state'] == 'incomplete')
+    report = completion_report; report['assessments'][0]['stages']['security'].delete('finding_delta')
+    assert(completion(report)['milestones'][2]['state'] == 'incomplete')
+  end
+
+  test('completion reporting preserves catalog gaps operation failure and original prerequisite state') do
+    report = completion_report; report['catalogs']['kotlin']['gaps'] = ['unreadable_release_record']
+    report['gaps'] = ['kotlin:unreadable_release_record']; report['operation_state'] = 'assessment_operation_failed'
+    result = completion(report)
+    assert(result['milestones'][0]['state'] == 'incomplete')
+    assert(result['report_blockers'].include?('assessment_operation_failed') && result['report_blockers'].include?('kotlin:unreadable_release_record'))
+    assert(report['assessment_prerequisite_complete'] && result['reported_assessment_prerequisite_complete'])
+    report.delete('source_sha256')
+    assert(completion(report)['report_blockers'].include?('source_binding_missing'))
+  end
+
+  test('completion reporting is sealed in checkpoint packets and rendered in bounded summaries') do
+    Dir.mktmpdir do |output|
+      runner = Maintenance::ReleaseAssessment.allocate; runner.instance_variable_set(:@output, output)
+      http = Struct.new(:receipts, :requests, :failures).new([], 0, [])
+      report = completion_report
+      runner.checkpoint(report, http)
+      assert(report['completion'] == completion(report))
+      assert(report['packet_sha256'] == Maintenance.digest(report.reject { |key, _| key == 'packet_sha256' }))
+      text = File.read(File.join(output, 'summary.md'))
+      assert(text.include?('MNT-04') && text.include?('not_implemented') && text.include?('../../../docs/maintenance/maintenance-completion.md'))
+      sha = report['packet_sha256']; report['completion']['milestones'][3]['state'] = 'complete'
+      assert(sha != Maintenance.digest(report.reject { |key, _| key == 'packet_sha256' }))
+      report['state'] = 'running'; report['assessments'] = []; report['catalogs'] = {}
+      runner.checkpoint(report, http)
+      assert(report['completion']['state'] == 'incomplete' && report['completion']['report_blockers'].include?('no_started_candidate'))
     end
   end
 

@@ -1,0 +1,109 @@
+# frozen_string_literal: true
+
+module Maintenance
+  # This is an evidence index, never a second assessment or approval gate.
+  module AssessmentCompletion
+    SUPPORT = %w[impact constraints qualification cleanup evidence].freeze
+    PROVENANCE_GAPS = %w[archive_count_limit compiler_directory_or_empty_input_owner_unproven
+      compiler_library_archive_owner_unverified compiler_library_input_fingerprint_unavailable
+      complete_selected_classpaths_unproven delegated_transform_or_agp_conditions_unproven
+      delegated_uncollected_configurations embedded_claims_need_independent_byte_attribution
+      implicit_compiler_inputs_not_enumerated non_jar_downloaded_artifact_owner_provenance_unassigned
+      selected_build_owner_classpaths_unproven selected_maven_owner_unassigned unassigned_archive_metadata
+      unsupported_library_cache_layout unsupported_library_classifier_or_member unverified_maven_reference_bytes].freeze
+    PROVIDER_GAPS = %w[maven_reference_budget archive_references_deferred_for_publications pagination_incomplete].freeze
+    PHASES = %w[baseline candidate].freeze
+    module_function
+
+    def provider_gap?(gap)
+      PROVIDER_GAPS.include?(gap) || gap.match?(/\Aprovider_[a-z0-9_]+\z/)
+    end
+
+    def blocker(path, value, expected)
+      gaps = Array(value && value['gaps'])
+      return if value && value['state'] == expected && gaps.empty?
+      { 'path' => path, 'state' => value ? value['state'] : 'missing', 'gaps' => gaps }
+    end
+
+    def milestone(id, title, blockers, code)
+      { 'id' => id, 'title' => title, 'state' => blockers.empty? ? 'complete' : 'incomplete',
+        'blockers' => blockers, 'code' => code, 'acceptance' => 'docs/maintenance/maintenance-completion.md#' + id.downcase }
+    end
+
+    def build(report, components:)
+      started = report.fetch('assessments').each_with_index.select { |row, _| row['assessment_started'] }
+      upstream = components.filter_map { |name| blocker('catalogs.' + name, report.fetch('catalogs')[name], 'collected') }
+      provenance = []; providers = []; support = []; candidates = []
+      started.each do |row, index|
+        path = 'assessments[' + index.to_s + '].stages.'
+        stages = row.fetch('stages'); security = stages['security'] || {}
+        upstream << blocker(path + 'upstream', stages['upstream'], 'complete')
+        SUPPORT.each do |stage|
+          result = stages[stage] || {}
+          support << { 'path' => path + stage, 'stage' => stage, 'state' => result.fetch('state', 'missing'),
+            'gaps' => Array(result['gaps']), 'reason' => result['reason'] }
+        end
+        gaps = Array(security['gaps']) + PHASES.flat_map do |phase|
+          Array(security.dig('provenance', phase, 'gaps')) + Array(security.dig('advisories', phase, 'reasons'))
+        end
+        gaps = gaps.uniq.sort
+        known = gaps.select { |gap| PROVENANCE_GAPS.include?(gap) }
+        provider = gaps.select { |gap| provider_gap?(gap) }
+        # New requirements stay blocking until their meaning is deliberately mapped.
+        unknown = gaps - known - provider
+        absent_provenance = PHASES.reject do |phase|
+          evidence = security.dig('provenance', phase)
+          evidence.is_a?(Hash) && evidence['gaps'].is_a?(Array) && evidence['provenance_sha256'].to_s.match?(/\A[0-9a-f]{64}\z/)
+        end
+        if known.any? || unknown.any? || absent_provenance.any?
+          provenance << { 'path' => path + 'security', 'gaps' => known, 'unmapped_gaps' => unknown, 'missing_or_incomplete_phases' => absent_provenance }
+        end
+        advisory_phases = PHASES.to_h { |phase| [phase, security.dig('advisories', phase, 'advisory_state') || 'missing'] }
+        comparison = security.dig('finding_delta', 'state') || 'missing'
+        if security['state'] != 'complete' || gaps.any? || advisory_phases.values.any? { |state| state != 'complete' } || comparison != 'complete'
+          providers << { 'path' => path + 'security', 'state' => security.fetch('state', 'missing'), 'gaps' => provider,
+            'unmapped_gaps' => unknown, 'advisory_phases' => advisory_phases, 'comparison_state' => comparison }
+        end
+        candidates << { 'component' => row['component'], 'version' => row.dig('release', 'version'), 'path' => path.delete_suffix('.stages.'),
+          'decision' => row['decision'], 'advisory_phases' => advisory_phases, 'blocking_finding_count' => Array(security['blocking_findings']).size }
+      end
+      if started.empty?
+        [upstream, provenance, providers].each { |rows| rows << { 'path' => 'assessments', 'gaps' => ['no_started_candidate'] } }
+      end
+      milestones = [
+        milestone('MNT-01', 'Official release and interval evidence', upstream.compact, ['scripts/maintenance/lib/release_assessment.rb', 'scripts/maintenance/lib/assessment_release_identity.rb', 'scripts/maintenance/lib/assessment_authorities.rb']),
+        milestone('MNT-02', 'Selected-input provenance', provenance, ['scripts/maintenance/assessment_provenance.py', 'scripts/maintenance/lib/assessment_ownership.rb', 'scripts/maintenance/lib/assessment_classpaths.rb', 'scripts/maintenance/lib/assessment_compiler_libraries.rb']),
+        milestone('MNT-03', 'Security and provider coverage', providers, ['scripts/maintenance/lib/assessment_security.rb', 'scripts/maintenance/lib/assessment_publication_queue.rb'])
+      ]
+      milestones[2]['blocked_by'] = provenance.empty? ? [] : ['MNT-02']
+      # Scoped Toolchain risk receipts are not the generic approved-patch handoff.
+      milestones << milestone('MNT-04', 'Approval-to-adoption handoff', [{ 'path' => 'workflow', 'gaps' => ['generic_approved_patch_handoff_not_implemented'] }],
+        ['scripts/maintenance/dependencies.rb', 'scripts/maintenance/lib/assessment_packet.rb']).merge('state' => 'not_implemented')
+      report_blockers = Array(report['gaps']).dup
+      report_blockers << 'no_started_candidate' if started.empty?
+      report_blockers << 'assessment_operation_failed' if report['operation_state'] == 'assessment_operation_failed'
+      binding = report.slice('run_id', 'source_sha256', 'policy_sha256', 'git')
+      bound = binding['run_id'].to_s.match?(/\A[0-9a-f]{32}\z/) &&
+        %w[source_sha256 policy_sha256].all? { |key| binding[key].to_s.match?(/\A[0-9a-f]{64}\z/) } &&
+        binding.dig('git', 'head').to_s.match?(/\A[0-9a-f]{40}\z/) && binding.dig('git', 'index_sha256').to_s.match?(/\A[0-9a-f]{64}\z/)
+      report_blockers << 'source_binding_missing' unless bound
+      complete = milestones.all? { |row| row['state'] == 'complete' } && report_blockers.empty? &&
+        support.any? && support.all? { |row| row['state'] == 'complete' } && report['state'] == 'complete'
+      { 'schema' => 1, 'state' => complete ? 'complete' : 'incomplete', 'role' => 'informational_completion_index', 'source_binding' => binding,
+        'reported_assessment_state' => report.fetch('state', 'running'),
+        'reported_assessment_prerequisite_complete' => report['assessment_prerequisite_complete'] == true,
+        'report_blockers' => report_blockers.uniq.sort, 'milestones' => milestones, 'supporting_stages' => support, 'candidates' => candidates,
+        'human_decisions' => %w[adoption age_risk_exceptions merge signing_delivery workaround_retirement] }
+    end
+
+    def summary(value)
+      lines = ['', '## Maintenance completion', '', 'Informational index; criteria: [maintenance completion](../../../docs/maintenance/maintenance-completion.md).',
+        'The generic approval-to-adoption handoff remains unimplemented. This index grants no approval.',
+        '', '| Milestone | State | Blocker groups |', '| --- | --- | --- |']
+      value.fetch('milestones').each { |row| lines << '| ' + [row['id'] + ' ' + row['title'], row['state'], row['blockers'].size.to_s].join(' | ') + ' |' }
+      support = value.fetch('supporting_stages')
+      lines << '' << "Supporting candidate stages complete: #{support.count { |row| row['state'] == 'complete' }}/#{support.size}; report blockers: #{value['report_blockers'].size}. Full paths, gaps and decisions remain in report.json."
+      lines
+    end
+  end
+end

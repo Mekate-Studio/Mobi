@@ -1,0 +1,117 @@
+# Maintenance workflow completion
+
+This is the finite completion contract for the currently declared release-assessment
+scope. The [backlog](backlog.md) retains the implementation history and later app
+work. Four milestones remain; they are completion areas, not a PR count or effort
+percentage. Input-match counts measure one subset only.
+
+The scope is the existing six families: Toolchain, Kotlin/exporter, Metro, TCA,
+Clocks and Concurrency Extras, with stable and all published prerelease versions.
+Unpublished nightlies and additional families remain explicitly outside that
+provider scope. One bounded candidate is qualified per run; other version
+outcomes remain visible. Expanding scope requires an explicit implementation and
+qualification change, not a silent completeness claim.
+
+Each new `assess-releases` packet includes an informational `completion` index,
+sealed by the existing packet digest and rendered in `summary.md`. It records the
+original source/Git/policy/run identity, exact candidate scope, four stable IDs,
+supporting stage states, blocker paths and human decisions. It performs no extra
+provider requests or native jobs. The existing assessment decision, prerequisite
+gate and packet verifier remain authoritative. Older packets are unchanged.
+
+## MNT-01
+
+**Official release and interval evidence.** Close required catalog/publication
+identity gaps using official evidence: stable and prerelease publication records,
+notes, dates, source tags/commits, complete bounded interval changes and dated
+primary documentation. For Swift export retain official Kotlin docs/implementation,
+the supporting official sample and required YouTrack issues. Unknown aliases,
+unbound build tags, missing metadata, truncation and ambiguous identity must
+remain blocked; a parent issue or release cannot establish retirement.
+
+Acceptance: source-bound catalog and interval/authority results satisfy the
+existing required stage, with positive and refusal controls for missing, moved,
+ambiguous, stale and overflowing evidence. Demonstrate a fresh end-to-end
+candidate result; no manual release investigation substitutes for automation.
+
+Next cohesive increment: resolve catalog/publication identity blockers in the
+retained official evidence model, then run the full automation. Do not fetch or
+interpret candidate evidence manually while the prerequisite is open.
+
+## MNT-02
+
+**Selected-input provenance.** Bind the relevant captured selected graphs,
+compiler/plugin inputs and delivered bytes to independent ownership evidence.
+Address SDK/local/directory and nested inputs, implicit/complete classpaths,
+delegated conditions and embedded/shaded/native content within the declared
+model. Inspecting an archive, finding coordinates or matching its outer bytes
+alone cannot establish complete selected ownership or execution.
+
+Acceptance: required provenance gaps close in both phases, with exact byte/graph
+bindings and mismatch, unsupported-layout and missing-input controls. Unknown
+requirements remain explicit. A fingerprinted directory is not a published file;
+cache contents cannot be assumed selected or irrelevant.
+
+The index routes known provenance requirements here. New unclassified security
+gaps remain visible as `unmapped_gaps` and block this milestone until deliberately
+classified and addressed. It grants no broader coverage than the original packet.
+
+## MNT-03
+
+**Security and provider coverage.** Complete fresh advisory collection for both
+captured query sets, independent byte/provenance checks and a meaningful finding
+comparison. Resolve required missing-reference, network, pagination, request/byte
+budget and archive-limit gaps through bounded automation. Preserve baseline
+versus candidate and infrastructure attribution, provider freshness and cleanup.
+
+Acceptance: the whole security stage, both advisory phases and finding comparison
+are complete, with provider failure/recovery, tamper and freshness controls. This
+milestone remains blocked by MNT-02 while selected-input evidence is incomplete.
+Passing advisory queries alone does not close it. Complete evidence can still
+produce findings requiring explicit human risk decisions; zero findings is not a
+workflow implementation requirement.
+
+Next cohesive increment: combine selected ownership coverage and provider
+completion into a source-bound paired result, showing actual request/time/storage
+cost. Do not silently raise limits or discard unresolved inputs to claim success.
+
+## MNT-04
+
+**Approval-to-adoption handoff.** The generic assessment-to-approved-patch handoff
+is not implemented. Existing scoped Toolchain risk/adoption machinery does not
+establish this general capability and must not be reused across source/packet
+boundaries. Assessment commands currently authorize no adoption or PR creation.
+
+Acceptance: implement a concrete review packet and recorded human decision bound
+to source, candidate patch, policy, scope and evidence identities/freshness;
+revalidate them before applying only the approved patch. Refuse missing approval,
+changed source/patch/policy, stale evidence, mismatched scope and interrupted or
+failed execution. Preserve rollback, owned-resource recovery and cleanup. Validate
+final contents, then open one actual adoption PR; hosted CI and human merge are
+separate. No private infrastructure or mandatory AI service is required.
+
+Prove the handoff's positive/refusal paths with executable contracts and isolated
+end-to-end evidence. A live adoption waits for a complete recommendation and the
+maintainer's exact-packet approval. Fixtures cannot invent that live approval.
+Age/risk exceptions, merges, signing/delivery and workaround retirement remain
+explicit human decisions. Adopt/defer/reject/incomplete are assessment outcomes.
+
+## Supporting evidence and finish line
+
+Keep impact, constraints, qualification, cleanup and evidence-export results
+visible separately. Their recorded stage state and capability limits survive;
+passing native development checks establish no device/exact-OS-floor,
+restoration, Shared Home UI runner or signed-delivery acceptance. Missing stages,
+no started candidate, operation failure and report gaps remain explicit.
+
+The finish line is complete local assessment, a reviewable recommendation, exact
+human approval when adoption is proposed, and one validated adoption PR. Evidence
+verification alone grants no permission. Manual new-release assessment stays
+gated while the existing automated prerequisite is incomplete. A supported
+candidate can be deferred or rejected without adopting anything.
+
+After these milestones, interop retirement, generated/compiler warning debt,
+Shared Home UI coverage, copy/public-interface and visual documentation, device
+acceptance and old PR disposition remain separate backlog work. Finishing the
+workflow does not automatically close those tasks. Each needs actual-code
+evidence and its own relevant decisions.
