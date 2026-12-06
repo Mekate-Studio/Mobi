@@ -840,6 +840,27 @@ module ReleaseAssessmentTest
     assert(system({ 'PYTHONDONTWRITEBYTECODE' => '1' }, '/usr/bin/python3', File.join(__dir__, 'test_assessment_provenance.py')))
   end
 
+  test('archive priority retains source-bound owned file hints without promoting their ownership') do
+    identity = { 'kind' => 'file', 'sha256' => 'a' * 64, 'bytes' => 100 }
+    paths = %w[{home}/library.jar {cache}/direct.jar {sdk}/android.jar {work}/local.jar]
+    capture = { 'inputs' => paths.to_h { |path| [path, { 'state' => 'fingerprinted', 'identity' => identity }] } }
+    capture['inputs']['{home}/classes.jar'] = { 'state' => 'fingerprinted', 'identity' => identity.merge('kind' => 'directory') }
+    capture['inputs']['{home}/missing.jar'] = { 'state' => 'incomplete', 'gaps' => ['missing'] }
+    plugins = { '{home}/plugin.jar' => identity.reject { |key, _| key == 'kind' } }
+    owners = { 'state' => 'collected', 'compiler_classpaths' => capture, 'selected_plugin_artifacts' => plugins }
+    result = Maintenance::AssessmentCheck.archive_inspection_priority(owners)
+    assert(result['state'] == 'collected' && result['scope'] == 'inspection_priority_not_ownership')
+    assert(result['source_bindings'] == { 'compiler_classpaths_sha256' => Maintenance.digest(capture), 'selected_plugins_sha256' => Maintenance.digest(plugins) })
+    assert(result['references'].map { |ref| ref['path'] } == %w[{cache}/direct.jar {home}/library.jar {home}/plugin.jar])
+    assert(result['references'].all? { |ref| ref['identity'] == identity.slice('sha256', 'bytes') })
+    missing = Maintenance::AssessmentCheck.archive_inspection_priority('state' => 'incomplete')
+    assert(missing['state'] == 'incomplete' && missing['references'].empty? && missing['gaps'].include?('archive_priority_capture_unavailable'))
+    bad = Marshal.load(Marshal.dump(owners)); bad['selected_plugin_artifacts']['{home}/plugin.jar']['bytes'] = -1
+    reject('invalid_selected_byte_identity') { Maintenance::AssessmentCheck.archive_inspection_priority(bad) }
+    bad = Marshal.load(Marshal.dump(owners)); bad['compiler_classpaths']['inputs'] = Array.new(1025) { |i| ["{home}/#{i}.jar", {}] }.to_h
+    reject('archive_priority_capture_limit') { Maintenance::AssessmentCheck.archive_inspection_priority(bad) }
+  end
+
   test('security queries include selected Swift commits and label embedded claims separately') do
     graph = { 'format' => 'toolchain-pretty-graph-v1', 'graphs' => [{ 'nodes' => [
       { 'coordinate' => { 'group' => 'example', 'name' => 'api', 'selected' => '1.0.0' } }

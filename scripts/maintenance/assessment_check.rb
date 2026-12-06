@@ -41,6 +41,38 @@ module Maintenance
       environment.reject { |name, _value| name.start_with?('MOBI_') }
     end
 
+    def self.archive_inspection_priority(owners)
+      result = { 'schema' => 1, 'state' => 'incomplete', 'scope' => 'inspection_priority_not_ownership',
+        'references' => [], 'gaps' => [] }
+      return result.merge('gaps' => ['archive_priority_capture_unavailable']) unless owners['state'] == 'collected'
+      capture = owners.fetch('compiler_classpaths'); plugins = owners.fetch('selected_plugin_artifacts')
+      inputs = capture.fetch('inputs')
+      raise Failure, 'archive_priority_capture_limit' unless inputs.is_a?(Hash) && inputs.size <= AssessmentClasspaths::MAX_INPUTS &&
+        plugins.is_a?(Hash) && plugins.size <= AssessmentOwnership::MAX_PLUGINS &&
+        JSON.generate([capture, plugins]).bytesize <= AssessmentClasspaths::MAX_TEXT
+      references = []
+      add = lambda do |path, identity|
+        AssessmentClasspaths.token!(path)
+        AssessmentOwnership.identity!(identity)
+        # Source/SDK inputs retain their own attribution paths. A downloaded-byte
+        # hint only allocates inspection; it does not certify a Maven owner.
+        if path.match?(%r{\A\{(?:cache|home)\}/.+\.jar\z})
+          references << { 'path' => path, 'identity' => identity.slice('sha256', 'bytes') }
+        end
+      end
+      inputs.each do |path, input|
+        raise Failure, 'archive_priority_capture_invalid' unless input.is_a?(Hash) && %w[fingerprinted incomplete].include?(input['state'])
+        next unless input['state'] == 'fingerprinted' && input.dig('identity', 'kind') == 'file'
+        next if input['identity']['bytes'] == 0
+        add.call(path, input['identity'])
+      end
+      plugins.each { |path, identity| add.call(path, identity) }
+      result.merge('state' => 'collected', 'references' => references.uniq.sort_by { |row| [row['path'], Maintenance.digest(row['identity'])] },
+        'source_bindings' => { 'compiler_classpaths_sha256' => Maintenance.digest(capture), 'selected_plugins_sha256' => Maintenance.digest(plugins) })
+    rescue KeyError, TypeError, NoMethodError
+      raise Failure, 'archive_priority_capture_invalid'
+    end
+
     def native_setup(simulator: true)
       super
       # This cache is owned and removed with this phase. Do not share candidate
@@ -148,12 +180,21 @@ module Maintenance
       end
       outcome = super
       begin
+        # Capture once before inspection, so incidental cache files cannot spend
+        # the entire bounded allowance ahead of fingerprinted compiler inputs.
+        owners = capture_owner_inputs
+        priority = self.class.archive_inspection_priority(owners)
+        write_evidence('archive-inspection-inputs', priority)
         fingerprints = File.join(@control, 'downloaded-artifacts.json')
         text, error, status = Open3.capture3('/usr/bin/python3', File.expand_path('assessment_provenance.py', __dir__),
-          @cache, ENV.fetch('HOME'), fingerprints)
+          @cache, ENV.fetch('HOME'), fingerprints, File.join(@control, 'archive-inspection-inputs.json'))
         raise Failure, 'archive_metadata_scanner_failed' unless status.success? && text.bytesize <= 32 * 1024 * 1024
         data = JSON.parse(text)
-        data['owner_inputs'] = capture_owner_inputs
+        inspection = data.fetch('archive_inspection')
+        raise Failure, 'archive_priority_manifest_binding_failed' unless inspection['manifest_sha256'] == @report.fetch('archive-inspection-inputs').fetch('sha256') &&
+          inspection['manifest_sha256'] == Maintenance.file_sha(File.join(@control, 'archive-inspection-inputs.json')) &&
+          inspection['source_bindings'] == priority.fetch('source_bindings', {})
+        data['owner_inputs'] = owners
         data['selected_artifact_bindings'] = AssessmentOwnership.derive(data)
         locks = @manifest.keys.grep(%r{(?:^|/)Package\.resolved\z}).to_h do |path|
           body = File.read(File.join(@work, path))
