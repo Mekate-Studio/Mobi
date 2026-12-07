@@ -104,6 +104,68 @@ module Maintenance
       model
     end
 
+    def historical_namespace(tag)
+      return nil unless tag.is_a?(String) && tag.bytesize <= 1024
+      text = tag.delete_prefix('build-').delete_prefix('v')
+      prefix = text.match(/\A(\d+)\.(\d+)\.\d+_\/(.+)\z/)
+      if prefix
+        expected = prefix.captures.take(2).map { |part| Integer(part, 10) }
+        text = prefix[3]
+      else
+        text = text.sub(/\A(?:M\d+(?:\.\d+)?_?\/|beta\d*_?\/|rc_?\/|idea\d+-|rc(?=\d+\.\d+\.))/i, '')
+      end
+      match = text.match(/\A(\d+)\.(\d+)(?:\.\d+)?(?:[.\-][0-9A-Za-z][0-9A-Za-z_.-]*)?\z/)
+      return nil unless match
+      namespace = match.captures.map { |part| Integer(part, 10) }
+      namespace if !prefix || expected == namespace
+    end
+
+    def source_aliases(rows, model, repository, baseline, inventory_sha)
+      validate_binding!(model, repository, baseline)
+      raise Failure, 'release_name_inventory_binding_invalid' unless inventory_sha.match?(/\A[0-9a-f]{64}\z/)
+      summary = { 'state' => 'uncorroborated', 'repository' => repository, 'baseline' => baseline,
+        'inventory_sha256' => inventory_sha, 'name_evidence_sha256' => Maintenance.digest(model), 'deriver_sha256' => Maintenance.file_sha(__FILE__),
+        'classified_tags' => 0, 'classified_tags_sha256' => Maintenance.digest([]), 'witness_group_count' => 0,
+        'witness_groups_sha256' => Maintenance.digest([]), 'examples' => [], 'witness_groups' => [],
+        'authority' => 'historical_namespace_naming_only', 'canonical_identity_established' => false }
+      eligible = model && model['state'] == 'naming_evidence_only' && repository == REPOSITORY && model['build_prefix_proofs'].size >= 2
+      return { 'by_tag' => {}, 'summary' => summary } unless eligible
+      lower = model['baseline_core'].take(2)
+      unresolved_targets = rows.select { |row| model['unresolved_published_tags'].key?(row['name']) }.to_h { |row| [row['peeled_sha'] || row['object_sha'], true] }
+      witnesses = rows.filter_map do |row|
+        value = row['name'].delete_prefix('v')
+        value = build_version(row['name']) unless strict?(value)
+        next unless value
+        row.merge('version_lead' => value, 'namespace' => core(value).take(2))
+      end.group_by { |row| row['peeled_sha'] || row['object_sha'] }.transform_values do |members|
+        sorted = members.sort_by { |row| row['name'] }
+        { 'count' => sorted.size, 'sha256' => Maintenance.digest(sorted), 'namespaces' => sorted.map { |row| row['namespace'] }.uniq.sort,
+          'examples' => sorted.take(MAX_PROOFS) }
+      end
+      classified = {}; used = {}
+      rows.each do |row|
+        next if strict?(row['name'].delete_prefix('v')) || disposition(row['name'], model)
+        namespace = historical_namespace(row['name'])
+        next unless namespace && (namespace <=> lower) == -1
+        target = row['peeled_sha'] || row['object_sha']; group = witnesses[target]
+        # A contradictory publication vetoes the entire target, even when a
+        # second clean-looking version name could otherwise corroborate it.
+        next if unresolved_targets[target]
+        # Equality is only an advertisement observation. Namespace agreement is
+        # required too; no inferred alias enters canonical release/source binding.
+        next unless group && group['namespaces'] == [namespace]
+        classified[row['name']] = { 'tag' => row, 'namespace' => namespace, 'target_sha' => target,
+          'witness_count' => group['count'], 'witnesses_sha256' => group['sha256'] }
+        used[target] = group
+      end
+      membership = classified.values.sort_by { |row| row['tag']['name'] }
+      groups = used.sort.map { |target, group| group.merge('target_sha' => target) }
+      summary.merge!('state' => 'naming_evidence_only', 'classified_tags' => membership.size, 'classified_tags_sha256' => Maintenance.digest(membership),
+        'witness_group_count' => groups.size, 'witness_groups_sha256' => Maintenance.digest(groups),
+        'examples' => membership.take(MAX_PROOFS), 'witness_groups' => groups.take(MAX_PROOFS))
+      { 'by_tag' => classified, 'summary' => summary }
+    end
+
     def validate_binding!(model, repository, baseline)
       return unless model
       raise Failure, 'release_name_evidence_binding_changed' unless model['repository'].to_s.downcase == repository.downcase && model['baseline'] == baseline &&

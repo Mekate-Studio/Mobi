@@ -556,6 +556,31 @@ cannot borrow another tag's notes/date/commit or enter candidate qualification.
 Every tag is counted as historical, newer canonical, unknown or blocked inferred
 lead; a partition mismatch fails closed before Maven acquisition.
 
+A separate historical-namespace rule reuses that bound Kotlin naming model and
+the same complete advertisement. Supported bounded numeric-root variants under
+`build-`, `v`, milestone/beta/RC/IDE-era prefixes or matching numeric directory
+prefixes require a major/minor namespace strictly older than baseline. A prefix
+containing its own numeric namespace must agree with the body. Omitted patches
+and ordinals are never invented or compared as release versions.
+
+Each inferred alias must share its exact advertised target with recognized
+canonical/build-version witnesses, and every witness at that target must agree
+on the namespace. Peeled targets are compared when present; annotation objects
+remain retained separately. Conflicting namespaces/targets, unsupported names, insufficient publication
+corroboration and same/newer namespaces remain blocked. Arbitrary codenames are
+not waived.
+An unresolved publication vetoes every inferred alias at its advertised target,
+even if another recognized version name looks consistent.
+
+Witness groups are computed once within existing record/byte/time bounds. The
+packet adds historical-source-alias counts, full classification/witness hashes,
+repository/baseline/inventory/interpreter bindings and at most four examples per
+summary list. Raw membership remains in ignored evidence. This adds no provider
+request and grants only historical namespace naming evidence: it supplies no
+publication dates/notes, canonical commit/artifact identity, candidate release,
+compatibility, adoption or retirement authority. Inferred aliases are never added
+to canonical source-binding groups. Existing tag accounting remains exact.
+
 Selected Maven-coordinate checks, actual-code and security/provenance stages and
 meaningful native qualification retain their existing roles. Canonical published
 releases additionally require the source binding below. Unknown metadata keeps

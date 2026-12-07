@@ -1,5 +1,12 @@
 # Quality and dependency maintenance
 
+The [historical target result](evidence/2026-12-07-historical-tag-targets.md)
+corroborates 174 additional old Kotlin tag namespaces from existing publication
+and advertised-target evidence, with no extra acquisitions or canonical promotion.
+Both native phases, packet verification and cleanup pass. MNT-01 still has 1,156
+unknown Kotlin tags plus publication/build-identity gaps; selected provenance and
+security coverage remain incomplete. Continue the finite completion backlog.
+
 The [completion-report replay](evidence/2026-12-06-maintenance-completion.md)
 retains three incomplete evidence milestones and one unimplemented handoff,
 alongside five complete supporting stages, without renewing the old packet.
