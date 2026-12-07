@@ -25,6 +25,11 @@ history below; completed implementation slices do not establish complete workflo
 coverage or a meaningful completion percentage.
 
 1. MNT-01: complete official catalog/publication and interval identity coverage.
+   The [target-corroboration result](evidence/2026-12-07-historical-tag-targets.md)
+   accounts for 174 additional historical Kotlin aliases without adding provider
+   requests or canonical identities. Both native phases and packet verification
+   pass, with full cleanup. Continue the remaining unknown/publication/build
+   identities; MNT-01 and the automated prerequisite remain incomplete.
 2. MNT-02/03: complete selected-input/byte provenance and paired security/provider
    coverage through cohesive, bounded implementation increments.
 3. MNT-04: implement and prove exact-packet human approval, drift-safe application

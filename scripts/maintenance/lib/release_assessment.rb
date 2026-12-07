@@ -266,9 +266,11 @@ module Maintenance
       rows = tag_records(raw)
       inventory.merge!('state' => 'collected', 'sha256' => Digest::SHA256.hexdigest(raw), 'bytes' => raw.bytesize,
         'tag_count' => rows.size, 'advertised_records' => raw.lines.size, 'unrecognized_tags' => 0,
-        'historical_versions' => 0, 'newer_versions' => 0, 'historical_name_tags' => 0,
+        'historical_versions' => 0, 'newer_versions' => 0, 'historical_name_tags' => 0, 'historical_source_alias_tags' => 0,
         'blocked_build_group' => { 'state' => 'not_observed', 'count' => 0, 'same_core_count' => 0, 'newer_core_count' => 0,
           'inventory_sha256' => Digest::SHA256.hexdigest(raw), 'per_version_assessment_complete' => false }, 'annotated_tags' => rows.count { |tag| tag['peeled_sha'] })
+      aliases = AssessmentReleaseNames.source_aliases(rows, names, repository, baseline, inventory['sha256'])
+      inventory['historical_source_aliases'] = aliases['summary']
       rows.each do |tag|
         begin
           value = version(tag['name'])
@@ -283,6 +285,10 @@ module Maintenance
             group = inventory['blocked_build_group']; group['state'] = 'blocked'; group['count'] += 1
             group[disposition == :same_core_build ? 'same_core_count' : 'newer_core_count'] += 1
             gaps << 'build_tag_publication_binding_unproven'
+            next
+          end
+          if aliases['by_tag'].key?(tag['name'])
+            inventory['historical_versions'] += 1; inventory['historical_name_tags'] += 1; inventory['historical_source_alias_tags'] += 1
             next
           end
           inventory['unrecognized_tags'] += 1

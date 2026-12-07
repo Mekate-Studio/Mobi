@@ -1604,6 +1604,83 @@ module ReleaseAssessmentTest
     end
   end
 
+  def self.target_alias_catalog(names, records: name_proofs, repository: 'JetBrains/kotlin')
+    seed = kotlin_catalog(records, repository: repository)
+    raw = 'a' * 40 + "\trefs/tags/v2.5.0-RC\n" + names.map { |name, object, peeled| object * 40 + "\trefs/tags/#{name}\n" + (peeled ? peeled * 40 + "\trefs/tags/#{name}^{}\n" : '') }.join
+    http = Object.new; http.define_singleton_method(:tag_refs) { |_repo| raw }
+    [Maintenance::AssessmentCatalog.channels(http, repository, '2.5.0-RC', seed), raw]
+  end
+
+  test('historical target aliases bind numeric namespace witnesses and annotation without promotion') do
+    value, raw = target_alias_catalog([['build-1.2.0-dev-10', 'b'], ['build-1.2-M2-eap-20', 'c', 'b']])
+    evidence = value.dig('tag_inventory', 'historical_source_aliases')
+    assert(value['state'] == 'collected' && value['releases'].empty?)
+    assert(value.dig('tag_inventory', 'historical_source_alias_tags') == 1 && evidence['classified_tags'] == 1)
+    assert(evidence['inventory_sha256'] == Digest::SHA256.hexdigest(raw) && !evidence['canonical_identity_established'])
+    assert(evidence['examples'].first['namespace'] == [1, 2] && evidence['examples'].first['tag']['object_sha'] == 'c' * 40)
+    assert(evidence['examples'].first['tag']['peeled_sha'] == 'b' * 40 && evidence['examples'].first['target_sha'] == 'b' * 40)
+    assert(evidence['witness_groups'].first['examples'].first['version_lead'] == '1.2.0-dev-10')
+    assert(value.dig('tag_inventory', 'historical_versions') == 3 && value['gaps'].empty?)
+  end
+
+  test('historical target aliases support bounded numeric IDE-era prefixes with matching old witnesses') do
+    names = %w[M13_/0.13.1391.Idea141.1-141.1532.4 M13/0.13.1391.Idea141.1-141.1532.4 idea13-0.13.1391]
+    names.each do |name|
+      value, = target_alias_catalog([['build-0.13.1391', 'b'], [name, 'b']])
+      assert(value.dig('tag_inventory', 'historical_source_alias_tags') == 1)
+    end
+    %w[beta2_/1.0.0-beta-2378-IJ143-1-143.379.11 rc_/1.0.0-rc-1001-IJ141-1-141.2735.5 rc1.0.0-rc-1001-IJ143-2-143.1945 1.0.4_/1.0.4-dev-62-IJ143-1-relay build-1.0.6.1].each do |name|
+      value, = target_alias_catalog([['v1.0.0', 'b'], [name, 'b']])
+      assert(value.dig('tag_inventory', 'historical_source_alias_tags') == 1)
+    end
+  end
+
+  test('historical target aliases refuse current newer conflicting unsupported and changed-target names') do
+    %w[build-2.5-M2-eap-20 build-2.6-M2-eap-20 feature/1.2-M2-eap-20 arbitrary-codename 3.0.0_/1.2-M2-eap-20].each do |name|
+      value, = target_alias_catalog([['build-1.2.0-dev-10', 'b'], [name, 'b']])
+      assert(value.dig('tag_inventory', 'historical_source_alias_tags').zero? && value['gaps'].include?('unrecognized_tag_catalog_entry'))
+    end
+    value, = target_alias_catalog([['build-1.2.0-dev-10', 'b'], ['build-1.2-M2-eap-20', 'c']])
+    assert(value.dig('tag_inventory', 'historical_source_alias_tags').zero?)
+    value, = target_alias_catalog([['build-1.2.0-dev-10', 'b'], ['v1.3.0', 'b'], ['build-1.2-M2-eap-20', 'b']])
+    assert(value.dig('tag_inventory', 'historical_source_alias_tags').zero?)
+    # Distinct annotations of the same target are allowed; equal annotations with
+    # different peeled targets cannot be treated as equal source observations.
+    value, = target_alias_catalog([['build-1.2.0-dev-10', 'b', 'c'], ['build-1.2-M2-eap-20', 'b', 'd']])
+    assert(value.dig('tag_inventory', 'historical_source_alias_tags').zero?)
+  end
+
+  test('historical target aliases preserve unresolved publications and require bound sufficient naming evidence') do
+    mismatch = kotlin_record('v1.2-rc1', '1.2-RC', 3)
+    value, = target_alias_catalog([['v1.2.0', 'b'], ['v1.2-rc1', 'b']], records: name_proofs + [mismatch])
+    assert(value.dig('tag_inventory', 'historical_source_alias_tags').zero? && value['gaps'].include?('unreadable_release_record'))
+    value, = target_alias_catalog([['v1.2.0', 'b'], ['build-1.2-M2-eap-20', 'b']], records: name_proofs.take(1))
+    assert(value.dig('tag_inventory', 'historical_source_alias_tags').zero?)
+    value, = target_alias_catalog([['v1.2.0', 'b'], ['build-1.2-M2-eap-20', 'b']], repository: 'example/owner')
+    assert(value.dig('tag_inventory', 'historical_source_alias_tags').zero?)
+    model = kotlin_catalog(name_proofs)['name_interpretation']; model['baseline'] = '3.0.0'
+    reject('binding_changed') { Maintenance::AssessmentReleaseNames.source_aliases([], model, 'JetBrains/kotlin', '2.5.0-RC', 'a' * 64) }
+  end
+
+  test('historical target aliases veto every alias at an unresolved publication witness target') do
+    rows = name_proofs + [kotlin_record('build-1.6.0', 'Kotlin 3.0.0', 3)]
+    [[['build-1.6.0', 'b'], ['build-1.6-M2-eap-20', 'b']],
+     [['build-1.6.0', 'b'], ['v1.6.0', 'b'], ['build-1.6-M2-eap-20', 'b']]].each do |names|
+      value, = target_alias_catalog(names, records: rows)
+      assert(value.dig('tag_inventory', 'historical_source_alias_tags').zero?)
+      assert(value['gaps'].include?('unreadable_release_record'))
+    end
+  end
+
+  test('historical target aliases retain complete accounting and bounded evidence for dense groups') do
+    names = [['build-1.2.0-dev-10', 'b']] + 2000.times.map { |i| ["build-1.2-M2-eap-#{i}", 'b'] }
+    value, raw = target_alias_catalog(names); inventory = value['tag_inventory']; evidence = inventory['historical_source_aliases']
+    assert(evidence['classified_tags'] == 2000 && evidence['examples'].size <= 4 && evidence['witness_groups'].size <= 4)
+    assert(evidence['classified_tags_sha256'].match?(/\A[0-9a-f]{64}\z/) && evidence['witness_groups_sha256'].match?(/\A[0-9a-f]{64}\z/))
+    assert(inventory['historical_versions'] + inventory['newer_versions'] + inventory['unrecognized_tags'] + inventory['blocked_build_group']['count'] == inventory['tag_count'])
+    assert(inventory['tag_count'] == 2002 && JSON.generate(value).bytesize < 20 * 1024 && evidence['inventory_sha256'] == Digest::SHA256.hexdigest(raw))
+  end
+
   def self.run
     failed = []
     @tests.each do |name, block|
