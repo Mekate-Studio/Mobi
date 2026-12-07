@@ -4,6 +4,7 @@ require_relative 'core'
 require_relative 'run_store'
 require_relative 'assessment_source_formats'
 require_relative 'assessment_release_names'
+require_relative 'assessment_historical_families'
 require_relative 'assessment_release_identity'
 require_relative '../adapters/kotlin_watch'
 require 'cgi'
@@ -266,11 +267,14 @@ module Maintenance
       rows = tag_records(raw)
       inventory.merge!('state' => 'collected', 'sha256' => Digest::SHA256.hexdigest(raw), 'bytes' => raw.bytesize,
         'tag_count' => rows.size, 'advertised_records' => raw.lines.size, 'unrecognized_tags' => 0,
-        'historical_versions' => 0, 'newer_versions' => 0, 'historical_name_tags' => 0, 'historical_source_alias_tags' => 0,
+        'historical_versions' => 0, 'newer_versions' => 0, 'historical_name_tags' => 0, 'historical_source_alias_tags' => 0, 'historical_namespace_family_tags' => 0,
         'blocked_build_group' => { 'state' => 'not_observed', 'count' => 0, 'same_core_count' => 0, 'newer_core_count' => 0,
           'inventory_sha256' => Digest::SHA256.hexdigest(raw), 'per_version_assessment_complete' => false }, 'annotated_tags' => rows.count { |tag| tag['peeled_sha'] })
-      aliases = AssessmentReleaseNames.source_aliases(rows, names, repository, baseline, inventory['sha256'])
+      interpretation = AssessmentHistoricalFamilies.collect(rows, names, repository, baseline, inventory['sha256'])
+      aliases = interpretation['direct']; families = interpretation['family']
       inventory['historical_source_aliases'] = aliases['summary']
+      inventory['historical_namespace_families'] = families['summary']
+      gaps.concat(families['summary']['gaps'])
       rows.each do |tag|
         begin
           value = version(tag['name'])
@@ -289,6 +293,10 @@ module Maintenance
           end
           if aliases['by_tag'].key?(tag['name'])
             inventory['historical_versions'] += 1; inventory['historical_name_tags'] += 1; inventory['historical_source_alias_tags'] += 1
+            next
+          end
+          if families['by_tag'].key?(tag['name'])
+            inventory['historical_versions'] += 1; inventory['historical_name_tags'] += 1; inventory['historical_namespace_family_tags'] += 1
             next
           end
           inventory['unrecognized_tags'] += 1

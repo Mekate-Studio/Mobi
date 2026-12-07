@@ -38,10 +38,10 @@ Next cohesive increment: resolve catalog/publication identity blockers in the
 retained official evidence model, then run the full automation. Do not fetch or
 interpret candidate evidence manually while the prerequisite is open.
 
-The [December 7 target-corroboration result](evidence/2026-12-07-historical-tag-targets.md)
-adds 174 historical namespace classifications with complete accounting and passing
-native phases. It leaves 1,156 unknown Kotlin tags, unresolved published records,
-unbound build leads and Toolchain identities; MNT-01 remains incomplete.
+The [December 7 historical tag family result](evidence/2026-12-07-historical-tag-families.md)
+classifies 882 more Kotlin tags with complete accounting and passing native
+phases. MNT-01 remains incomplete with 274 unknown tags, three unresolved
+published records, 3,881 unbound build leads and Toolchain identity gaps.
 
 ## MNT-02
 
