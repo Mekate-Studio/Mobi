@@ -120,6 +120,19 @@ module Maintenance
       namespace if !prefix || expected == namespace
     end
 
+    def witness(row, model)
+      value = row['name'].delete_prefix('v')
+      value = build_version(row['name']) unless strict?(value)
+      return row.merge('version_lead' => value, 'namespace' => core(value).take(2)) if value
+      proof = model && model.fetch('historical_aliases')[row['name']]
+      return nil unless proof && proof['rule'] == 'exact_published_short_name_correspondence' && proof['tag'] == row['name'] &&
+        strict?(proof['version_lead']) && proof['record_sha256'].to_s.match?(/\A[0-9a-f]{64}\z/)
+      # The existing short-name lead supplies a namespace only. Its synthetic
+      # patch/ordinal precision never enters canonical publication binding.
+      row.merge('namespace' => core(proof['version_lead']).take(2), 'witness_kind' => 'published_short_namespace',
+        'publication_sha256' => proof['record_sha256'], 'short_name_proof_sha256' => Maintenance.digest(proof))
+    end
+
     def source_aliases(rows, model, repository, baseline, inventory_sha)
       validate_binding!(model, repository, baseline)
       raise Failure, 'release_name_inventory_binding_invalid' unless inventory_sha.match?(/\A[0-9a-f]{64}\z/)
@@ -132,12 +145,7 @@ module Maintenance
       return { 'by_tag' => {}, 'summary' => summary } unless eligible
       lower = model['baseline_core'].take(2)
       unresolved_targets = rows.select { |row| model['unresolved_published_tags'].key?(row['name']) }.to_h { |row| [row['peeled_sha'] || row['object_sha'], true] }
-      witnesses = rows.filter_map do |row|
-        value = row['name'].delete_prefix('v')
-        value = build_version(row['name']) unless strict?(value)
-        next unless value
-        row.merge('version_lead' => value, 'namespace' => core(value).take(2))
-      end.group_by { |row| row['peeled_sha'] || row['object_sha'] }.transform_values do |members|
+      witnesses = rows.filter_map { |row| witness(row, model) }.group_by { |row| row['peeled_sha'] || row['object_sha'] }.transform_values do |members|
         sorted = members.sort_by { |row| row['name'] }
         { 'count' => sorted.size, 'sha256' => Maintenance.digest(sorted), 'namespaces' => sorted.map { |row| row['namespace'] }.uniq.sort,
           'examples' => sorted.take(MAX_PROOFS) }

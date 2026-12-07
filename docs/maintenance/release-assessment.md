@@ -581,6 +581,34 @@ publication dates/notes, canonical commit/artifact identity, candidate release,
 compatibility, adoption or retirement authority. Inferred aliases are never added
 to canonical source-binding groups. Existing tag accounting remains exact.
 
+Exact published historical short-name correspondences can additionally supply
+major/minor target witnesses. Their publication-record hash, short-name proof
+hash and `published_short_namespace` kind remain explicit; the witness emits no
+invented full version. This does not promote the short name into canonical
+publication/source binding.
+
+A separate bounded layer calibrates eight declared historical grammars: short
+build labels; milestone/dotted IDE, beta/qualified IDE, milestone/qualified IDE,
+RC/qualified IDE, numeric-directory IDE, short-milestone IDE and IDEA-prefix forms.
+Each model is scoped to one grammar and exact older major/minor namespace and
+requires direct proofs at two distinct advertised targets. Multiple aliases or
+annotations of one peeled/direct target count once. Examples are selected from
+distinct targets, with full proof and membership hashes retained.
+
+At most 16 eligible models and the existing four examples per list are emitted;
+model overflow refuses all family credit and records an explicit catalog gap.
+Unsupported grammars, unproven namespaces, current/newer namespaces, known-target
+namespace conflicts and unresolved-publication targets remain blocked. Family
+inference cannot override stronger direct evidence. Models bind repository,
+baseline, inventory, underlying source-alias evidence and both interpreters.
+
+Direct-target and family classifications are disjoint historical accounting
+buckets. The new layer adds no provider request, schedule, scope expansion or
+readiness exception. It grants naming inference only, with no canonical release,
+artifact/commit, compatibility, adoption or retirement authority. Packet bounds
+and compact JSON retain limits, model/proof hashes and complete membership hashes;
+raw inventories and detailed replay outputs remain ignored.
+
 Selected Maven-coordinate checks, actual-code and security/provenance stages and
 meaningful native qualification retain their existing roles. Canonical published
 releases additionally require the source binding below. Unknown metadata keeps

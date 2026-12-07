@@ -72,6 +72,7 @@ module Maintenance
         'adoption_authorized' => false, 'retirement_authorized' => false, 'pr_creation_authorized' => false,
         'assessment_prerequisite_complete' => false, 'catalogs' => {}, 'assessments' => [], 'gaps' => [] }
       report['bounds']['authority_documents'] = AssessmentAuthorityDocuments.limits
+      report['bounds']['historical_namespace_families'] = AssessmentHistoricalFamilies.limits
       pins = declarations(source)
       scope = { 'adapter' => 'local-release-assessment-v1', 'tuple_sha256' => Maintenance.digest(pins),
         'policy_sha256' => report['policy_sha256'], 'channel' => ENV.fetch('MOBI_WATCH_SCOPE', 'local') }
