@@ -339,6 +339,82 @@ module ReleaseAssessmentTest
     assert(group['inventory_sha256'] == Digest::SHA256.hexdigest(raw) && group['per_version_assessment_complete'] == false)
     assert(inventory['historical_versions'] + inventory['newer_versions'] + inventory['unrecognized_tags'] + group['count'] == names.size)
   end
+  def self.numbered_build_catalog(refs, records: [], pages: nil)
+    baseline = kotlin_record('v2.5.0-RC', 'Kotlin 2.5.0-RC', 99)
+    seed = if pages
+      transport = Object.new
+      transport.define_singleton_method(:get) { |_url| pages }
+      Maintenance::AssessmentCatalog.collect(transport, 'JetBrains/kotlin', '2.5.0-RC', now: NOW, pages: 1)
+    else
+      kotlin_catalog(name_proofs + records)
+    end
+    raw = ([['v2.5.0-RC', 'a']] + refs).map do |name, object, peeled|
+      "#{object * 40}\trefs/tags/#{name}\n" + (peeled ? "#{peeled * 40}\trefs/tags/#{name}^{}\n" : '')
+    end.join
+    http = Object.new
+    http.define_singleton_method(:tag_refs) { |_repo| raw }
+    value = Maintenance::AssessmentCatalog.channels(http, 'JetBrains/kotlin', '2.5.0-RC', seed)
+    inventory = value.fetch('tag_inventory')
+    assert(inventory['historical_versions'] + inventory['newer_versions'] + inventory['unrecognized_tags'] +
+      inventory.fetch('publication_source_alias_tags') + inventory['blocked_build_group']['count'] == inventory['tag_count'])
+    [value, baseline, raw]
+  end
+
+  test('numbered builds bind to the exact baseline or canonical publication with source-only authority') do
+    publication = kotlin_record('v2.6.0-Beta2', 'Kotlin 2.6.0-Beta2', 17)
+    releases = [['v2.6.0-Beta2', 'b', 'c'], ['build-2.6.0-beta2-release-24', 'd', 'c'], ['build-2.5.0-RC-10', 'a']]
+    result, baseline, raw = numbered_build_catalog(releases, records: [publication])
+    inventory = result.fetch('tag_inventory')
+    binding = inventory.fetch('publication_source_aliases')
+    assert(inventory['publication_source_alias_tags'] == 2 && inventory['blocked_build_group']['count'].zero?)
+    assert(binding['inventory_sha256'] == Digest::SHA256.hexdigest(raw) && binding['authority'] == 'shared_advertised_source_only')
+    assert(binding['examples'].map { |p| p['publication_sha256'] } == [Maintenance.digest(baseline), Maintenance.digest(publication)])
+    assert(binding['examples'].all? { |p| !p.key?('published_at') && !p.key?('notes_sha256') })
+    assert(result['releases'].map { |r| r['tag'] } == [publication['tag_name']])
+    assert(result['releases'][0].dig('source_identity','aliases').map { |a| a['name'] } == [publication['tag_name']])
+    assert(binding['examples'][0]['published_source_identity_sha256'] == Maintenance.digest(result['baseline_source_identity']))
+    assert(binding['examples'][1]['published_source_identity_sha256'] == Maintenance.digest(result['releases'][0]['source_identity']))
+  end
+
+  test('numbered build spelling and peeled target must both match') do
+    bad = [['build-2.5.0-RC-20', 'a', 'b'], ['build-2.5.0-Beta2-20', 'a'], ['build-2.5.0-dev-20', 'a'],
+      ['build-2.5.0-RC', 'a'], ['build-2.5.0-RC-release-20-extra', 'a']]
+    result, = numbered_build_catalog(bad)
+    assert(result.dig('tag_inventory', 'publication_source_alias_tags').zero?)
+    assert(result.dig('tag_inventory', 'blocked_build_group', 'count') == bad.size)
+  end
+
+  test('competing canonical versions, conflicting aliases and unresolved published targets veto correspondence') do
+    build = ['build-2.5.0-RC-20', 'a']
+    [['v2.5.0-Beta2', 'a'], ['2.5.0-RC', 'c']].each do |other|
+      result, = numbered_build_catalog([build, other])
+      assert(result.dig('tag_inventory', 'publication_source_alias_tags').zero? && result.dig('tag_inventory', 'blocked_build_group', 'count') == 1)
+    end
+    conflict = kotlin_record('unresolved-name', 'Different', 35)
+    result, = numbered_build_catalog([build, ['unresolved-name', 'a']], records: [conflict])
+    assert(result.dig('tag_inventory', 'publication_source_alias_tags').zero?)
+  end
+
+  test('incomplete catalog pages, reused publication IDs and unvalidated titles do not qualify numbered tags') do
+    build = ['build-2.5.0-RC-20', 'a']
+    baseline = kotlin_record('v2.5.0-RC', 'Kotlin 2.5.0-RC', 99)
+    result, = numbered_build_catalog([build], pages: [baseline, *name_proofs, *Array.new(97, baseline)])
+    assert(result['gaps'].include?('release_catalog_page_limit') && result.dig('tag_inventory', 'publication_source_alias_tags').zero?)
+    result, = numbered_build_catalog([build], records: [kotlin_record('unresolved-name', 'Different', 99)])
+    assert(result.dig('tag_inventory', 'publication_source_alias_tags').zero?)
+    result, = numbered_build_catalog([build], records: [baseline.merge('name' => 'Kotlin 2.6.0')])
+    assert(result.dig('tag_inventory', 'publication_source_alias_tags').zero?)
+  end
+
+  test('numbered build evidence hashes complete dense membership and limits report examples') do
+    builds = Array.new(500) { |i| ["build-2.5.0-RC-#{i}", 'a'] }
+    first, = numbered_build_catalog(builds)
+    second, = numbered_build_catalog(builds.drop(1))
+    evidence = first.dig('tag_inventory','publication_source_aliases')
+    assert(evidence['count'] == 500 && evidence['examples'].size <= 4 && JSON.generate(evidence).bytesize < 8 * 1024)
+    assert(evidence['membership_sha256'] != second.dig('tag_inventory','publication_source_aliases','membership_sha256'))
+  end
+
   test('contradictory or inconsistently repeated published names cannot be hidden by a family rule') do
     conflict = kotlin_record('build-1.6.0', 'Kotlin 3.0.0', 3)
     seed = kotlin_catalog(name_proofs + [conflict])

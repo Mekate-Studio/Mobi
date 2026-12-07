@@ -1,5 +1,10 @@
 # Quality and dependency maintenance
 
+The [numbered build result](evidence/2026-12-07-numbered-build-source-aliases.md)
+corroborates 14 Kotlin build tags against the advertised targets of existing
+publications. Both native phases, packet verification and cleanup passed.
+MNT-01 still has 3,867 unbound build tags and unresolved publication identities.
+
 The [historical tag family result](evidence/2026-12-07-historical-tag-families.md)
 reduces unknown Kotlin tags from 1,156 to 274 through publication witnesses and
 independently corroborated naming models. Both native phases, packet verification
