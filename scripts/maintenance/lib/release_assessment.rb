@@ -6,6 +6,7 @@ require_relative 'assessment_source_formats'
 require_relative 'assessment_release_names'
 require_relative 'assessment_historical_families'
 require_relative 'assessment_release_identity'
+require_relative 'assessment_build_publications'
 require_relative '../adapters/kotlin_watch'
 require 'cgi'
 require 'rubygems/version'
@@ -213,8 +214,9 @@ module Maintenance
         { 'state' => 'incomplete', 'gaps' => ['baseline_publication_identity_invalid'] }
       end
       gaps.concat(baseline_publication.fetch('gaps', [])) if baseline_publication
+      build_publications = complete ? AssessmentBuildPublications.publications(rows, repository, baseline, now, ambiguous) : {}
       { 'state' => gaps.empty? ? 'collected' : 'incomplete', 'baseline' => baseline, 'baseline_tag' => baseline_row && baseline_row['tag_name'], 'baseline_published_at' => baseline_row && baseline_row['published_at'], 'repository' => repository,
-        'baseline_publication' => baseline_publication, 'name_interpretation' => names,
+        'baseline_publication' => baseline_publication, 'name_interpretation' => names, 'build_publication_witnesses' => build_publications,
         'releases' => releases.uniq { |r| r['tag'] }.sort_by { |r| Gem::Version.new(r['version'].downcase) }, 'gaps' => gaps.uniq }
     rescue Failure, KeyError, ArgumentError, TypeError => error
       { 'state' => 'incomplete', 'baseline' => baseline, 'repository' => repository, 'releases' => [], 'gaps' => [error.message] }
@@ -256,6 +258,10 @@ module Maintenance
     # and the actual Maven coordinates; absent notes/dates remain blockers,
     # rather than being invented from tag order or an artifact's fetch time.
     def channels(http, repository, baseline, catalog, maven: [])
+      # Witnesses are intermediate data from collect. The packet carries only
+      # the input digest and a compact summary of the proofs that matched.
+      catalog = catalog.dup
+      build_publications = catalog.delete('build_publication_witnesses') || {}
       known = catalog.fetch('releases').to_h { |row| [row['version'].downcase, row.dup] }
       lower = Gem::Version.new(version(baseline).downcase)
       gaps = catalog.fetch('gaps').dup
@@ -268,6 +274,7 @@ module Maintenance
       inventory.merge!('state' => 'collected', 'sha256' => Digest::SHA256.hexdigest(raw), 'bytes' => raw.bytesize,
         'tag_count' => rows.size, 'advertised_records' => raw.lines.size, 'unrecognized_tags' => 0,
         'historical_versions' => 0, 'newer_versions' => 0, 'historical_name_tags' => 0, 'historical_source_alias_tags' => 0, 'historical_namespace_family_tags' => 0,
+        'publication_source_alias_tags' => 0,
         'blocked_build_group' => { 'state' => 'not_observed', 'count' => 0, 'same_core_count' => 0, 'newer_core_count' => 0,
           'inventory_sha256' => Digest::SHA256.hexdigest(raw), 'per_version_assessment_complete' => false }, 'annotated_tags' => rows.count { |tag| tag['peeled_sha'] })
       interpretation = AssessmentHistoricalFamilies.collect(rows, names, repository, baseline, inventory['sha256'])
@@ -275,6 +282,9 @@ module Maintenance
       inventory['historical_source_aliases'] = aliases['summary']
       inventory['historical_namespace_families'] = families['summary']
       gaps.concat(families['summary']['gaps'])
+      groups = AssessmentReleaseIdentity.tag_groups(rows)
+      publication_aliases = AssessmentBuildPublications.collect(rows, names, repository, baseline, inventory['sha256'], groups, build_publications)
+      inventory['publication_source_aliases'] = publication_aliases['summary']
       rows.each do |tag|
         begin
           value = version(tag['name'])
@@ -284,6 +294,10 @@ module Maintenance
             inventory['historical_versions'] += 1; inventory['historical_name_tags'] += 1
             next
           elsif %i[same_core_build newer_core_build].include?(disposition)
+            if publication_aliases['by_tag'].key?(tag['name'])
+              inventory['publication_source_alias_tags'] += 1
+              next
+            end
             # Keep all raw members bound to the inventory. No inferred name may
             # inherit another tag's notes/date or enter candidate qualification.
             group = inventory['blocked_build_group']; group['state'] = 'blocked'; group['count'] += 1
@@ -317,7 +331,8 @@ module Maintenance
           'url' => "https://github.com/#{repository}/tree/#{CGI.escape(tag['name'])}",
           'gaps' => ['official_release_notes_and_publication_date_unavailable'] }
       end
-      accounted = inventory['historical_versions'] + inventory['newer_versions'] + inventory['unrecognized_tags'] + inventory['blocked_build_group']['count']
+      accounted = inventory['historical_versions'] + inventory['newer_versions'] + inventory['unrecognized_tags'] +
+        inventory['publication_source_alias_tags'] + inventory['blocked_build_group']['count']
       raise Failure, 'tag_interpretation_accounting_mismatch' unless accounted == inventory['tag_count']
       maven.each do |spec|
         coordinate = spec.is_a?(Hash) ? spec.fetch('coordinate') : spec
@@ -345,7 +360,6 @@ module Maintenance
           end
         end
       end
-      groups = AssessmentReleaseIdentity.tag_groups(rows)
       baseline_identity = AssessmentReleaseIdentity.bind(repository, baseline, catalog['baseline_tag'],
         catalog['baseline_publication'], groups, inventory['sha256'])
       gaps.concat(baseline_identity['gaps'])

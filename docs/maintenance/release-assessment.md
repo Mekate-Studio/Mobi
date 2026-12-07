@@ -609,6 +609,20 @@ artifact/commit, compatibility, adoption or retirement authority. Packet bounds
 and compact JSON retain limits, model/proof hashes and complete membership hashes;
 raw inventories and detailed replay outputs remain ignored.
 
+When complete official publication pages are available, a numbered Kotlin
+`build-<version>[-release]-<number>` tag can corroborate an already published
+source. The full stable, Beta or RC version spelling must match a canonical
+publication with an exact title, date and notes. Both tags must advertise the
+same peeled or direct object. Canonical alias conflicts, other canonical
+versions at the same target and unresolved publications veto correspondence.
+
+The inventory counts these aliases separately from canonical and historical
+tags and from unbound build leads. It retains the full membership digest,
+publication and source proof digests, and at most four examples. These entries
+carry shared advertised source evidence only. The canonical publication is
+still the entry used for candidate and interval selection, and its independent
+commit check remains required. The join uses existing catalog acquisitions.
+
 Selected Maven-coordinate checks, actual-code and security/provenance stages and
 meaningful native qualification retain their existing roles. Canonical published
 releases additionally require the source binding below. Unknown metadata keeps

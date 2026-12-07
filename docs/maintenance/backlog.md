@@ -25,11 +25,10 @@ history below; completed implementation slices do not establish complete workflo
 coverage or a meaningful completion percentage.
 
 1. MNT-01: complete official catalog/publication and interval identity coverage.
-   The [historical tag family result](evidence/2026-12-07-historical-tag-families.md)
-   reduces unknown Kotlin tags from 1,156 to 274 with complete tag accounting.
-   Both native phases and packet verification passed. Remaining unknown names,
-   publication and build bindings, and Toolchain identities keep MNT-01 and the
-   automated prerequisite incomplete.
+   The [numbered build result](evidence/2026-12-07-numbered-build-source-aliases.md)
+   corroborates 14 tags with complete accounting and passing native phases.
+   Remaining unbound build tags, unknown names, unresolved published records
+   and Toolchain identities keep MNT-01 and the automated prerequisite incomplete.
 2. MNT-02/03: complete selected-input/byte provenance and paired security/provider
    coverage through cohesive, bounded implementation increments.
 3. MNT-04: implement and prove exact-packet human approval, drift-safe application
