@@ -7,6 +7,7 @@ require_relative 'assessment_release_names'
 require_relative 'assessment_historical_families'
 require_relative 'assessment_release_identity'
 require_relative 'assessment_build_publications'
+require_relative 'assessment_kotlin_listings'
 require_relative '../adapters/kotlin_watch'
 require 'cgi'
 require 'rubygems/version'
@@ -214,9 +215,14 @@ module Maintenance
         { 'state' => 'incomplete', 'gaps' => ['baseline_publication_identity_invalid'] }
       end
       gaps.concat(baseline_publication.fetch('gaps', [])) if baseline_publication
+      if repository == AssessmentReleaseNames::REPOSITORY
+        tags = rows.select { |row| row['draft'] == false }.map { |row| row['tag_name'] }
+        valid = tags.all? { |tag| tag.is_a?(String) && !tag.empty? && tag.bytesize <= 1024 }
+        listing = { 'complete' => complete && valid, 'tags' => tags.grep(String).uniq.sort }
+      end
       build_publications = complete ? AssessmentBuildPublications.publications(rows, repository, baseline, now, ambiguous) : {}
       { 'state' => gaps.empty? ? 'collected' : 'incomplete', 'baseline' => baseline, 'baseline_tag' => baseline_row && baseline_row['tag_name'], 'baseline_published_at' => baseline_row && baseline_row['published_at'], 'repository' => repository,
-        'baseline_publication' => baseline_publication, 'name_interpretation' => names, 'build_publication_witnesses' => build_publications,
+        'baseline_publication' => baseline_publication, 'name_interpretation' => names, 'build_publication_witnesses' => build_publications, 'github_listing_input' => listing,
         'releases' => releases.uniq { |r| r['tag'] }.sort_by { |r| Gem::Version.new(r['version'].downcase) }, 'gaps' => gaps.uniq }
     rescue Failure, KeyError, ArgumentError, TypeError => error
       { 'state' => 'incomplete', 'baseline' => baseline, 'repository' => repository, 'releases' => [], 'gaps' => [error.message] }
@@ -257,11 +263,12 @@ module Maintenance
     # Releases omit unpublished-to-GitHub prereleases. Cross-check official tags
     # and the actual Maven coordinates; absent notes/dates remain blockers,
     # rather than being invented from tag order or an artifact's fetch time.
-    def channels(http, repository, baseline, catalog, maven: [])
+    def channels(http, repository, baseline, catalog, maven: [], kotlin_tuple: false)
       # Witnesses are intermediate data from collect. The packet carries only
       # the input digest and a compact summary of the proofs that matched.
       catalog = catalog.dup
       build_publications = catalog.delete('build_publication_witnesses') || {}
+      github_listing = catalog.delete('github_listing_input')
       known = catalog.fetch('releases').to_h { |row| [row['version'].downcase, row.dup] }
       lower = Gem::Version.new(version(baseline).downcase)
       gaps = catalog.fetch('gaps').dup
@@ -285,6 +292,8 @@ module Maintenance
       groups = AssessmentReleaseIdentity.tag_groups(rows)
       publication_aliases = AssessmentBuildPublications.collect(rows, names, repository, baseline, inventory['sha256'], groups, build_publications)
       inventory['publication_source_aliases'] = publication_aliases['summary']
+      listings = AssessmentKotlinListings.new(repository, github_listing) if kotlin_tuple
+      blocked_builds = []
       rows.each do |tag|
         begin
           value = version(tag['name'])
@@ -303,6 +312,7 @@ module Maintenance
             group = inventory['blocked_build_group']; group['state'] = 'blocked'; group['count'] += 1
             group[disposition == :same_core_build ? 'same_core_count' : 'newer_core_count'] += 1
             gaps << 'build_tag_publication_binding_unproven'
+            blocked_builds << tag if listings
             next
           end
           if aliases['by_tag'].key?(tag['name'])
@@ -334,31 +344,53 @@ module Maintenance
       accounted = inventory['historical_versions'] + inventory['newer_versions'] + inventory['unrecognized_tags'] +
         inventory['publication_source_alias_tags'] + inventory['blocked_build_group']['count']
       raise Failure, 'tag_interpretation_accounting_mismatch' unless accounted == inventory['tag_count']
+      maven = AssessmentKotlinListings::COORDINATES if listings
+      maven_index = listings ? known.values.to_h { |release| [release.fetch('version'), release] } : known
       maven.each do |spec|
-        coordinate = spec.is_a?(Hash) ? spec.fetch('coordinate') : spec
-        group, artifact = coordinate.split(':', 2)
-        root = (spec.is_a?(Hash) ? spec.fetch('registry') : ENV.fetch('KOTLIN_DEFAULT_MAVEN_CENTRAL_URL', 'https://repo.maven.apache.org/maven2')).delete_suffix('/')
-        url = root + '/' + group.tr('.', '/') + '/' + artifact + '/maven-metadata.xml'
-        body = http.get(url, json: false)
-        raise Failure, 'unsafe_maven_metadata_document' if body.match?(/<!DOCTYPE|<!ENTITY/i)
-        document = REXML::Document.new(body)
-        raise Failure, 'maven_metadata_coordinate_mismatch' unless document.elements['metadata/groupId']&.text == group && document.elements['metadata/artifactId']&.text == artifact
-        versions = document.get_elements('metadata/versioning/versions/version').map(&:text)
-        raise Failure, 'missing_maven_versions' if versions.empty?
-        gaps << 'maven_version_count_limit' if versions.size > MAX_MAVEN_VERSIONS
-        references << { 'coordinate' => coordinate, 'url' => url, 'sha256' => Digest::SHA256.hexdigest(body) }
-        versions.take(MAX_MAVEN_VERSIONS).each do |text|
-          value = version(text)
-          next unless Gem::Version.new(value.downcase) > lower
-          key = value.downcase
-          if known[key]
-            (known[key]['maven_coordinates'] ||= []) << coordinate
-          else
-            known[key] = { 'version' => value, 'tag' => nil, 'channel' => value.include?('-') ? 'prerelease' : 'stable',
-              'published_at' => nil, 'url' => url, 'maven_coordinates' => [coordinate],
-              'gaps' => ['maven_version_official_release_tag_notes_and_date_unavailable'] }
+        reference = maven_reference(spec)
+        begin
+          versions, count, sha = maven_versions(http, reference)
+          reference['sha256'] = sha
+          references << reference
+          capped = count > MAX_MAVEN_VERSIONS
+          reason = capped ? 'maven_version_count_limit' : nil
+          gaps << reason if reason
+          listings&.capture(reference, versions, reason: reason)
+          versions.each do |text|
+            begin
+              raise Failure, 'unrecognized_maven_version' if listings && !AssessmentReleaseNames.strict?(text)
+              value = version(text)
+            rescue Failure
+              raise unless listings
+              # Keep the exact Maven token in listing evidence. It lacks a
+              # supported canonical version interpretation for release selection.
+              gaps << 'unrecognized_maven_version'
+              next
+            end
+            next unless Gem::Version.new(value.downcase) > lower
+            key = listings ? value : value.downcase
+            if (release = maven_index[key])
+              release['maven_coordinates'] = Array(release['maven_coordinates']) | [reference['coordinate']]
+            else
+              release = { 'version' => value, 'tag' => nil, 'channel' => value.include?('-') ? 'prerelease' : 'stable',
+                'published_at' => nil, 'url' => reference['url'], 'maven_coordinates' => [reference['coordinate']],
+                'gaps' => ['maven_version_official_release_tag_notes_and_date_unavailable'] }
+              maven_index[key] = release
+              # Kotlin Maven case variants have distinct paths, even when the
+              # existing comparator places them at the same release position.
+              known['maven:' + key] = release if listings
+            end
           end
+        rescue Failure, REXML::ParseException => error
+          raise unless listings
+          reason = error.is_a?(Failure) ? error.message : 'malformed_maven_metadata'
+          gaps << reason
+          listings.capture(reference, [], reason: reason)
         end
+      end
+      if listings
+        catalog['kotlin_tuple_publication'] = listings.apply(known, baseline, gaps)
+        inventory['blocked_build_group']['listing_coverage'] = listings.build_coverage(blocked_builds, inventory['sha256'])
       end
       baseline_identity = AssessmentReleaseIdentity.bind(repository, baseline, catalog['baseline_tag'],
         catalog['baseline_publication'], groups, inventory['sha256'])
@@ -372,12 +404,35 @@ module Maintenance
       end
       catalog.merge('state' => gaps.empty? ? 'collected' : 'incomplete', 'gaps' => gaps.uniq,
         'baseline_source_identity' => baseline_identity,
-        'tag_inventory' => inventory, 'maven_metadata' => references, 'channels_cross_checked' => true,
+        'tag_inventory' => inventory, 'maven_metadata' => references, 'channels_cross_checked' => listings ? listings.complete? : true,
         'releases' => known.values.sort_by { |row| Gem::Version.new(row['version'].downcase) })
     rescue Failure, KeyError, TypeError, ArgumentError, NoMethodError, REXML::ParseException => error
       catalog.merge('state' => 'incomplete', 'gaps' => (gaps + [error.is_a?(Failure) ? error.message : 'malformed_channel_catalog']).uniq,
         'tag_inventory' => inventory, 'maven_metadata' => references, 'channels_cross_checked' => false,
         'releases' => known.values.sort_by { |row| Gem::Version.new(row['version'].downcase) })
+    end
+
+    def maven_reference(spec)
+      coordinate = spec.is_a?(Hash) ? spec.fetch('coordinate') : spec
+      group, artifact = coordinate.split(':', 2)
+      root = (spec.is_a?(Hash) ? spec.fetch('registry') : ENV.fetch('KOTLIN_DEFAULT_MAVEN_CENTRAL_URL', 'https://repo.maven.apache.org/maven2')).delete_suffix('/')
+      { 'coordinate' => coordinate, 'url' => root + '/' + group.tr('.', '/') + '/' + artifact + '/maven-metadata.xml' }
+    end
+
+    def maven_versions(http, reference)
+      group, artifact = reference.fetch('coordinate').split(':', 2)
+      body = http.get(reference.fetch('url'), json: false)
+      raise Failure, 'malformed_maven_metadata' unless body.is_a?(String)
+      raise Failure, 'unsafe_maven_metadata_document' if body.match?(/<!DOCTYPE|<!ENTITY/i)
+      document = REXML::Document.new(body)
+      unless document.get_elements('metadata/groupId').map(&:text) == [group] && document.get_elements('metadata/artifactId').map(&:text) == [artifact]
+        raise Failure, 'maven_metadata_coordinate_mismatch'
+      end
+      lists = document.get_elements('metadata/versioning/versions')
+      raise Failure, 'malformed_maven_metadata' unless lists.size == 1
+      versions = lists.first.get_elements('version').map(&:text)
+      raise Failure, 'missing_maven_versions' if versions.empty? || versions.any? { |text| text.nil? || text.strip.empty? }
+      [versions.take(MAX_MAVEN_VERSIONS), versions.size, Digest::SHA256.hexdigest(body)]
     end
 
     def interval(http, repository, baseline, release, baseline_identity: nil, git_fallback: nil)

@@ -1,5 +1,11 @@
 # Quality and dependency maintenance
 
+The [Kotlin tuple listing result](evidence/2026-12-08-kotlin-tuple-listings.md)
+checks all three coordinated Maven artifacts and separates an absent listing
+from unavailable coverage. It accounts for 3,909 unbound build tags absent
+from the checked listings. Publication identity and security still block
+completion. The native phases and packet verification passed.
+
 The [numbered build result](evidence/2026-12-07-numbered-build-source-aliases.md)
 corroborates 14 Kotlin build tags against the advertised targets of existing
 publications. Both native phases, packet verification and cleanup passed.

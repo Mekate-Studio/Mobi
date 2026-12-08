@@ -38,10 +38,10 @@ Next cohesive increment: resolve catalog/publication identity blockers in the
 retained official evidence model, then run the full automation. Do not fetch or
 interpret candidate evidence manually while the prerequisite is open.
 
-The [numbered build result](evidence/2026-12-07-numbered-build-source-aliases.md)
-corroborates 14 tags with complete accounting and passing native phases.
-MNT-01 remains incomplete with 3,867 unbound Kotlin build tags, 274 unknown
-tags, three unresolved published records and Toolchain identity gaps.
+The [Kotlin tuple listing result](evidence/2026-12-08-kotlin-tuple-listings.md)
+confirms all three artifact listings and quantifies the remaining Kotlin build
+leads. MNT-01 remains incomplete with 3,909 unbound build tags, 274 unknown tags,
+three unresolved published records and Toolchain identity gaps.
 
 ## MNT-02
 

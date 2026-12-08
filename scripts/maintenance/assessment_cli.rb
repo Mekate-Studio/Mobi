@@ -99,9 +99,8 @@ module Maintenance
         report['catalogs'][name] = if pins[name]
           catalog = AssessmentCatalog.collect(http, repository, pins[name], now: @now)
           coordinates = { 'toolchain' => [{ 'coordinate' => 'org.jetbrains.kotlin:kotlin-cli', 'registry' => 'https://packages.jetbrains.team/maven/p/amper/amper' }],
-            'kotlin' => ['org.jetbrains.kotlin:swift-export-embeddable'],
             'metro' => %w[dev.zacsweers.metro:runtime dev.zacsweers.metro:compiler] }.fetch(name, [])
-          AssessmentCatalog.channels(http, repository, pins[name], catalog, maven: coordinates)
+          AssessmentCatalog.channels(http, repository, pins[name], catalog, maven: coordinates, kotlin_tuple: name == 'kotlin')
         else
           { 'state' => 'incomplete', 'repository' => repository, 'releases' => [], 'gaps' => ['current_declaration_missing_or_ambiguous'] }
         end
@@ -234,6 +233,11 @@ module Maintenance
       visible.each do |row|
         decision = row['decision'] || { 'recommendation' => 'running', 'reason' => 'assessment_in_progress' }
         lines << '| ' + [row['component'], row.dig('release', 'version'), decision['recommendation'], decision['reason']].join(' | ') + ' |'
+      end
+      coverage = report.dig('catalogs', 'kotlin', 'tag_inventory', 'blocked_build_group', 'listing_coverage', 'counts')
+      if coverage
+        lines += ['', "Unbound Kotlin build tags in checked listings: #{coverage.fetch(AssessmentKotlinListings::LISTED)} listed, " +
+          "#{coverage.fetch(AssessmentKotlinListings::UNLISTED)} absent from checked sources, #{coverage.fetch(AssessmentKotlinListings::UNAVAILABLE)} without complete coverage."]
       end
       omitted = report['assessments'].size - visible.size
       lines << '' << "#{omitted} additional version decisions are retained in report.json." if omitted.positive?

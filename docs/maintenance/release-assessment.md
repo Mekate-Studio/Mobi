@@ -117,8 +117,9 @@ candidate infrastructure failure cannot become a semantic regression/rejection.
 The current declared Toolchain, Kotlin exporter, Metro, TCA, Clocks and
 Concurrency Extras are read from actual source and Swift locks. GitHub releases
 and tags include stable and all recognized prerelease labels. Maven metadata is
-cross-checked for the actual Toolchain publication, exporter and Metro coordinates. Versions without
-official release notes, source tags or publication dates remain visible with
+cross-checked for the actual Toolchain publication, the three Kotlin tuple
+coordinates and both Metro coordinates. Versions without official release
+notes, source tags or publication dates remain visible with
 explicit gaps; fetch time is never substituted for publication time. Truncated
 catalogs cannot mean no updates. Unpublished nightlies and other dependency
 families are outside this bounded provider scope.
@@ -622,6 +623,18 @@ publication and source proof digests, and at most four examples. These entries
 carry shared advertised source evidence only. The canonical publication is
 still the entry used for candidate and interval selection, and its independent
 commit check remains required. The join uses existing catalog acquisitions.
+
+Kotlin checks the exact Maven version spelling for the exporter, native
+utilities and compiler artifacts it prepares together. A listing from any of
+these coordinates can add a version lead. A coordinated candidate needs all
+three exact listings before native qualification. Missing, malformed and
+capped metadata preserve available sibling evidence and explicit gaps.
+
+The blocked build group additionally reports exact GitHub release tag and Maven
+version listing counts. An absence applies only to the complete checked sources,
+while uncollected or truncated sources leave coverage unavailable. The report
+binds these counts to the captured inventory, source digests and complete
+membership hash. Listing evidence alone keeps the existing source binding gap.
 
 Selected Maven-coordinate checks, actual-code and security/provenance stages and
 meaningful native qualification retain their existing roles. Canonical published
