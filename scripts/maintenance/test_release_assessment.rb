@@ -560,6 +560,99 @@ module ReleaseAssessmentTest
     bounded = Maintenance::AssessmentCatalog.channels(http, 'example/owner', '1.0.0', seed, maven: ['example:api'])
     assert(bounded['state'] == 'incomplete' && bounded['gaps'].include?('maven_version_count_limit') && bounded['releases'].size == 4000)
   end
+  def self.kotlin_listing_catalog(metadata: {}, builds: [], releases: [], full_page: false)
+    catalog = Maintenance::AssessmentCatalog
+    coordinates = Maintenance::AssessmentKotlinListings::COORDINATES
+    baseline = '2.5.0-RC'
+    base = kotlin_record('v' + baseline, 'Kotlin ' + baseline, 99)
+    newer = kotlin_record('v2.6.0-RC', 'Kotlin 2.6.0-RC', 98)
+    rows = [base, newer, *name_proofs, *releases]
+    rows = rows + Array.new(100 - rows.size, base) if full_page
+    http = Object.new
+    requests = []
+    http.define_singleton_method(:get) do |url, **_options|
+      requests << url
+      next rows if url.include?('/releases?')
+      artifact = url.split('/')[-2]
+      values = metadata.fetch(artifact, [baseline, '2.6.0-RC'])
+      raise Maintenance::Failure, 'provider_http_404' if values.nil?
+      next values if values.is_a?(String)
+      '<metadata><groupId>org.jetbrains.kotlin</groupId><artifactId>' + artifact + '</artifactId><versioning><versions>' +
+        values.map { |value| '<version>' + value + '</version>' }.join + '</versions></versioning></metadata>'
+    end
+    raw = ([base['tag_name'], newer['tag_name']] + builds).map { |name| 'a' * 40 + "\trefs/tags/#{name}\n" }.join
+    http.define_singleton_method(:tag_refs) { |_repo| raw }
+    seed = catalog.collect(http, 'JetBrains/kotlin', baseline, now: NOW, pages: 1)
+    result = catalog.channels(http, 'JetBrains/kotlin', baseline, seed, kotlin_tuple: true)
+    assert(requests.grep(/maven-metadata/).map { |url| 'org.jetbrains.kotlin:' + url.split('/')[-2] } == coordinates)
+    assert(!result.key?('github_listing_input'))
+    [result, raw]
+  end
+
+  test('all three exact Kotlin coordinates retain baseline and canonical candidate listing') do
+    value, = kotlin_listing_catalog
+    candidate = value.fetch('releases').find { |r| r['version'] == '2.6.0-RC' }
+    coordinates = Maintenance::AssessmentKotlinListings::COORDINATES
+    assert(value['channels_cross_checked'] && value.dig('kotlin_tuple_publication','baseline','state') == 'listed')
+    assert(candidate.dig('kotlin_tuple_listing','coordinates') == coordinates.to_h { |key| [key,'listed'] })
+    assert(candidate['gaps'].empty? && candidate.dig('source_identity','state') == 'advertised')
+  end
+
+  test('companion-only and case-distinct Maven versions remain visible and incomplete') do
+    value, = kotlin_listing_catalog(metadata: { 'kotlin-compiler-embeddable' => %w[2.5.0-RC 2.6.0-rc 2.7.0-dev-10] })
+    releases = value.fetch('releases').to_h { |r| [r['version'],r] }
+    assert(releases.keys.sort == %w[2.6.0-RC 2.6.0-rc 2.7.0-dev-10])
+    assert(releases['2.6.0-RC'].dig('kotlin_tuple_listing','coordinates','org.jetbrains.kotlin:kotlin-compiler-embeddable') == 'not_listed_in_checked_sources')
+    assert(releases['2.6.0-RC']['gaps'].include?('kotlin_candidate_tuple_publication_unproven'))
+    assert(releases['2.6.0-rc'].dig('kotlin_tuple_listing','coordinates','org.jetbrains.kotlin:kotlin-compiler-embeddable') == 'listed')
+    assert(releases['2.7.0-dev-10']['published_at'].nil? && releases['2.7.0-dev-10']['tag'].nil?)
+  end
+
+  test('build listing coverage counts exact GitHub and Maven hits and scopes complete absences') do
+    build_names = %w[build-2.6.0-RC build-2.6.0-dev-1 build-2.6.0-dev-2]
+    value, raw = kotlin_listing_catalog(builds: build_names, metadata: { 'kotlin-native-utils' => %w[2.5.0-RC 2.6.0-RC 2.6.0-dev-1] })
+    group = value.dig('tag_inventory','blocked_build_group')
+    coverage = group.fetch('listing_coverage')
+    assert(group['count'] == 3 && coverage['counts'] == {'listed'=>2,'not_listed_in_checked_sources'=>1,'coverage_unavailable'=>0})
+    assert(coverage['inventory_sha256'] == Digest::SHA256.hexdigest(raw))
+    assert(coverage['examples'].first['github_release_tags'] == ['v2.6.0-RC'])
+    assert(coverage['examples'][1]['maven_coordinates'] == ['org.jetbrains.kotlin:kotlin-native-utils'])
+    assert(!value['releases'].any? { |r| build_names.include?(r['tag']) })
+    ref = value.dig('kotlin_tuple_publication','maven_sources').find { |r| r['coordinate'] == 'org.jetbrains.kotlin:kotlin-native-utils' }
+    assert(ref['sha256'].match?(/\A[0-9a-f]{64}\z/) && ref['version_count'] == 3)
+    assert(value['gaps'].include?('build_tag_publication_binding_unproven') && !group['per_version_assessment_complete'])
+  end
+
+  test('missing, malformed and capped sources keep absence unavailable while preserving positive siblings') do
+    values = %w[2.5.0-RC 2.6.0-RC]
+    [nil, '<metadata>', values + Array.new(3999, '2.6.0-RC')].each do |failed|
+      value, = kotlin_listing_catalog(metadata: {'kotlin-compiler-embeddable'=>failed},
+        builds: %w[build-2.6.0-RC build-2.6.0-dev-1])
+      result = value.dig('tag_inventory','blocked_build_group','listing_coverage')
+      assert(!value['channels_cross_checked'] && result['counts'] == {'listed'=>1,'not_listed_in_checked_sources'=>0,'coverage_unavailable'=>1})
+      assert(value.dig('kotlin_tuple_publication','maven_sources').count { |r| r['state']=='complete' } == 2)
+      if failed.nil?
+        assert(value.dig('kotlin_tuple_publication','baseline','state') == 'coverage_unavailable')
+        assert(value['gaps'].include?('kotlin_baseline_tuple_publication_unproven'))
+      end
+    end
+    value, = kotlin_listing_catalog(builds: ['build-2.6.0-dev-1'], full_page: true)
+    result = value.dig('tag_inventory','blocked_build_group','listing_coverage')
+    assert(!result['github_pages_complete'] && result['counts']['coverage_unavailable'] == 1)
+  end
+
+  test('dense unbound build coverage retains a compact hash of every classified tag') do
+    names = 600.times.map { |i| "build-2.6.0-dev-#{i}" }
+    first, = kotlin_listing_catalog(builds: names)
+    second, = kotlin_listing_catalog(builds: names.reverse)
+    changed, = kotlin_listing_catalog(builds: names.drop(1))
+    first = first.dig('tag_inventory','blocked_build_group','listing_coverage')
+    second = second.dig('tag_inventory','blocked_build_group','listing_coverage')
+    changed = changed.dig('tag_inventory','blocked_build_group','listing_coverage')
+    assert(first['counts']['not_listed_in_checked_sources'] == 600 && first['examples'].size <= 4 && JSON.generate(first).bytesize < 8 * 1024)
+    assert(first['membership_sha256'] == second['membership_sha256'] && first['membership_sha256'] != changed['membership_sha256'])
+  end
+
   test('provider responses are digest-bound and payload cache does not cross query sets') do
     Dir.mktmpdir do |dir|
       http = Maintenance::AssessmentHTTP.new(dir, transport: ->(_url, payload = nil) { JSON.generate(payload || {}) })
@@ -807,7 +900,7 @@ module ReleaseAssessmentTest
                                      elsif url.include?('/kotlin-cli/')
                                        ['org.jetbrains.kotlin', 'kotlin-cli', ['0.14.1']]
                                      else
-                                       ['org.jetbrains.kotlin', 'swift-export-embeddable', ['2.5.0-RC']]
+                                       ['org.jetbrains.kotlin', url.split('/')[-2], ['2.5.0-RC']]
                                      end
           '<metadata><groupId>' + group + '</groupId><artifactId>' + artifact + '</artifactId><versioning><versions>' + versions.map { |value| '<version>' + value + '</version>' }.join + '</versions></versioning></metadata>'
         elsif url.include?('/tags?')
