@@ -642,6 +642,26 @@ releases additionally require the source binding below. Unknown metadata keeps
 the assessment prerequisite open; manual new-release assessment, adoption and
 retirement rules are unchanged.
 
+## Toolchain catalog recovery
+
+The Toolchain catalog can attempt up to four incomplete version leads from the
+exact JetBrains Maven listing. It prioritizes canonical advertised tags, then
+the newest versions within each evidence path. It records each attempt and
+the deferred count. Both possible calls per version use the shared provider
+budget.
+
+For an exact advertised tag, the release endpoint must supply the same tag,
+notes, a valid publication date and a record that agrees with the complete
+captured release pages. The independently
+resolved tag must agree with the captured advertisement before recovery. The
+existing qualification and approval checks still apply.
+
+For a Maven-only lead, the exact version's POM must declare the expected
+coordinate and an immutable SCM object for the official Toolchain repository.
+An independently resolved object corroborates that revision claim only. It
+provides no release tag, date, notes or artifact byte identity. Missing or
+conflicting evidence preserves the original catalog gaps.
+
 ## Release source identity
 
 The baseline and each canonical release retain their exact published tag,

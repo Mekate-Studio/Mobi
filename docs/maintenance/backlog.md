@@ -25,11 +25,10 @@ history below; completed implementation slices do not establish complete workflo
 coverage or a meaningful completion percentage.
 
 1. MNT-01: complete official catalog/publication and interval identity coverage.
-   The [Kotlin tuple listing result](evidence/2026-12-08-kotlin-tuple-listings.md)
-   checks exact listings for all three artifacts. Complete checked listings
-   lack matches for 3,909 unbound tags. Continue with the provider and source
-   evidence needed to resolve those tags, the unknown names and the outstanding
-   Kotlin and Toolchain publication identities.
+   The [Toolchain publication recovery result](evidence/2026-12-08-toolchain-publication-recovery.md)
+   checked four Maven descriptors and found no SCM metadata. The other 57
+   Toolchain leads remain deferred. Continue with official publication or
+   source evidence for these leads and the outstanding Kotlin identities.
 2. MNT-02/03: complete selected-input/byte provenance and paired security/provider
    coverage through cohesive, bounded implementation increments.
 3. MNT-04: implement and prove exact-packet human approval, drift-safe application

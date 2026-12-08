@@ -653,6 +653,131 @@ module ReleaseAssessmentTest
     assert(first['membership_sha256'] == second['membership_sha256'] && first['membership_sha256'] != changed['membership_sha256'])
   end
 
+  def self.toolchain_publications(versions:, tags: {}, published: [], metadata_registry: nil, &provider)
+    mod = Maintenance::AssessmentToolchainPublications
+    base = release('0.14.1', html_url: mod::SOURCE + '/releases/tag/v0.14.1')
+    refs = { 'v0.14.1' => 'a' * 40 }.merge(tags)
+    raw = refs.map { |name, sha| sha + "\trefs/tags/#{name}\n" }.join
+    registry = metadata_registry || mod::REGISTRY
+    transport = lambda do |url|
+      case url
+      when /releases\?/
+        JSON.generate([base] + published)
+      when /maven-metadata\.xml\z/
+        '<metadata><groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-cli</artifactId><versioning><versions>' +
+          versions.map { |version| '<version>' + version + '</version>' }.join + '</versions></versioning></metadata>'
+      else
+        provider.call(url)
+      end
+    end
+    Dir.mktmpdir do |dir|
+      http = Maintenance::AssessmentHTTP.new(dir, transport: transport, tag_transport: ->(_repo, seconds:) { raw })
+      seed = Maintenance::AssessmentCatalog.collect(http, mod::REPOSITORY, '0.14.1', now: NOW)
+      value = Maintenance::AssessmentCatalog.channels(http, mod::REPOSITORY, '0.14.1', seed,
+        maven: [{ 'coordinate' => mod::COORDINATE, 'registry' => registry }], recover_toolchain: true, now: NOW)
+      [value, http.receipts, http.failures, http.requests]
+    end
+  end
+
+  def self.toolchain_commit(revision)
+    JSON.generate('sha' => revision, 'html_url' => Maintenance::AssessmentToolchainPublications::SOURCE + '/commit/' + revision)
+  end
+
+  def self.toolchain_pom(version, revision:, source: Maintenance::AssessmentToolchainPublications::SOURCE)
+    "<project><groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-cli</artifactId><version>#{version}</version>" +
+      "<scm><url>#{source}</url><tag>#{revision}</tag></scm></project>"
+  end
+
+  test('Toolchain can recover exact official publication after resolving its advertised tag') do
+    mod = Maintenance::AssessmentToolchainPublications
+    tag = 'v0.15.0-RC1'; version = tag.delete_prefix('v'); sha = 'b' * 40
+    record = release(version, html_url: mod::SOURCE + '/releases/tag/' + tag, prerelease: true, id: 32)
+    value, receipts, failures, requests = toolchain_publications(versions: [version], tags: {tag=>sha}) do |url|
+      case url
+      when mod::API + '/releases/tags/' + tag then JSON.generate(record)
+      when mod::API + '/commits/refs%2Ftags%2F' + tag then toolchain_commit(sha)
+      else raise "Unexpected request #{url}"
+      end
+    end
+    row = value.fetch('releases').fetch(0)
+    recovery = row.fetch('toolchain_publication_recovery')
+    assert(value['state']=='collected' && row['gaps'].empty? && row['channel']=='prerelease')
+    assert(row.dig('source_identity','expected_object_sha')==sha && row.dig('publication','record_sha256')==Maintenance.digest(record))
+    assert(recovery['state']=='canonical_publication_recovered' && failures.empty? && requests==5)
+    assert(recovery['evidence'].all? { |e| receipts.any? { |r| r['url']==e['url'] && r['sha256']==e['sha256'] } })
+  end
+
+  test('Toolchain refuses moved, future, mismatched and conflicting exact release evidence') do
+    mod = Maintenance::AssessmentToolchainPublications
+    version = '0.15.0-RC1'; tag = 'v' + version; sha = 'b' * 40
+    record = release(version, html_url: mod::SOURCE + '/releases/tag/' + tag, id: 22)
+    cases = [[record, [], 'c' * 40, 'toolchain_recovery_commit_mismatch'],
+      [record.merge('tag_name'=>'v0.15.0-RC2'), [], sha, 'toolchain_release_tag_or_notes_unproven'],
+      [record.merge('body'=>''), [], sha, 'toolchain_release_tag_or_notes_unproven'],
+      [record.merge('published_at'=>(NOW + 1).iso8601), [], sha, 'future_release_date'],
+      [record, [record.merge('body'=>'')], sha, 'toolchain_release_catalog_conflict']]
+    cases.each do |response, rows, resolved, reason|
+      value, = toolchain_publications(versions: [version], tags: {tag=>sha}, published: rows) do |url|
+        url.include?('/commits/') ? toolchain_commit(resolved) : JSON.generate(response)
+      end
+      row = value.fetch('releases').fetch(0)
+      assert(row['publication'].nil? && row['published_at'].nil? && row['gaps'].include?('release_publication_identity_unavailable'))
+      assert(row.dig('toolchain_publication_recovery','reason')==reason)
+    end
+  end
+
+  test('official Toolchain POM with immutable SCM revision corroborates only its source claim') do
+    mod = Maintenance::AssessmentToolchainPublications
+    version = '0.15.0-dev-10'; sha = 'b' * 40
+    value, _, failures, requests = toolchain_publications(versions: [version]) do |url|
+      case url
+      when mod::ROOT + "/#{version}/kotlin-cli-#{version}.pom" then toolchain_pom(version, revision: sha)
+      when mod::API + '/commits/' + sha then toolchain_commit(sha)
+      else raise "Unexpected request #{url}"
+      end
+    end
+    row = value.fetch('releases').fetch(0)
+    assert(failures.empty? && requests==5 && row.dig('toolchain_publication_recovery','revision')==sha)
+    assert(row.dig('toolchain_publication_recovery','state')=='descriptor_revision_resolved')
+    assert(row['tag'].nil? && row['published_at'].nil? && row['notes_sha256'].nil? && row['publication'].nil?)
+    assert(row['gaps'].include?('maven_version_official_release_tag_notes_and_date_unavailable'))
+  end
+
+  test('Toolchain POM validation refuses foreign coordinates, mutable revisions and identity mismatches') do
+    version = '0.15.0-dev-10'; sha = 'b' * 40
+    descriptor = toolchain_pom(version, revision: sha)
+    cases = [[toolchain_pom('0.15.0-dev-9', revision: sha), 'toolchain_descriptor_coordinate_mismatch', 4],
+      [toolchain_pom(version, revision: sha, source: 'https://github.com/example/toolchain'), 'toolchain_descriptor_repository_unproven', 4],
+      [toolchain_pom(version, revision: 'HEAD'), 'toolchain_descriptor_immutable_revision_unavailable', 4],
+      ['<!DOCTYPE project>' + descriptor, 'toolchain_descriptor_unsafe', 4],
+      [descriptor, 'toolchain_recovery_commit_mismatch', 5]]
+    cases.each do |body, reason, calls|
+      value, _, _, requests = toolchain_publications(versions: [version]) do |url|
+        url.end_with?('.pom') ? body : toolchain_commit('c' * 40)
+      end
+      recovery = value.fetch('releases').fetch(0).fetch('toolchain_publication_recovery')
+      assert(requests==calls && recovery['state']=='incomplete' && recovery['reason']==reason)
+    end
+  end
+
+  test('Toolchain publication batch retains provider failures and defers the rest without alternate registry probing') do
+    mod = Maintenance::AssessmentToolchainPublications
+    versions = (1..9).map { |i| "0.15.0-dev-#{i}" }
+    value, _, failures, requests = toolchain_publications(versions: versions) do |url|
+      assert(url.start_with?(mod::ROOT) && url.end_with?('.pom'))
+      raise Maintenance::Failure, 'provider_http_404'
+    end
+    summary = value.fetch('toolchain_publication_recovery')
+    assert(summary['attempted_count']==4 && summary['deferred_count']==5 && summary['eligible_count']==9)
+    assert(summary['attempts'].map { |r| r['version'] }==versions.reverse.take(4))
+    assert(summary['attempts'].all? { |r| r['reason']=='provider_http_404' } && failures.size==4 && requests==7)
+    assert(value['releases'].size==9 && value['releases'].all? { |r| r['published_at'].nil? })
+    alternate, _, _, alternate_requests = toolchain_publications(versions: versions, metadata_registry: 'https://repo.maven.apache.org/maven2') do |url|
+      raise "Unexpected recovery #{url}"
+    end
+    assert(alternate_requests==3 && alternate.dig('toolchain_publication_recovery','attempted_count').zero?)
+  end
+
   test('provider responses are digest-bound and payload cache does not cross query sets') do
     Dir.mktmpdir do |dir|
       http = Maintenance::AssessmentHTTP.new(dir, transport: ->(_url, payload = nil) { JSON.generate(payload || {}) })

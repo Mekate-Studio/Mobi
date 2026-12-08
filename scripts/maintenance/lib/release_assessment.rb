@@ -8,6 +8,7 @@ require_relative 'assessment_historical_families'
 require_relative 'assessment_release_identity'
 require_relative 'assessment_build_publications'
 require_relative 'assessment_kotlin_listings'
+require_relative 'assessment_toolchain_publications'
 require_relative '../adapters/kotlin_watch'
 require 'cgi'
 require 'rubygems/version'
@@ -221,8 +222,9 @@ module Maintenance
         listing = { 'complete' => complete && valid, 'tags' => tags.grep(String).uniq.sort }
       end
       build_publications = complete ? AssessmentBuildPublications.publications(rows, repository, baseline, now, ambiguous) : {}
+      toolchain_records = AssessmentToolchainPublications.snapshot(rows) if complete && repository == AssessmentToolchainPublications::REPOSITORY
       { 'state' => gaps.empty? ? 'collected' : 'incomplete', 'baseline' => baseline, 'baseline_tag' => baseline_row && baseline_row['tag_name'], 'baseline_published_at' => baseline_row && baseline_row['published_at'], 'repository' => repository,
-        'baseline_publication' => baseline_publication, 'name_interpretation' => names, 'build_publication_witnesses' => build_publications, 'github_listing_input' => listing,
+        'baseline_publication' => baseline_publication, 'name_interpretation' => names, 'build_publication_witnesses' => build_publications, 'github_listing_input' => listing, 'toolchain_release_records' => toolchain_records,
         'releases' => releases.uniq { |r| r['tag'] }.sort_by { |r| Gem::Version.new(r['version'].downcase) }, 'gaps' => gaps.uniq }
     rescue Failure, KeyError, ArgumentError, TypeError => error
       { 'state' => 'incomplete', 'baseline' => baseline, 'repository' => repository, 'releases' => [], 'gaps' => [error.message] }
@@ -263,12 +265,13 @@ module Maintenance
     # Releases omit unpublished-to-GitHub prereleases. Cross-check official tags
     # and the actual Maven coordinates; absent notes/dates remain blockers,
     # rather than being invented from tag order or an artifact's fetch time.
-    def channels(http, repository, baseline, catalog, maven: [], kotlin_tuple: false)
+    def channels(http, repository, baseline, catalog, maven: [], kotlin_tuple: false, recover_toolchain: false, now: Time.now.utc)
       # Witnesses are intermediate data from collect. The packet carries only
       # the input digest and a compact summary of the proofs that matched.
       catalog = catalog.dup
       build_publications = catalog.delete('build_publication_witnesses') || {}
       github_listing = catalog.delete('github_listing_input')
+      toolchain_records = catalog.delete('toolchain_release_records')
       known = catalog.fetch('releases').to_h { |row| [row['version'].downcase, row.dup] }
       lower = Gem::Version.new(version(baseline).downcase)
       gaps = catalog.fetch('gaps').dup
@@ -346,12 +349,16 @@ module Maintenance
       raise Failure, 'tag_interpretation_accounting_mismatch' unless accounted == inventory['tag_count']
       maven = AssessmentKotlinListings::COORDINATES if listings
       maven_index = listings ? known.values.to_h { |release| [release.fetch('version'), release] } : known
+      toolchain_listing = nil
       maven.each do |spec|
         reference = maven_reference(spec)
         begin
           versions, count, sha = maven_versions(http, reference)
           reference['sha256'] = sha
           references << reference
+          if recover_toolchain && reference['url'] == AssessmentToolchainPublications::ROOT + '/maven-metadata.xml'
+            toolchain_listing = { 'versions' => versions, 'sha256' => sha }
+          end
           capped = count > MAX_MAVEN_VERSIONS
           reason = capped ? 'maven_version_count_limit' : nil
           gaps << reason if reason
@@ -391,6 +398,10 @@ module Maintenance
       if listings
         catalog['kotlin_tuple_publication'] = listings.apply(known, baseline, gaps)
         inventory['blocked_build_group']['listing_coverage'] = listings.build_coverage(blocked_builds, inventory['sha256'])
+      end
+      if recover_toolchain
+        catalog['toolchain_publication_recovery'] = AssessmentToolchainPublications.collect(http, known, repository, baseline,
+          toolchain_listing, toolchain_records, groups, inventory['sha256'], now: now)
       end
       baseline_identity = AssessmentReleaseIdentity.bind(repository, baseline, catalog['baseline_tag'],
         catalog['baseline_publication'], groups, inventory['sha256'])

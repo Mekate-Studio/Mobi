@@ -1,5 +1,10 @@
 # Quality and dependency maintenance
 
+The [Toolchain publication recovery result](evidence/2026-12-08-toolchain-publication-recovery.md)
+captures four official POMs with no SCM metadata and leaves 57 Maven leads
+deferred. The native phases and packet verification passed. Publication identity
+and security still block completion.
+
 The [Kotlin tuple listing result](evidence/2026-12-08-kotlin-tuple-listings.md)
 checks all three coordinated Maven artifacts and separates an absent listing
 from unavailable coverage. It accounts for 3,909 unbound build tags absent
