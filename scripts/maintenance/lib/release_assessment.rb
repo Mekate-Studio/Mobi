@@ -58,9 +58,9 @@ module Maintenance
       headers << 'Content-Type: application/json' if payload
       body, code, response_headers = curl_request(url, headers, payload)
       remember_backoff(uri, code, response_headers)
-      if code == '307' && payload.nil? && @request_limit && @request_limit <= AssessmentToolchainBuildInfo::MAX_BYTES &&
-          AssessmentToolchainBuildInfo.source_version(url)
-        target = AssessmentToolchainBuildInfo.redirect_target(url, response_headers)
+      if code == '307' && payload.nil? && @request_limit && @request_limit <= AssessmentToolchainDelivery::MAX_BYTES &&
+          AssessmentToolchainDelivery.redirect_path(url)
+        target = AssessmentToolchainDelivery.redirect_target(url, response_headers)
         raise Failure, 'provider_response_size' if body.bytesize > @request_limit
         # The registry response and delivery response are distinct budget costs.
         # The normal fetch receipt below binds the final body to the registry URL.

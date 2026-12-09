@@ -675,6 +675,17 @@ limit and use the original deadline. The report retains the original registry
 URL, artifact digest and query-free redirect details. Unproven redirects,
 unreadable archives and mismatched versions or revisions stay incomplete.
 
+After the revision batch, one corroborated dev lead can receive a separate
+distribution checksum observation. Both versioned wrappers must declare the
+exact version and the same SHA-256 as the exact archive checksum sidecar.
+Assessment patch preparation shares the wrapper pin parser. It reads the
+declarations as data and rejects missing, ambiguous or conflicting pins.
+
+The same exact-path delivery rule covers the two wrapper artifacts. The sidecar
+is read from the registry URL under a 4 KiB cap. This adds at most five provider
+requests to the shared budget. Agreement records an expected checksum and its
+provenance. Measuring the full archive and binding it to source remain separate.
+
 ## Release source identity
 
 The baseline and each canonical release retain their exact published tag,

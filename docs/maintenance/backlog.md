@@ -25,10 +25,11 @@ history below; completed implementation slices do not establish complete workflo
 coverage or a meaningful completion percentage.
 
 1. MNT-01: complete official catalog/publication and interval identity coverage.
-   The [Toolchain build-info result](evidence/2026-12-09-toolchain-build-info.md)
-   corroborates four companion revision claims and leaves 57 leads deferred.
-   Continue with authoritative publication identity and distribution binding
-   for the Toolchain leads and the outstanding Kotlin source identities.
+   The [Toolchain distribution checksum result](evidence/2026-12-09-toolchain-distribution-checksums.md)
+   corroborates one expected archive checksum alongside four companion revision
+   claims. The batch leaves 57 leads deferred. Continue with authoritative
+   publication identity, archive verification and source binding for Toolchain,
+   alongside the outstanding Kotlin source identities.
 2. MNT-02/03: complete selected-input/byte provenance and paired security/provider
    coverage through cohesive, bounded implementation increments.
 3. MNT-04: implement and prove exact-packet human approval, drift-safe application

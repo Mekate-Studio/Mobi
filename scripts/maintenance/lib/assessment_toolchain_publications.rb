@@ -2,6 +2,7 @@
 
 require_relative 'assessment_release_identity'
 require_relative 'assessment_toolchain_build_info'
+require_relative 'assessment_toolchain_distribution'
 require 'rexml/document'
 
 module Maintenance
@@ -14,7 +15,7 @@ module Maintenance
     SOURCE = 'https://github.com/' + REPOSITORY
     SCM_LOCATIONS = [SOURCE, SOURCE + '.git', 'scm:git:' + SOURCE, 'scm:git:' + SOURCE + '.git',
       'scm:git:git@github.com:' + REPOSITORY + '.git'].freeze
-    LIMITS = { 'versions' => 4, 'provider_reads' => 12, 'seconds_per_read' => 10,
+    LIMITS = { 'versions' => 4, 'provider_reads' => 12 + AssessmentToolchainDistribution::LIMITS.fetch('provider_reads'), 'seconds_per_read' => 10,
       'pom_bytes' => 64 * 1024, 'github_bytes' => 128 * 1024, 'source_jar_bytes' => AssessmentToolchainBuildInfo::MAX_BYTES }.freeze
     module_function
 
@@ -41,7 +42,8 @@ module Maintenance
       { 'repository' => repository, 'baseline' => baseline, 'inventory_sha256' => inventory_sha,
         'maven_metadata_sha256' => listing && listing['sha256'], 'deriver_sha256' => Maintenance.file_sha(__FILE__),
         'limits' => LIMITS, 'eligible_count' => eligible.size, 'attempted_count' => attempts.size,
-        'deferred_count' => eligible.size - attempts.size, 'attempts' => attempts }
+        'deferred_count' => eligible.size - attempts.size, 'attempts' => attempts,
+        'distribution_checksum' => AssessmentToolchainDistribution.collect(http, attempts.find { |result| result['state'] == 'build_info_revision_resolved' }) }
     end
 
     def recover(http, release, records, groups, inventory_sha, now:)
