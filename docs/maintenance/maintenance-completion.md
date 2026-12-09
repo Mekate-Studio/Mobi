@@ -38,12 +38,13 @@ Next cohesive increment: resolve catalog/publication identity blockers in the
 retained official evidence model, then run the full automation. Do not fetch or
 interpret candidate evidence manually while the prerequisite is open.
 
-The [historical publication result](evidence/2026-12-09-historical-publication-targets.md)
-accounts for one Kotlin record by its advertised target. The fresh catalog
-still has 3,944 unbound build tags, 273 unknown tags and two
-unreadable publications. MNT-01 also still needs canonical Toolchain
-publications. The latest batch leaves 58 leads deferred, and the archive
-bytes and their source binding remain unverified.
+The [Kotlin build-channel result](evidence/2026-12-09-kotlin-build-channel-publications.md)
+matches 50 of 3,960 unbound builds in official dev and bootstrap listings.
+The three sampled POMs lack immutable revisions. The rest were absent from
+the checked scopes or deferred for descriptor checks. The 273 unknown
+Kotlin tags and two unreadable publications remain. Toolchain still needs
+canonical publications and archive/source binding. Its latest batch leaves
+57 leads deferred.
 
 ## MNT-02
 

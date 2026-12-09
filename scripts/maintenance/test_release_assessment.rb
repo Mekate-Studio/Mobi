@@ -574,7 +574,11 @@ module ReleaseAssessmentTest
       requests << url
       next rows if url.include?('/releases?')
       artifact = url.split('/')[-2]
-      values = metadata.fetch(artifact, [baseline, '2.6.0-RC'])
+      values = if url.start_with?(Maintenance::AssessmentKotlinBuildChannels::ROOT + '/')
+        ['1.0.0']
+      else
+        metadata.fetch(artifact, [baseline, '2.6.0-RC'])
+      end
       raise Maintenance::Failure, 'provider_http_404' if values.nil?
       next values if values.is_a?(String)
       '<metadata><groupId>org.jetbrains.kotlin</groupId><artifactId>' + artifact + '</artifactId><versioning><versions>' +
@@ -584,7 +588,9 @@ module ReleaseAssessmentTest
     http.define_singleton_method(:tag_refs) { |_repo| raw }
     seed = catalog.collect(http, 'JetBrains/kotlin', baseline, now: NOW, pages: 1)
     result = catalog.channels(http, 'JetBrains/kotlin', baseline, seed, kotlin_tuple: true)
-    assert(requests.grep(/maven-metadata/).map { |url| 'org.jetbrains.kotlin:' + url.split('/')[-2] } == coordinates)
+    listings, central = requests.grep(/maven-metadata/).partition { |url| url.start_with?(Maintenance::AssessmentKotlinBuildChannels::ROOT + '/') }
+    assert(central.map { |url| 'org.jetbrains.kotlin:' + url.split('/')[-2] } == coordinates)
+    assert(listings.size == (builds.empty? ? 0 : Maintenance::AssessmentKotlinBuildChannels::SCOPES.size))
     assert(!result.key?('github_listing_input'))
     [result, raw]
   end
@@ -614,6 +620,7 @@ module ReleaseAssessmentTest
     group = value.dig('tag_inventory','blocked_build_group')
     coverage = group.fetch('listing_coverage')
     assert(group['count'] == 3 && coverage['counts'] == {'listed'=>2,'not_listed_in_checked_sources'=>1,'coverage_unavailable'=>0})
+    assert(group.dig('build_channel_coverage', 'counts', 'not_listed_in_checked_build_channels') == 3)
     assert(coverage['inventory_sha256'] == Digest::SHA256.hexdigest(raw))
     assert(coverage['examples'].first['github_release_tags'] == ['v2.6.0-RC'])
     assert(coverage['examples'][1]['maven_coordinates'] == ['org.jetbrains.kotlin:kotlin-native-utils'])
@@ -639,6 +646,83 @@ module ReleaseAssessmentTest
     value, = kotlin_listing_catalog(builds: ['build-2.6.0-dev-1'], full_page: true)
     result = value.dig('tag_inventory','blocked_build_group','listing_coverage')
     assert(!result['github_pages_complete'] && result['counts']['coverage_unavailable'] == 1)
+  end
+
+  def self.build_channel_fixture(versions, listing_overrides: {}, descriptor: {}, resolved: 'b' * 40)
+    mod = Maintenance::AssessmentKotlinBuildChannels
+    transport = Object.new; requests = []
+    transport.define_singleton_method(:get) do |url, **options|
+      requests << [url, options]
+      if url.end_with?('/maven-metadata.xml')
+        path = url.delete_prefix(mod::ROOT + '/')
+        scope, artifact = path.split('/').values_at(0, 4)
+        values = listing_overrides.fetch([scope, artifact]) { scope == 'bootstrap' ? versions : ['1.0.0'] }
+        raise Maintenance::Failure, 'provider_http_404' if values.nil?
+        next values if values.is_a?(String)
+        next "<metadata><groupId>org.jetbrains.kotlin</groupId><artifactId>#{artifact}</artifactId><versioning><versions>" +
+          values.map { |version| "<version>#{version}</version>" }.join + '</versions></versioning></metadata>'
+      end
+      if url.end_with?('.pom')
+        version = descriptor.fetch('version', url.split('/')[-2])
+        repo = descriptor.fetch('repo', 'https://github.com/JetBrains/kotlin')
+        tag = descriptor.fetch('tag', 'b' * 40)
+        body = "<project><groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-compiler</artifactId><version>#{version}</version>"
+        body += "<scm><url>#{repo}</url><tag>#{tag}</tag></scm>" if tag
+        next descriptor.fetch('body', body + '</project>')
+      end
+      JSON.generate('sha' => resolved, 'html_url' => "https://github.com/JetBrains/kotlin/commit/#{resolved}")
+    end
+    [transport, requests]
+  end
+
+  def self.build_channel_evidence(http, versions)
+    tags = versions.map { |version| { 'name' => 'build-' + version, 'object_sha' => 'a' * 40, 'peeled_sha' => 'b' * 40 } }
+    Maintenance::AssessmentKotlinBuildChannels.collect(http, tags, '2.5.0-RC', 'c' * 64)
+  end
+
+  test('build channels bind exact listed POMs to agreeing advertised and independent tag targets') do
+    versions = %w[2.6.0-dev-1 2.6.0-dev-3 2.6.0-dev-10 2.6.0-dev-2 2.6.0-RC1-1]
+    http, requests = build_channel_fixture(versions.reverse)
+    result = build_channel_evidence(http, versions + ['2.6.0-rc1-1', '2.6.0-dev-11'])
+    assert(result['counts'] == {'listed'=>5,'not_listed_in_checked_build_channels'=>2,'coverage_unavailable'=>0})
+    assert(result['descriptor_attempts'].map { |row| row['version_lead'] } == %w[2.6.0-RC1-1 2.6.0-dev-10 2.6.0-dev-3])
+    assert(result['descriptor_deferred'] == 2 && result['examples'].size == 4 && result['inventory_sha256'] == 'c' * 64)
+    assert(result['descriptor_attempts'].all? { |row| row['state'] == 'descriptor_source_corroborated' &&
+      row['advertised_target'] == 'b' * 40 && row['listing_id'] == 'bootstrap/kotlin-compiler' && row['coordinate_verified'] })
+    assert(requests.size == 10 && requests.first(4).all? { |url, options| url.end_with?('maven-metadata.xml') &&
+      options == { json: false, max_bytes: 128 * 1024, seconds: 10 } })
+    assert(requests.drop(4).each_slice(2).all? { |pom, git| pom.first.end_with?('.pom') && pom.last[:max_bytes] == 64 * 1024 &&
+      git.first.include?('/commits/refs%2Ftags%2Fbuild-') && git.last[:max_bytes] == 128 * 1024 })
+  end
+
+  test('build-channel listing failures preserve positive sibling evidence and withhold absence') do
+    version = '2.6.0-dev-1'
+    [nil, '<metadata>', 'a' * (128 * 1024 + 1), Array.new(4001, '1')].each do |bad|
+      http, = build_channel_fixture([version], listing_overrides: { ['dev','kotlin-native-utils'] => bad })
+      result = build_channel_evidence(http, [version, '2.6.0-dev-2'])
+      assert(result['counts'] == {'listed'=>1,'not_listed_in_checked_build_channels'=>0,'coverage_unavailable'=>1})
+      assert(result['sources'].count { |source| source['state'] == 'incomplete' } == 1)
+      assert(result['descriptor_attempts'].first['state'] == 'descriptor_source_corroborated')
+    end
+  end
+
+  test('build-channel descriptors fail closed for absent, unsafe or conflicting source evidence') do
+    version = '2.6.0-dev-1'
+    cases = [
+      [{ 'version' => '2.6.0-dev-2' }, 'b' * 40, 'kotlin_build_descriptor_coordinate_mismatch', false],
+      [{ 'tag' => nil }, 'b' * 40, 'kotlin_build_descriptor_scm_unavailable', true],
+      [{ 'repo' => 'https://github.com/example/kotlin' }, 'b' * 40, 'kotlin_build_descriptor_repository_unproven', true],
+      [{ 'tag' => 'HEAD' }, 'b' * 40, 'kotlin_build_descriptor_immutable_revision_unavailable', true],
+      [{ 'tag' => 'a' * 40 }, 'b' * 40, 'kotlin_build_descriptor_advertised_target_mismatch', true],
+      [{}, 'a' * 40, 'kotlin_build_descriptor_resolved_target_mismatch', true],
+      [{ 'body' => '<!DOCTYPE project><project/>' }, 'b' * 40, 'kotlin_build_descriptor_unsafe', false]
+    ]
+    cases.each do |descriptor, resolved, reason, coordinate_verified|
+      http, requests = build_channel_fixture([version], descriptor: descriptor, resolved: resolved)
+      attempt = build_channel_evidence(http, [version])['descriptor_attempts'].first
+      assert(attempt['state'] == 'incomplete' && attempt['reason'] == reason && attempt['coordinate_verified'] == coordinate_verified)
+      assert(requests.size == (resolved == 'a' * 40 ? 6 : 5))
+    end
   end
 
   test('dense unbound build coverage retains a compact hash of every classified tag') do
@@ -839,12 +923,7 @@ module ReleaseAssessmentTest
     end
   end
 
-  test('scoped Toolchain artifact redirect charges both hops and keeps signed values out of argv and evidence') do
-    mod = Maintenance::AssessmentToolchainBuildInfo
-    delivery = Maintenance::AssessmentToolchainDelivery
-    version = '0.15.0-dev-10'
-    url = mod.source_url(version)
-    location = "https://#{delivery::DELIVERY_HOST}#{delivery::DELIVERY_ROOT}#{mod.artifact_path(version)}?Expires=1&Key-Pair-Id=fixture&Signature=test-signed-value&v=1"
+  def self.check_jetbrains_redirect_accounting(url, location, max_bytes)
     previous = Open3.method(:capture3)
     calls = []
     status = Object.new
@@ -862,26 +941,54 @@ module ReleaseAssessmentTest
     end
     Dir.mktmpdir do |dir|
       http = Maintenance::AssessmentHTTP.new(dir, max_requests: 2)
-      2.times { assert(http.get(url, json: false, max_bytes: mod::MAX_BYTES) == 'zip') }
+      2.times { assert(http.get(url, json: false, max_bytes: max_bytes) == 'zip') }
       assert(calls.size == 2 && http.requests == 2 && http.charged_bytes == 11)
       receipt = http.receipts.fetch(0)
-      assert(receipt['url'] == url && receipt.dig('redirect','physical_requests') == 2 && receipt.dig('redirect','host') == delivery::DELIVERY_HOST)
+      assert(receipt['url'] == url && receipt.dig('redirect','physical_requests') == 2 && receipt.dig('redirect','host') == Maintenance::AssessmentJetBrainsDelivery::HOST)
       assert(!JSON.generate(receipt).include?('test-signed-value'))
     end
     Dir.mktmpdir do |dir|
       before = calls.size
       http = Maintenance::AssessmentHTTP.new(dir, max_requests: 1)
-      reject('provider_request_budget') { http.get(url, json: false, max_bytes: mod::MAX_BYTES) }
+      reject('provider_request_budget') { http.get(url, json: false, max_bytes: max_bytes) }
       assert(calls.size == before + 1 && http.requests == 1 && http.charged_bytes == 8 && http.receipts.empty?)
     end
     Dir.mktmpdir do |dir|
       before = calls.size
-      http = Maintenance::AssessmentHTTP.new(dir, max_requests: 3, max_total_bytes: mod::MAX_BYTES)
-      reject('provider_total_byte_budget') { http.get(url, json: false, max_bytes: mod::MAX_BYTES) }
+      http = Maintenance::AssessmentHTTP.new(dir, max_requests: 3, max_total_bytes: max_bytes)
+      reject('provider_total_byte_budget') { http.get(url, json: false, max_bytes: max_bytes) }
       assert(calls.size == before + 1 && http.requests == 1 && http.charged_bytes == 8)
     end
   ensure
     Open3.define_singleton_method(:capture3, previous) if previous
+  end
+
+  test('scoped Toolchain artifact redirect charges both hops and keeps signed values out of evidence') do
+    mod = Maintenance::AssessmentToolchainBuildInfo
+    delivery = Maintenance::AssessmentToolchainDelivery
+    version = '0.15.0-dev-10'
+    url = mod.source_url(version)
+    location = "https://#{delivery::DELIVERY_HOST}#{delivery::DELIVERY_ROOT}#{mod.artifact_path(version)}?Expires=1&Key-Pair-Id=fixture&Signature=test-signed-value&v=1"
+    check_jetbrains_redirect_accounting(url, location, mod::MAX_BYTES)
+  end
+
+  test('Kotlin dev descriptors follow only the exact signed path and account for every hop') do
+    mod = Maintenance::AssessmentKotlinBuildChannels
+    host = Maintenance::AssessmentJetBrainsDelivery::HOST
+    path = '/org/jetbrains/kotlin/swift-export-embeddable/2.6.0-dev-10/swift-export-embeddable-2.6.0-dev-10.pom'
+    url = mod::ROOT + '/dev' + path
+    location = "https://#{host}#{mod::DEV_DELIVERY_ROOT}#{path}?Expires=1&Key-Pair-Id=fixture&Signature=test-signed-value&v=1"
+    check_jetbrains_redirect_accounting(url, location, mod::LIMITS.fetch('descriptor_bytes'))
+
+    bad_urls = [url.sub('/dev/', '/bootstrap/'), url.sub(/\.pom\z/, '.jar'), url + '?query=yes',
+      url.sub('/swift-export-embeddable/', '/kotlin-native-utils/')]
+    bad_urls.each do |bad|
+      reject('kotlin_build_descriptor_redirect_scope') { mod.redirect_target(bad, "Location: #{location}\r\n") }
+    end
+    [location.sub(host, 'example.org'), location.sub('/maven/', '/other/'),
+      location.sub('2.6.0-dev-10/', '2.6.0-dev-9/'), location + '&Signature=duplicate'].each do |bad|
+      reject('kotlin_build_descriptor_redirect_scope') { mod.redirect_target(url, "Location: #{bad}\r\n") }
+    end
   end
 
   test('Toolchain redirect refuses a different origin, host, artifact path, injected query or duplicate header') do

@@ -3,6 +3,7 @@
 require_relative 'assessment_release_identity'
 require_relative 'assessment_toolchain_build_info'
 require_relative 'assessment_toolchain_distribution'
+require_relative 'assessment_maven_source'
 require 'rexml/document'
 
 module Maintenance
@@ -13,8 +14,6 @@ module Maintenance
     ROOT = REGISTRY + '/org/jetbrains/kotlin/kotlin-cli'
     API = 'https://api.github.com/repos/' + REPOSITORY
     SOURCE = 'https://github.com/' + REPOSITORY
-    SCM_LOCATIONS = [SOURCE, SOURCE + '.git', 'scm:git:' + SOURCE, 'scm:git:' + SOURCE + '.git',
-      'scm:git:git@github.com:' + REPOSITORY + '.git'].freeze
     LIMITS = { 'versions' => 4, 'provider_reads' => 12 + AssessmentToolchainDistribution::LIMITS.fetch('provider_reads'), 'seconds_per_read' => 10,
       'pom_bytes' => 64 * 1024, 'github_bytes' => 128 * 1024, 'source_jar_bytes' => AssessmentToolchainBuildInfo::MAX_BYTES }.freeze
     module_function
@@ -119,28 +118,9 @@ module Maintenance
     end
 
     def descriptor_revision(body, version)
-      if body.match?(/<!DOCTYPE|<!ENTITY/i)
-        raise Failure, 'toolchain_descriptor_unsafe'
-      end
-      project = REXML::Document.new(body).root
-      expected = { 'groupId' => 'org.jetbrains.kotlin', 'artifactId' => 'kotlin-cli', 'version' => version }
-      unless project&.name == 'project' && expected.all? { |key, value| project.get_elements(key).map(&:text) == [value] }
-        raise Failure, 'toolchain_descriptor_coordinate_mismatch'
-      end
-      scm = project.get_elements('scm')
-      raise Failure, 'toolchain_descriptor_scm_unavailable' if scm.empty?
-      raise Failure, 'toolchain_descriptor_scm_ambiguous' if scm.size != 1
-
-      fields = %w[url connection developerConnection].map { |key| scm.first.get_elements(key) }
-      locations = fields.flatten.map(&:text)
-      unless fields.all? { |nodes| nodes.size <= 1 } && locations.any? && locations.all? { |value| SCM_LOCATIONS.include?(value) }
-        raise Failure, 'toolchain_descriptor_repository_unproven'
-      end
-      revisions = scm.first.get_elements('tag').map(&:text)
-      unless revisions.size == 1 && revisions.first&.match?(AssessmentReleaseIdentity::SHA)
-        raise Failure, 'toolchain_descriptor_immutable_revision_unavailable'
-      end
-      revisions.first
+      group, artifact = COORDINATE.split(':', 2)
+      project = AssessmentMavenSource.project(body, group, artifact, version, failure: 'toolchain_descriptor')
+      AssessmentMavenSource.revision(project, REPOSITORY, failure: 'toolchain_descriptor')
     end
 
     def verify_commit(http, result, ref, expected)

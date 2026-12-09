@@ -9,6 +9,7 @@ require_relative 'assessment_historical_publications'
 require_relative 'assessment_release_identity'
 require_relative 'assessment_build_publications'
 require_relative 'assessment_kotlin_listings'
+require_relative 'assessment_kotlin_build_channels'
 require_relative 'assessment_toolchain_publications'
 require_relative '../adapters/kotlin_watch'
 require 'cgi'
@@ -59,9 +60,10 @@ module Maintenance
       headers << 'Content-Type: application/json' if payload
       body, code, response_headers = curl_request(url, headers, payload)
       remember_backoff(uri, code, response_headers)
-      if code == '307' && payload.nil? && @request_limit && @request_limit <= AssessmentToolchainDelivery::MAX_BYTES &&
-          AssessmentToolchainDelivery.redirect_path(url)
-        target = AssessmentToolchainDelivery.redirect_target(url, response_headers)
+      if code == '307' && payload.nil? && @request_limit
+        target = jetbrains_redirect(url, response_headers)
+      end
+      if target
         raise Failure, 'provider_response_size' if body.bytesize > @request_limit
         # The registry response and delivery response are distinct budget costs.
         # The normal fetch receipt below binds the final body to the registry URL.
@@ -74,6 +76,14 @@ module Maintenance
       end
       raise Failure, 'provider_http_' + code unless code == '200'
       body
+    end
+
+    def jetbrains_redirect(url, headers)
+      if @request_limit <= AssessmentToolchainDelivery::MAX_BYTES && AssessmentToolchainDelivery.redirect_path(url)
+        AssessmentToolchainDelivery.redirect_target(url, headers)
+      elsif @request_limit <= AssessmentKotlinBuildChannels::LIMITS.fetch('descriptor_bytes') && AssessmentKotlinBuildChannels.redirect_path(url)
+        AssessmentKotlinBuildChannels.redirect_target(url, headers)
+      end
     end
 
     def curl_request(url, headers, payload, signed: false)
@@ -455,7 +465,11 @@ module Maintenance
       end
       if listings
         catalog['kotlin_tuple_publication'] = listings.apply(known, baseline, gaps)
-        inventory['blocked_build_group']['listing_coverage'] = listings.build_coverage(blocked_builds, inventory['sha256'])
+        group = inventory.fetch('blocked_build_group')
+        group['listing_coverage'] = listings.build_coverage(blocked_builds, inventory['sha256'])
+        unless blocked_builds.empty?
+          group['build_channel_coverage'] = AssessmentKotlinBuildChannels.collect(http, blocked_builds, baseline, inventory['sha256'])
+        end
       end
       if recover_toolchain
         catalog['toolchain_publication_recovery'] = AssessmentToolchainPublications.collect(http, known, repository, baseline,
@@ -488,10 +502,11 @@ module Maintenance
       { 'coordinate' => coordinate, 'url' => root + '/' + group.tr('.', '/') + '/' + artifact + '/maven-metadata.xml' }
     end
 
-    def maven_versions(http, reference)
+    def maven_versions(http, reference, **bounds)
       group, artifact = reference.fetch('coordinate').split(':', 2)
-      body = http.get(reference.fetch('url'), json: false)
+      body = http.get(reference.fetch('url'), json: false, **bounds)
       raise Failure, 'malformed_maven_metadata' unless body.is_a?(String)
+      raise Failure, 'provider_response_size' if bounds[:max_bytes] && body.bytesize > bounds[:max_bytes]
       raise Failure, 'unsafe_maven_metadata_document' if body.match?(/<!DOCTYPE|<!ENTITY/i)
       document = REXML::Document.new(body)
       unless document.get_elements('metadata/groupId').map(&:text) == [group] && document.get_elements('metadata/artifactId').map(&:text) == [artifact]

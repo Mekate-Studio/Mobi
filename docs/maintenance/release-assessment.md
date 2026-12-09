@@ -646,6 +646,26 @@ while uncollected or truncated sources leave coverage unavailable. The report
 binds these counts to the captured inventory, source digests and complete
 membership hash. Listing evidence alone keeps the existing source binding gap.
 
+The unbound group also checks the JetBrains dev registry for the three Swift
+export coordinates and the bootstrap compiler listing. These scopes come
+from the [upstream Swift export README](https://github.com/JetBrains/kotlin/blob/master/docs/swift-export/README.md)
+and [Kotlin repository README](https://github.com/JetBrains/kotlin/blob/master/ReadMe.md#using--dev-versions).
+Four listing reads use the exact case-sensitive version spelling from each
+build tag. The packet binds the results to the inventory and the listing
+digests. A missing or malformed listing leaves unmatched coverage unavailable.
+Absence from all four listings describes those scopes at capture time.
+
+For up to three newest exact matches, the assessor reads one versioned POM.
+A source claim requires the exact coordinate, the official SCM repository,
+and an immutable revision that matches both the advertised target and the
+independently resolved exact tag. Exact dev POM paths may use one signed
+delivery hop. Both hops count toward the existing budget and receipts omit
+the signed query. The whole check uses at most thirteen physical requests.
+The unbound group stays blocked
+for canonical publication and byte provenance, including when a descriptor
+corroborates source. The build-channel registry is evidence only and supplies
+no dependency resolver input.
+
 Selected Maven-coordinate checks, actual-code and security/provenance stages and
 meaningful native qualification retain their existing roles. Canonical published
 releases additionally require the source binding below. Unknown metadata keeps

@@ -1,5 +1,10 @@
 # Quality and dependency maintenance
 
+The [Kotlin build-channel result](evidence/2026-12-09-kotlin-build-channel-publications.md)
+adds official dev and bootstrap listing coverage. Three exact dev descriptors
+confirm their coordinates and lack an immutable revision. The native phases
+and packet verification passed. Canonical publication and security gaps remain.
+
 The [Kotlin historical publication result](evidence/2026-12-09-historical-publication-targets.md)
 accounts for one older short prerelease using its exact advertised target.
 Two unreadable publication records remain. Both native phases and packet
