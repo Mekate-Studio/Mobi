@@ -73,6 +73,7 @@ module Maintenance
         'assessment_prerequisite_complete' => false, 'catalogs' => {}, 'assessments' => [], 'gaps' => [] }
       report['bounds']['authority_documents'] = AssessmentAuthorityDocuments.limits
       report['bounds']['historical_namespace_families'] = AssessmentHistoricalFamilies.limits
+      report['bounds']['kotlin_build_channels'] = AssessmentKotlinBuildChannels::LIMITS
       report['bounds']['toolchain_publication_recovery'] = AssessmentToolchainPublications::LIMITS
       report['bounds']['toolchain_distribution_checksum'] = AssessmentToolchainDistribution::LIMITS
       pins = declarations(source)
@@ -256,6 +257,14 @@ module Maintenance
       if coverage
         lines += ['', "Unbound Kotlin build tags in checked listings: #{coverage.fetch(AssessmentKotlinListings::LISTED)} listed, " +
           "#{coverage.fetch(AssessmentKotlinListings::UNLISTED)} absent from checked sources, #{coverage.fetch(AssessmentKotlinListings::UNAVAILABLE)} without complete coverage."]
+      end
+      channels = report.dig('catalogs', 'kotlin', 'tag_inventory', 'blocked_build_group', 'build_channel_coverage')
+      if channels
+        counts = channels.fetch('counts')
+        corroborated = channels.fetch('descriptor_attempts').count { |attempt| attempt['state'] == 'descriptor_source_corroborated' }
+        lines << "Kotlin dev/bootstrap evidence: #{counts.fetch(AssessmentKotlinBuildChannels::LISTED)} listed, " +
+          "#{counts.fetch(AssessmentKotlinBuildChannels::UNLISTED)} absent from checked scopes, " +
+          "#{counts.fetch(AssessmentKotlinBuildChannels::UNAVAILABLE)} without complete coverage. #{corroborated} descriptor source claims corroborated."
       end
       omitted = report['assessments'].size - visible.size
       lines << '' << "#{omitted} additional version decisions are retained in report.json." if omitted.positive?
