@@ -647,8 +647,7 @@ retirement rules are unchanged.
 The Toolchain catalog can attempt up to four incomplete version leads from the
 exact JetBrains Maven listing. It prioritizes canonical advertised tags, then
 the newest versions within each evidence path. It records each attempt and
-the deferred count. Both possible calls per version use the shared provider
-budget.
+the deferred count. All calls use the shared provider budget.
 
 For an exact advertised tag, the release endpoint must supply the same tag,
 notes, a valid publication date and a record that agrees with the complete
@@ -656,11 +655,25 @@ captured release pages. The independently
 resolved tag must agree with the captured advertisement before recovery. The
 existing qualification and approval checks still apply.
 
-For a Maven-only lead, the exact version's POM must declare the expected
+For other Maven-only leads, the exact version's POM must declare the expected
 coordinate and an immutable SCM object for the official Toolchain repository.
 An independently resolved object corroborates that revision claim only. It
 provides no release tag, date, notes or artifact byte identity. Missing or
 conflicting evidence preserves the original catalog gaps.
+
+Maven-only Toolchain development builds use the versioned build-info companion
+source archive. The assessor reads the bounded generated \`AmperBuild.kt\` member
+in memory, requires its Maven version to match exactly and corroborates the
+full Git revision with the official commit resolver. This observes the
+companion's source claim. It cannot bind the Toolchain distribution or supply
+release notes, a publication timestamp or a canonical tag. The implementation
+is grounded in the [adopted Toolchain generator](https://github.com/JetBrains/kotlin-toolchain/blob/f53674bce744f0b5e9ff235110dcc1d565d2c114/build-sources/generate-build-properties/src/generateBuildProperties.kt).
+
+The artifact path accepts one HTTPS redirect to the exact corresponding
+JetBrains Maven delivery object. Both network calls count toward the shared
+limit and use the original deadline. The report retains the original registry
+URL, artifact digest and query-free redirect details. Unproven redirects,
+unreadable archives and mismatched versions or revisions stay incomplete.
 
 ## Release source identity
 

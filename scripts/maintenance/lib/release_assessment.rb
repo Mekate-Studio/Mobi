@@ -56,16 +56,45 @@ module Maintenance
         headers << 'Authorization: Bearer ' + @token
       end
       headers << 'Content-Type: application/json' if payload
+      body, code, response_headers = curl_request(url, headers, payload)
+      remember_backoff(uri, code, response_headers)
+      if code == '307' && payload.nil? && @request_limit && @request_limit <= AssessmentToolchainBuildInfo::MAX_BYTES &&
+          AssessmentToolchainBuildInfo.source_version(url)
+        target = AssessmentToolchainBuildInfo.redirect_target(url, response_headers)
+        raise Failure, 'provider_response_size' if body.bytesize > @request_limit
+        # The registry response and delivery response are distinct budget costs.
+        # The normal fetch receipt below binds the final body to the registry URL.
+        @charged_bytes -= @request_limit - body.bytesize
+        reserve_request!(target, @request_limit)
+        body, code, response_headers = curl_request(target.to_s, ['Accept: */*', 'User-Agent: Mobi-Release-Assessment'], nil, signed: true)
+        remember_backoff(target, code, response_headers)
+        @redirect_receipt = { 'status' => 307, 'host' => target.host, 'path' => target.path,
+          'physical_requests' => 2 }
+      end
+      raise Failure, 'provider_http_' + code unless code == '200'
+      body
+    end
+
+    def curl_request(url, headers, payload, signed: false)
       extra = payload ? ['--data-binary', JSON.generate(payload)] : []
       remaining = [@deadline, @request_deadline || @deadline].min - Process.clock_gettime(Process::CLOCK_MONOTONIC)
       raise Failure, 'provider_deadline' unless remaining.positive?
+      # Only the checked CDN redirect uses this branch. Its signed query is
+      # never argv, an evidence key or diagnostic output.
+      if signed
+        input = "url = \"#{url}\"\n"
+        arguments = ['--config', '-'] + headers.flat_map { |header| ['--header', header] }
+      else
+        input = headers.join("\n") + "\n"
+        arguments = ['--header', '@-', *extra, url]
+      end
       out = nil; status = nil; response_headers = ''
       Dir.mktmpdir('transport-', @output) do |temp|
         header_file = File.join(temp, 'headers')
         out, _err, status = Open3.capture3({ 'PATH' => '/usr/bin:/bin', 'LC_ALL' => 'C' }, '/usr/bin/curl', '--disable',
           '--proto', '=https', '--tlsv1.2', '--silent', '--show-error', '--connect-timeout', [remaining, 10].min.to_s, '--max-time', [remaining, 30].min.to_s,
-          '--max-filesize', (@request_limit || MAX_BYTES).to_s, '--header', '@-', '--dump-header', header_file, '--write-out', "\n%{http_code}", *extra, url,
-          stdin_data: headers.join("\n") + "\n", unsetenv_others: true)
+          '--max-filesize', (@request_limit || MAX_BYTES).to_s, '--dump-header', header_file, '--write-out', "\n%{http_code}", *arguments,
+          stdin_data: input, unsetenv_others: true)
         response_headers = File.binread(header_file, 64 * 1024) if File.file?(header_file)
       end
       unless status.success?
@@ -74,6 +103,10 @@ module Maintenance
         raise Failure, 'provider_network_failure'
       end
       body, _, code = out.rpartition("\n")
+      [body, code, response_headers]
+    end
+
+    def remember_backoff(uri, code, response_headers)
       retry_after = response_headers[/^Retry-After:\s*([^\r\n]+)/i, 1]
       if retry_after
         begin
@@ -84,8 +117,6 @@ module Maintenance
       elsif code == '429'
         @backoff[uri.host] = Time.now.utc + 60
       end
-      raise Failure, 'provider_http_' + code unless code == '200'
-      body
     end
 
     def get(url, json: true, max_bytes: MAX_BYTES, seconds: nil)
@@ -112,14 +143,9 @@ module Maintenance
         raise Failure, 'provider_response_size' if @cache.fetch(key).bytesize > max_bytes
         return @cache.fetch(key)
       end
-      raise Failure, 'provider_retry_after_active' if @backoff[uri.host] && @backoff[uri.host] > Time.now.utc
-      raise Failure, 'provider_request_budget' if @requests >= @max_requests
-      raise Failure, 'provider_deadline' if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= @deadline
-      raise Failure, 'provider_total_byte_budget' if @charged_bytes + max_bytes > @max_total_bytes
       @request_limit = max_bytes
       @request_deadline = seconds && Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
-      @requests += 1
-      @charged_bytes += max_bytes
+      reserve_request!(uri, max_bytes)
       body = if git_tags
                require_relative 'assessment_git'
                transport = @tag_transport || AssessmentGit.method(:tag_refs)
@@ -131,11 +157,13 @@ module Maintenance
       @charged_bytes -= max_bytes - body.bytesize
       sha = Digest::SHA256.hexdigest(body)
       File.binwrite(File.join(@output, sha + '.body'), body)
-      @receipts << { 'url' => url, 'retrieved_at' => Time.now.utc.iso8601, 'sha256' => sha, 'bytes' => body.bytesize, 'request_sha256' => Maintenance.digest(payload),
+      receipt = { 'url' => url, 'retrieved_at' => Time.now.utc.iso8601, 'sha256' => sha, 'bytes' => body.bytesize, 'request_sha256' => Maintenance.digest(payload),
         'request_accept' => git_tags ? nil : response_accept(uri),
         'transport_sha256' => Maintenance.file_sha(git_tags ? '/usr/bin/git' : '/usr/bin/curl'),
         'transport' => git_tags ? 'git_ls_remote_tags' : 'https',
         'deriver_sha256' => git_tags ? Maintenance.file_sha(File.join(__dir__, 'assessment_git.rb')) : nil }
+      receipt['redirect'] = @redirect_receipt if @redirect_receipt
+      @receipts << receipt
       @cache[key] = body
       body
     rescue URI::InvalidURIError, JSON::ParserError => error
@@ -151,7 +179,18 @@ module Maintenance
         'retry_after' => uri && @backoff[uri.host]&.iso8601 }
       raise
     ensure
-      @request_limit = @request_deadline = nil
+      @request_limit = @request_deadline = @redirect_receipt = nil
+    end
+
+    def reserve_request!(uri, max_bytes)
+      raise Failure, 'provider_retry_after_active' if @backoff[uri.host] && @backoff[uri.host] > Time.now.utc
+      raise Failure, 'provider_request_budget' if @requests >= @max_requests
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      raise Failure, 'provider_deadline' if now >= @deadline || @request_deadline && now >= @request_deadline
+      raise Failure, 'provider_total_byte_budget' if @charged_bytes + max_bytes > @max_total_bytes
+
+      @requests += 1
+      @charged_bytes += max_bytes
     end
   end
 

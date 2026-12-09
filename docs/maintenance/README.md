@@ -1,5 +1,10 @@
 # Quality and dependency maintenance
 
+The [Toolchain build-info result](evidence/2026-12-09-toolchain-build-info.md)
+corroborates four development build revision claims from official companion
+archives. The native phases and packet verification passed. Canonical
+publication identity and security still block completion.
+
 The [Toolchain publication recovery result](evidence/2026-12-08-toolchain-publication-recovery.md)
 captures four official POMs with no SCM metadata and leaves 57 Maven leads
 deferred. The native phases and packet verification passed. Publication identity

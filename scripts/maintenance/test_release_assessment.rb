@@ -728,7 +728,7 @@ module ReleaseAssessmentTest
 
   test('official Toolchain POM with immutable SCM revision corroborates only its source claim') do
     mod = Maintenance::AssessmentToolchainPublications
-    version = '0.15.0-dev-10'; sha = 'b' * 40
+    version = '0.15.0-RC1'; sha = 'b' * 40
     value, _, failures, requests = toolchain_publications(versions: [version]) do |url|
       case url
       when mod::ROOT + "/#{version}/kotlin-cli-#{version}.pom" then toolchain_pom(version, revision: sha)
@@ -744,9 +744,9 @@ module ReleaseAssessmentTest
   end
 
   test('Toolchain POM validation refuses foreign coordinates, mutable revisions and identity mismatches') do
-    version = '0.15.0-dev-10'; sha = 'b' * 40
+    version = '0.15.0-RC1'; sha = 'b' * 40
     descriptor = toolchain_pom(version, revision: sha)
-    cases = [[toolchain_pom('0.15.0-dev-9', revision: sha), 'toolchain_descriptor_coordinate_mismatch', 4],
+    cases = [[toolchain_pom('0.15.0-RC2', revision: sha), 'toolchain_descriptor_coordinate_mismatch', 4],
       [toolchain_pom(version, revision: sha, source: 'https://github.com/example/toolchain'), 'toolchain_descriptor_repository_unproven', 4],
       [toolchain_pom(version, revision: 'HEAD'), 'toolchain_descriptor_immutable_revision_unavailable', 4],
       ['<!DOCTYPE project>' + descriptor, 'toolchain_descriptor_unsafe', 4],
@@ -764,7 +764,7 @@ module ReleaseAssessmentTest
     mod = Maintenance::AssessmentToolchainPublications
     versions = (1..9).map { |i| "0.15.0-dev-#{i}" }
     value, _, failures, requests = toolchain_publications(versions: versions) do |url|
-      assert(url.start_with?(mod::ROOT) && url.end_with?('.pom'))
+      assert(url.start_with?(mod::REGISTRY) && url.end_with?('-sources.jar'))
       raise Maintenance::Failure, 'provider_http_404'
     end
     summary = value.fetch('toolchain_publication_recovery')
@@ -776,6 +776,121 @@ module ReleaseAssessmentTest
       raise "Unexpected recovery #{url}"
     end
     assert(alternate_requests==3 && alternate.dig('toolchain_publication_recovery','attempted_count').zero?)
+  end
+
+  def self.toolchain_source_jar(version, revision:, path: 'main/org/jetbrains/amper/buildinfo/AmperBuild.kt', extra: {})
+    source = <<~KOTLIN
+      @file:Suppress("REDUNDANT_VISIBILITY_MODIFIER")
+
+      package org.jetbrains.amper.buildinfo
+
+      import kotlin.time.Instant
+
+      public object AmperBuild {
+        /** Generated evidence. */
+        public const val mavenVersion: String = "#{version}"
+        public const val commitHash: String = "#{revision}"
+      }
+    KOTLIN
+    build = "import io,json,sys,zipfile; buffer=io.BytesIO(); archive=zipfile.ZipFile(buffer,'w',zipfile.ZIP_DEFLATED); " \
+      "[archive.writestr(path, text) for path,text in json.load(sys.stdin).items()]; archive.close(); sys.stdout.buffer.write(buffer.getvalue())"
+    bytes, _err, status = Open3.capture3('/usr/bin/python3', '-c', build, stdin_data: JSON.generate({ path=>source }.merge(extra)), binmode: true)
+    assert(status.success?)
+    bytes
+  end
+
+  test('Toolchain dev build-info verifies an exact source claim without providing a release identity') do
+    version = '0.15.0-dev-10'
+    sha = 'b' * 40
+    body = toolchain_source_jar(version, revision: sha)
+    value, _, failures, requests = toolchain_publications(versions: [version]) do |url|
+      case url
+      when Maintenance::AssessmentToolchainBuildInfo.source_url(version) then body
+      when Maintenance::AssessmentToolchainPublications::API + '/commits/' + sha then toolchain_commit(sha)
+      else raise "Unexpected request #{url}"
+      end
+    end
+    row = value.fetch('releases').fetch(0)
+    proof = row.fetch('toolchain_publication_recovery')
+    assert(requests == 5 && failures.empty? && proof['state'] == 'build_info_revision_resolved' && proof['revision'] == sha)
+    assert(proof.dig('companion_source_claim','member_sha256').match?(/\A[0-9a-f]{64}\z/))
+    assert(row['publication'].nil? && row['tag'].nil? && row['published_at'].nil?)
+    assert(row['gaps'].include?('release_publication_identity_unavailable'))
+  end
+
+  test('Toolchain build-info refuses a changed version, mutable hash, unsafe or wrong member, and moved resolution') do
+    version = '0.15.0-dev-10'
+    sha = 'b' * 40
+    cases = [[toolchain_source_jar('0.15.0-dev-9', revision: sha), 4, 'toolchain_build_info_version_mismatch'],
+      [toolchain_source_jar(version, revision: 'HEAD'), 4, 'toolchain_build_info_revision_unproven'],
+      [toolchain_source_jar(version, revision: sha, path: 'wrong.kt'), 4, 'toolchain_build_info_member_missing'],
+      [toolchain_source_jar(version, revision: sha, extra: {'../bad.kt'=>'unsafe'}), 4, 'toolchain_build_info_unsafe_archive'],
+      [toolchain_source_jar(version, revision: sha), 5, 'toolchain_recovery_commit_mismatch']]
+    cases.each do |body, count, reason|
+      value, _, _, requests = toolchain_publications(versions: [version]) do |url|
+        url.end_with?('-sources.jar') ? body : toolchain_commit('c' * 40)
+      end
+      proof = value.fetch('releases').fetch(0).fetch('toolchain_publication_recovery')
+      assert(requests == count && proof['state'] == 'incomplete' && proof['reason'] == reason)
+    end
+  end
+
+  test('scoped Toolchain artifact redirect charges both hops and keeps signed values out of argv and evidence') do
+    mod = Maintenance::AssessmentToolchainBuildInfo
+    version = '0.15.0-dev-10'
+    url = mod.source_url(version)
+    location = "https://#{mod::DELIVERY_HOST}#{mod::DELIVERY_ROOT}#{mod.artifact_path(version)}?Expires=1&Key-Pair-Id=fixture&Signature=test-signed-value&v=1"
+    previous = Open3.method(:capture3)
+    calls = []
+    status = Object.new
+    status.define_singleton_method(:success?) { true }
+    Open3.define_singleton_method(:capture3) do |*args, **options|
+      calls << [args, options.fetch(:stdin_data)]
+      if args.include?(url)
+        File.write(args.fetch(args.index('--dump-header')+1), "Location: #{location}\r\n")
+        ["redirect\n307", '', status]
+      else
+        ReleaseAssessmentTest.assert(args.include?('--config') && args.none? { |arg| arg.to_s.include?('test-signed-value') })
+        ReleaseAssessmentTest.assert(options.fetch(:stdin_data) == "url = \"#{location}\"\n")
+        ["zip\n200", '', status]
+      end
+    end
+    Dir.mktmpdir do |dir|
+      http = Maintenance::AssessmentHTTP.new(dir, max_requests: 2)
+      2.times { assert(http.get(url, json: false, max_bytes: mod::MAX_BYTES) == 'zip') }
+      assert(calls.size == 2 && http.requests == 2 && http.charged_bytes == 11)
+      receipt = http.receipts.fetch(0)
+      assert(receipt['url'] == url && receipt.dig('redirect','physical_requests') == 2 && receipt.dig('redirect','host') == mod::DELIVERY_HOST)
+      assert(!JSON.generate(receipt).include?('test-signed-value'))
+    end
+    Dir.mktmpdir do |dir|
+      before = calls.size
+      http = Maintenance::AssessmentHTTP.new(dir, max_requests: 1)
+      reject('provider_request_budget') { http.get(url, json: false, max_bytes: mod::MAX_BYTES) }
+      assert(calls.size == before + 1 && http.requests == 1 && http.charged_bytes == 8 && http.receipts.empty?)
+    end
+    Dir.mktmpdir do |dir|
+      before = calls.size
+      http = Maintenance::AssessmentHTTP.new(dir, max_requests: 3, max_total_bytes: mod::MAX_BYTES)
+      reject('provider_total_byte_budget') { http.get(url, json: false, max_bytes: mod::MAX_BYTES) }
+      assert(calls.size == before + 1 && http.requests == 1 && http.charged_bytes == 8)
+    end
+  ensure
+    Open3.define_singleton_method(:capture3, previous) if previous
+  end
+
+  test('Toolchain redirect refuses a different origin, host, artifact path, injected query or duplicate header') do
+    mod = Maintenance::AssessmentToolchainBuildInfo
+    version = '0.15.0-dev-10'
+    url = mod.source_url(version)
+    valid = "https://#{mod::DELIVERY_HOST}#{mod::DELIVERY_ROOT}#{mod.artifact_path(version)}?Expires=1&Key-Pair-Id=id&Signature=data"
+    assert(mod.redirect_target(url, "Location: #{valid}\r\n").to_s == valid)
+    [valid.sub('https:', 'http:'), valid.sub(mod::DELIVERY_HOST, 'example.org'), valid.sub(version, '0.14.1'),
+      valid + '&url=x', valid + '&Signature=duplicate'].each do |bad|
+      reject('toolchain_build_info_redirect_scope') { mod.redirect_target(url, "Location: #{bad}\r\n") }
+    end
+    reject('toolchain_build_info_redirect_scope') { mod.redirect_target(url, "Location: #{valid}\r\nLocation: #{valid}\r\n") }
+    reject('toolchain_build_info_redirect_scope') { mod.redirect_target(url + '?other=yes', "Location: #{valid}\r\n") }
   end
 
   test('provider responses are digest-bound and payload cache does not cross query sets') do
