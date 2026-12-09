@@ -2170,6 +2170,65 @@ module ReleaseAssessmentTest
     end
   end
 
+  test('historical publication target accounts for a short prerelease without promoting its source') do
+    record = kotlin_record('v1.2-rc1', '1.2-RC', 3).merge('prerelease' => true)
+    refs = [['v1.2-rc1', 'c', 'b'], ['build-1.2.0-rc-39', 'b'], ['rc1.2.0', 'b']]
+    value, raw = target_alias_catalog(refs, records: name_proofs + [record])
+    inventory = value.fetch('tag_inventory')
+    summary = inventory.fetch('historical_publications')
+    result = summary.fetch('examples').first
+    assert(summary['state'] == 'accounted' && summary['classified_records'] == 1 && summary['unreadable_records_remaining'].zero?)
+    assert(result['publication_sha256'] == Maintenance.digest(record) && result['publication_id'] == 3)
+    assert(result['advertised_ref']['object_sha'] == 'c' * 40 && result['target_sha'] == 'b' * 40)
+    assert(result.dig('numbered_witness', 'name') == 'build-1.2.0-rc-39' && !result.key?('version'))
+    assert(summary['inventory_sha256'] == Digest::SHA256.hexdigest(raw) && value['releases'].empty?)
+    assert(!value['gaps'].include?('unreadable_release_record') && inventory['historical_versions'] == 3)
+    assert(inventory['unrecognized_tags'] == 1 && inventory['historical_source_alias_tags'].zero?)
+  end
+
+  test('historical publication targets retain unresolved records alongside corroborated records') do
+    short = kotlin_record('v1.2-rc1', '1.2-RC', 3).merge('prerelease' => true)
+    unsupported = kotlin_record('some-other-label', 'Unsupported', 4).merge('prerelease' => true)
+    refs = [['v1.2-rc1', 'b'], ['build-1.2.0-rc-39', 'b'], ['some-other-label', 'c']]
+    value, = target_alias_catalog(refs, records: name_proofs + [short, unsupported])
+    summary = value.dig('tag_inventory', 'historical_publications')
+    assert(summary['state'] == 'incomplete' && summary['classified_records'] == 1 && summary['unreadable_records_remaining'] == 1)
+    assert(value['gaps'].include?('unreadable_release_record') && value.dig('tag_inventory', 'unrecognized_tags') == 1)
+  end
+
+  test('historical publication target refuses invalid labels, missing evidence and conflicting witnesses') do
+    record = kotlin_record('v1.2-rc1', '1.2-RC', 3).merge('prerelease' => true)
+    refs = [['v1.2-rc1', 'b'], ['build-1.2.0-rc-39', 'b']]
+    cases = [
+      [[refs.last], [record]],
+      [[refs.first, ['build-1.2.0-rc-39', 'd']], [record]],
+      [[refs.first, ['build-1.2.0-beta-39', 'b']], [record]],
+      [refs + [['v1.3.0', 'b']], [record]],
+      [refs + [['dot-label', 'b']], [record, kotlin_record('dot-label', 'Unknown', 4)]],
+      [refs, [record, record]],
+      [refs, [record.merge('name' => '1.2-RC2')]],
+      [refs, [record.merge('name' => '1.2-Beta')]],
+      [refs, [record.merge('html_url' => 'https://example.invalid/release')]],
+      [refs, [record.merge('published_at' => (NOW + 1).iso8601)]],
+      [refs, [record.merge('prerelease' => false)]],
+      [[['v2.5-rc1', 'b'], ['build-2.5.0-rc-39', 'b']], [kotlin_record('v2.5-rc1', '2.5-RC', 3).merge('prerelease' => true)]]
+    ]
+    cases.each do |tags, records|
+      value, = target_alias_catalog(tags, records: name_proofs + records)
+      assert(value.dig('tag_inventory', 'historical_publications', 'classified_records').zero?)
+      assert(value['gaps'].include?('unreadable_release_record'))
+    end
+    baseline = kotlin_record('v2.5.0-RC', 'Kotlin 2.5.0-RC', 99)
+    transport = Object.new
+    rows = name_proofs + [record, baseline] + 96.times.map { |i| kotlin_record("v1.0.#{i + 2}", "1.0.#{i + 2}", i + 100) }
+    transport.define_singleton_method(:get) { |_url| rows }
+    transport.define_singleton_method(:tag_refs) { |_repo| refs.map { |tag, object| object * 40 + "\trefs/tags/#{tag}\n" }.join }
+    seed = Maintenance::AssessmentCatalog.collect(transport, 'JetBrains/kotlin', '2.5.0-RC', now: NOW, pages: 1)
+    value = Maintenance::AssessmentCatalog.channels(transport, 'JetBrains/kotlin', '2.5.0-RC', seed)
+    assert(value['gaps'].include?('release_catalog_page_limit') && value['gaps'].include?('unreadable_release_record'))
+    assert(!value.fetch('tag_inventory').key?('historical_publications'))
+  end
+
   test('historical target aliases retain complete accounting and bounded evidence for dense groups') do
     names = [['build-1.2.0-dev-10', 'b']] + 2000.times.map { |i| ["build-1.2-M2-eap-#{i}", 'b'] }
     value, raw = target_alias_catalog(names); inventory = value['tag_inventory']; evidence = inventory['historical_source_aliases']

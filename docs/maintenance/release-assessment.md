@@ -588,6 +588,16 @@ hash and `published_short_namespace` kind remain explicit; the witness emits no
 invented full version. This does not promote the short name into canonical
 publication/source binding.
 
+The catalog can account for a short historical prerelease when the exact
+official title and tag agree on the older namespace and prerelease family
+and one label omits an ordinal. Its exact advertised target must carry a
+numbered build in the same family. Duplicate observations, contradictory
+witnesses, incomplete listings and unknown targets preserve the blocker.
+The catalog retains at most four examples and the input and membership
+digests. The proof adds no provider reads and preserves the existing veto
+for inferring other aliases at the same target. Candidate selection and
+canonical source binding still require their own evidence.
+
 A separate bounded layer calibrates eight declared historical grammars: short
 build labels; milestone/dotted IDE, beta/qualified IDE, milestone/qualified IDE,
 RC/qualified IDE, numeric-directory IDE, short-milestone IDE and IDEA-prefix forms.
