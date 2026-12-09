@@ -73,6 +73,7 @@ module Maintenance
         'assessment_prerequisite_complete' => false, 'catalogs' => {}, 'assessments' => [], 'gaps' => [] }
       report['bounds']['authority_documents'] = AssessmentAuthorityDocuments.limits
       report['bounds']['historical_namespace_families'] = AssessmentHistoricalFamilies.limits
+      report['bounds']['toolchain_publication_recovery'] = AssessmentToolchainPublications::LIMITS
       pins = declarations(source)
       scope = { 'adapter' => 'local-release-assessment-v1', 'tuple_sha256' => Maintenance.digest(pins),
         'policy_sha256' => report['policy_sha256'], 'channel' => ENV.fetch('MOBI_WATCH_SCOPE', 'local') }
@@ -98,9 +99,10 @@ module Maintenance
       repositories.each do |name, repository|
         report['catalogs'][name] = if pins[name]
           catalog = AssessmentCatalog.collect(http, repository, pins[name], now: @now)
-          coordinates = { 'toolchain' => [{ 'coordinate' => 'org.jetbrains.kotlin:kotlin-cli', 'registry' => 'https://packages.jetbrains.team/maven/p/amper/amper' }],
+          coordinates = { 'toolchain' => [{ 'coordinate' => AssessmentToolchainPublications::COORDINATE, 'registry' => AssessmentToolchainPublications::REGISTRY }],
             'metro' => %w[dev.zacsweers.metro:runtime dev.zacsweers.metro:compiler] }.fetch(name, [])
-          AssessmentCatalog.channels(http, repository, pins[name], catalog, maven: coordinates, kotlin_tuple: name == 'kotlin')
+          AssessmentCatalog.channels(http, repository, pins[name], catalog, maven: coordinates, kotlin_tuple: name == 'kotlin',
+            recover_toolchain: name == 'toolchain', now: @now)
         else
           { 'state' => 'incomplete', 'repository' => repository, 'releases' => [], 'gaps' => ['current_declaration_missing_or_ambiguous'] }
         end
@@ -233,6 +235,12 @@ module Maintenance
       visible.each do |row|
         decision = row['decision'] || { 'recommendation' => 'running', 'reason' => 'assessment_in_progress' }
         lines << '| ' + [row['component'], row.dig('release', 'version'), decision['recommendation'], decision['reason']].join(' | ') + ' |'
+      end
+      recovery = report.dig('catalogs', 'toolchain', 'toolchain_publication_recovery')
+      if recovery
+        recovered = recovery.fetch('attempts').count { |attempt| attempt['state'] == 'canonical_publication_recovered' }
+        lines += ['', "Toolchain publication recovery: #{recovery.fetch('attempted_count')} attempted, #{recovered} canonical records recovered, " +
+          "#{recovery.fetch('deferred_count')} deferred."]
       end
       coverage = report.dig('catalogs', 'kotlin', 'tag_inventory', 'blocked_build_group', 'listing_coverage', 'counts')
       if coverage
