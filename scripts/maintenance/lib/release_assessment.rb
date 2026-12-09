@@ -5,6 +5,7 @@ require_relative 'run_store'
 require_relative 'assessment_source_formats'
 require_relative 'assessment_release_names'
 require_relative 'assessment_historical_families'
+require_relative 'assessment_historical_publications'
 require_relative 'assessment_release_identity'
 require_relative 'assessment_build_publications'
 require_relative 'assessment_kotlin_listings'
@@ -222,6 +223,7 @@ module Maintenance
       baseline_version = Gem::Version.new(version(baseline).downcase)
       names = AssessmentReleaseNames.analyze(rows, repository, baseline, now: now)
       ambiguous = AssessmentReleaseIdentity.ambiguous_versions(rows)
+      unreadable_count = 0
       releases = rows.filter_map do |row|
         raise Failure, 'invalid_release_record' unless row.is_a?(Hash) && [true, false].include?(row['draft']) && [true, false].include?(row['prerelease'])
         next if row['draft']
@@ -241,6 +243,7 @@ module Maintenance
             'publication' => publication, 'gaps' => publication['gaps'] }
         rescue Failure, KeyError, ArgumentError, TypeError
           gaps << 'unreadable_release_record'
+          unreadable_count += 1
           nil
         end
       end
@@ -259,11 +262,15 @@ module Maintenance
         tags = rows.select { |row| row['draft'] == false }.map { |row| row['tag_name'] }
         valid = tags.all? { |tag| tag.is_a?(String) && !tag.empty? && tag.bytesize <= 1024 }
         listing = { 'complete' => complete && valid, 'tags' => tags.grep(String).uniq.sort }
+        if listing['complete']
+          historical_publications = AssessmentHistoricalPublications.inputs(rows, names, unreadable_count, now: now)
+        end
       end
       build_publications = complete ? AssessmentBuildPublications.publications(rows, repository, baseline, now, ambiguous) : {}
       toolchain_records = AssessmentToolchainPublications.snapshot(rows) if complete && repository == AssessmentToolchainPublications::REPOSITORY
       { 'state' => gaps.empty? ? 'collected' : 'incomplete', 'baseline' => baseline, 'baseline_tag' => baseline_row && baseline_row['tag_name'], 'baseline_published_at' => baseline_row && baseline_row['published_at'], 'repository' => repository,
         'baseline_publication' => baseline_publication, 'name_interpretation' => names, 'build_publication_witnesses' => build_publications, 'github_listing_input' => listing, 'toolchain_release_records' => toolchain_records,
+        'historical_publication_input' => historical_publications,
         'releases' => releases.uniq { |r| r['tag'] }.sort_by { |r| Gem::Version.new(r['version'].downcase) }, 'gaps' => gaps.uniq }
     rescue Failure, KeyError, ArgumentError, TypeError => error
       { 'state' => 'incomplete', 'baseline' => baseline, 'repository' => repository, 'releases' => [], 'gaps' => [error.message] }
@@ -311,6 +318,7 @@ module Maintenance
       build_publications = catalog.delete('build_publication_witnesses') || {}
       github_listing = catalog.delete('github_listing_input')
       toolchain_records = catalog.delete('toolchain_release_records')
+      historical_publication_input = catalog.delete('historical_publication_input')
       known = catalog.fetch('releases').to_h { |row| [row['version'].downcase, row.dup] }
       lower = Gem::Version.new(version(baseline).downcase)
       gaps = catalog.fetch('gaps').dup
@@ -331,6 +339,13 @@ module Maintenance
       inventory['historical_source_aliases'] = aliases['summary']
       inventory['historical_namespace_families'] = families['summary']
       gaps.concat(families['summary']['gaps'])
+      historical_publications = {}
+      if historical_publication_input
+        proof = AssessmentHistoricalPublications.collect(rows, names, historical_publication_input, inventory['sha256'])
+        historical_publications = proof.fetch('by_tag')
+        inventory['historical_publications'] = proof.fetch('summary')
+        gaps.delete('unreadable_release_record') if inventory['historical_publications']['unreadable_records_remaining'].zero?
+      end
       groups = AssessmentReleaseIdentity.tag_groups(rows)
       publication_aliases = AssessmentBuildPublications.collect(rows, names, repository, baseline, inventory['sha256'], groups, build_publications)
       inventory['publication_source_aliases'] = publication_aliases['summary']
@@ -355,6 +370,10 @@ module Maintenance
             group[disposition == :same_core_build ? 'same_core_count' : 'newer_core_count'] += 1
             gaps << 'build_tag_publication_binding_unproven'
             blocked_builds << tag if listings
+            next
+          end
+          if historical_publications.key?(tag['name'])
+            inventory['historical_versions'] += 1; inventory['historical_name_tags'] += 1
             next
           end
           if aliases['by_tag'].key?(tag['name'])

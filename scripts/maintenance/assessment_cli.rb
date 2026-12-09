@@ -247,6 +247,11 @@ module Maintenance
         lines << "Toolchain distribution declaration#{detail}: #{checksum.fetch('state')}. Archive bytes remain unverified."
 
       end
+      historical = report.dig('catalogs', 'kotlin', 'tag_inventory', 'historical_publications')
+      if historical
+        lines += ['', "Kotlin historical publication targets: #{historical.fetch('classified_records')} corroborated, " +
+          "#{historical.fetch('unreadable_records_remaining')} unreadable records remaining."]
+      end
       coverage = report.dig('catalogs', 'kotlin', 'tag_inventory', 'blocked_build_group', 'listing_coverage', 'counts')
       if coverage
         lines += ['', "Unbound Kotlin build tags in checked listings: #{coverage.fetch(AssessmentKotlinListings::LISTED)} listed, " +
