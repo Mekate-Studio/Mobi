@@ -74,6 +74,7 @@ module Maintenance
       report['bounds']['authority_documents'] = AssessmentAuthorityDocuments.limits
       report['bounds']['historical_namespace_families'] = AssessmentHistoricalFamilies.limits
       report['bounds']['toolchain_publication_recovery'] = AssessmentToolchainPublications::LIMITS
+      report['bounds']['toolchain_distribution_checksum'] = AssessmentToolchainDistribution::LIMITS
       pins = declarations(source)
       scope = { 'adapter' => 'local-release-assessment-v1', 'tuple_sha256' => Maintenance.digest(pins),
         'policy_sha256' => report['policy_sha256'], 'channel' => ENV.fetch('MOBI_WATCH_SCOPE', 'local') }
@@ -241,6 +242,10 @@ module Maintenance
         recovered = recovery.fetch('attempts').count { |attempt| attempt['state'] == 'canonical_publication_recovered' }
         lines += ['', "Toolchain publication recovery: #{recovery.fetch('attempted_count')} attempted, #{recovered} canonical records recovered, " +
           "#{recovery.fetch('deferred_count')} deferred."]
+        checksum = recovery.fetch('distribution_checksum')
+        detail = checksum['version'] ? " for #{checksum['version']}" : ''
+        lines << "Toolchain distribution declaration#{detail}: #{checksum.fetch('state')}. Archive bytes remain unverified."
+
       end
       coverage = report.dig('catalogs', 'kotlin', 'tag_inventory', 'blocked_build_group', 'listing_coverage', 'counts')
       if coverage

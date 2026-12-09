@@ -38,10 +38,12 @@ Next cohesive increment: resolve catalog/publication identity blockers in the
 retained official evidence model, then run the full automation. Do not fetch or
 interpret candidate evidence manually while the prerequisite is open.
 
-The [Toolchain build-info result](evidence/2026-12-09-toolchain-build-info.md)
-corroborates four companion revision claims. MNT-01 still needs canonical
-Toolchain publications and retains 57 deferred leads. The Kotlin catalog still
-has 3,924 unbound build tags, 274 unknown tags and three unresolved records.
+The [Toolchain distribution checksum result](evidence/2026-12-09-toolchain-distribution-checksums.md)
+corroborates the expected archive SHA-256 for one of four revision-backed
+companion observations. MNT-01 still needs canonical Toolchain publications
+and retains 57 deferred leads. Archive bytes and their source binding remain
+unverified. The Kotlin catalog still has 3,935 unbound build tags, 274 unknown
+tags and unreadable publication records.
 
 ## MNT-02
 

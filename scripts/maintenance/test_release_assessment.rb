@@ -807,12 +807,16 @@ module ReleaseAssessmentTest
       case url
       when Maintenance::AssessmentToolchainBuildInfo.source_url(version) then body
       when Maintenance::AssessmentToolchainPublications::API + '/commits/' + sha then toolchain_commit(sha)
-      else raise "Unexpected request #{url}"
+      else toolchain_distribution_reply(url, version, 'c' * 64)
       end
     end
     row = value.fetch('releases').fetch(0)
     proof = row.fetch('toolchain_publication_recovery')
-    assert(requests == 5 && failures.empty? && proof['state'] == 'build_info_revision_resolved' && proof['revision'] == sha)
+    assert(requests == 8 && failures.empty? && proof['state'] == 'build_info_revision_resolved' && proof['revision'] == sha)
+    checksum = value.dig('toolchain_publication_recovery','distribution_checksum')
+    assert(checksum['state'] == 'declared_checksum_corroborated' && checksum['revision'] == sha)
+    assert(checksum['declared_sha256'] == 'c' * 64 && !checksum['archive_bytes_verified'] && !checksum['source_to_archive_binding_established'])
+    assert(checksum['companion_observation_sha256'] == Maintenance.digest(proof) && checksum['evidence'].size == 3)
     assert(proof.dig('companion_source_claim','member_sha256').match?(/\A[0-9a-f]{64}\z/))
     assert(row['publication'].nil? && row['tag'].nil? && row['published_at'].nil?)
     assert(row['gaps'].include?('release_publication_identity_unavailable'))
@@ -837,9 +841,10 @@ module ReleaseAssessmentTest
 
   test('scoped Toolchain artifact redirect charges both hops and keeps signed values out of argv and evidence') do
     mod = Maintenance::AssessmentToolchainBuildInfo
+    delivery = Maintenance::AssessmentToolchainDelivery
     version = '0.15.0-dev-10'
     url = mod.source_url(version)
-    location = "https://#{mod::DELIVERY_HOST}#{mod::DELIVERY_ROOT}#{mod.artifact_path(version)}?Expires=1&Key-Pair-Id=fixture&Signature=test-signed-value&v=1"
+    location = "https://#{delivery::DELIVERY_HOST}#{delivery::DELIVERY_ROOT}#{mod.artifact_path(version)}?Expires=1&Key-Pair-Id=fixture&Signature=test-signed-value&v=1"
     previous = Open3.method(:capture3)
     calls = []
     status = Object.new
@@ -860,7 +865,7 @@ module ReleaseAssessmentTest
       2.times { assert(http.get(url, json: false, max_bytes: mod::MAX_BYTES) == 'zip') }
       assert(calls.size == 2 && http.requests == 2 && http.charged_bytes == 11)
       receipt = http.receipts.fetch(0)
-      assert(receipt['url'] == url && receipt.dig('redirect','physical_requests') == 2 && receipt.dig('redirect','host') == mod::DELIVERY_HOST)
+      assert(receipt['url'] == url && receipt.dig('redirect','physical_requests') == 2 && receipt.dig('redirect','host') == delivery::DELIVERY_HOST)
       assert(!JSON.generate(receipt).include?('test-signed-value'))
     end
     Dir.mktmpdir do |dir|
@@ -881,16 +886,100 @@ module ReleaseAssessmentTest
 
   test('Toolchain redirect refuses a different origin, host, artifact path, injected query or duplicate header') do
     mod = Maintenance::AssessmentToolchainBuildInfo
+    delivery = Maintenance::AssessmentToolchainDelivery
     version = '0.15.0-dev-10'
     url = mod.source_url(version)
-    valid = "https://#{mod::DELIVERY_HOST}#{mod::DELIVERY_ROOT}#{mod.artifact_path(version)}?Expires=1&Key-Pair-Id=id&Signature=data"
-    assert(mod.redirect_target(url, "Location: #{valid}\r\n").to_s == valid)
-    [valid.sub('https:', 'http:'), valid.sub(mod::DELIVERY_HOST, 'example.org'), valid.sub(version, '0.14.1'),
+    valid = "https://#{delivery::DELIVERY_HOST}#{delivery::DELIVERY_ROOT}#{mod.artifact_path(version)}?Expires=1&Key-Pair-Id=id&Signature=data"
+    assert(delivery.redirect_target(url, "Location: #{valid}\r\n").to_s == valid)
+    [valid.sub('https:', 'http:'), valid.sub(delivery::DELIVERY_HOST, 'example.org'), valid.sub(version, '0.14.1'),
       valid + '&url=x', valid + '&Signature=duplicate'].each do |bad|
-      reject('toolchain_build_info_redirect_scope') { mod.redirect_target(url, "Location: #{bad}\r\n") }
+      reject('toolchain_artifact_redirect_scope') { delivery.redirect_target(url, "Location: #{bad}\r\n") }
     end
-    reject('toolchain_build_info_redirect_scope') { mod.redirect_target(url, "Location: #{valid}\r\nLocation: #{valid}\r\n") }
-    reject('toolchain_build_info_redirect_scope') { mod.redirect_target(url + '?other=yes', "Location: #{valid}\r\n") }
+    reject('toolchain_artifact_redirect_scope') { delivery.redirect_target(url, "Location: #{valid}\r\nLocation: #{valid}\r\n") }
+    reject('toolchain_artifact_redirect_scope') { delivery.redirect_target(url + '?other=yes', "Location: #{valid}\r\n") }
+  end
+
+  def self.toolchain_distribution_reply(url, version, digest)
+    root = Maintenance::AssessmentToolchainDistribution.base_url(version)
+    case url
+    when root + '-wrapper' then "kotlin_cli_version=#{version}\nkotlin_cli_sha256=#{digest}\n"
+    when root + '-wrapper.bat'
+      "set kotlin_cli_version=#{version}\r\nset kotlin_cli_sha256=#{digest}\r\n" \
+        "set kotlin_cli_version=%parsed_kotlin_cli_version%\r\nset kotlin_cli_sha256=%parsed_kotlin_cli_sha256%\r\n"
+    when root + '-dist.tgz.sha256' then digest
+    else raise "Unexpected distribution request: #{url}"
+    end
+  end
+
+  test('Toolchain distribution declaration refuses missing ambiguous mismatching and oversized evidence') do
+    mod = Maintenance::AssessmentToolchainDistribution
+    version = '0.16.0-dev-10'
+    companion = { 'state'=>'build_info_revision_resolved','revision'=>'b' * 40,'version'=>version }
+    digest = 'c' * 64
+    wrapper = toolchain_distribution_reply(mod.base_url(version) + '-wrapper', version, digest)
+    cases = [
+      ['-wrapper', wrapper + "kotlin_cli_version=0.16.0-dev-11\n", 'published_wrapper_version_mismatch', 1],
+      ['-wrapper', wrapper + "kotlin_cli_sha256=#{digest}\n", 'published_wrapper_checksum_missing_or_ambiguous', 1],
+      ['-wrapper.bat', toolchain_distribution_reply(mod.base_url(version) + '-wrapper.bat', version, 'd' * 64), 'published_wrapper_distributions_disagree', 2],
+      ['-dist.tgz.sha256', 'd' * 64, 'toolchain_distribution_checksum_disagrees', 3],
+      ['-dist.tgz.sha256', "#{digest} name.tgz", 'toolchain_distribution_checksum_invalid', 3],
+      ['-dist.tgz.sha256', 'x' * 4097, 'toolchain_distribution_response_invalid', 3],
+      ['-dist.tgz.sha256', nil, 'provider_http_404', 3]
+    ]
+    cases.each do |suffix, value, reason, count|
+      calls = []
+      http = Object.new
+      http.define_singleton_method(:get) do |url, **options|
+        calls << [url, options]
+        if url == mod.base_url(version) + suffix
+          raise Maintenance::Failure, 'provider_http_404' unless value
+          next value
+        end
+        ReleaseAssessmentTest.toolchain_distribution_reply(url, version, digest)
+      end
+      proof = mod.collect(http, companion)
+      assert(calls.size == count && proof['state'] == 'incomplete' && proof['reason'] == reason && !proof.key?('declared_sha256'))
+      assert(proof['evidence'].size == count && calls.all? { |url, context| url.end_with?('-wrapper','-wrapper.bat','.sha256') && context[:seconds] == 10 })
+    end
+    assert(mod.collect(nil, nil)['state'] == 'not_requested')
+    assert(mod.collect(nil, companion.merge('state'=>'incomplete'))['reason'] == 'toolchain_distribution_companion_unproven')
+  end
+
+  test('Toolchain distribution probe stays on one newest revision-backed lead') do
+    mod = Maintenance::AssessmentToolchainDistribution
+    versions = %w[0.16.0-dev-8 0.16.0-dev-9 0.16.0-dev-10]
+    sha = 'a' * 40
+    sources = versions.to_h { |v| [Maintenance::AssessmentToolchainBuildInfo.source_url(v), toolchain_source_jar(v, revision: sha)] }
+    result, receipts, failures, requests = toolchain_publications(versions: versions) do |url|
+      if sources.key?(url)
+        sources.fetch(url)
+      elsif url.include?('/commits/')
+        toolchain_commit(sha)
+      else
+        toolchain_distribution_reply(url, versions.last, 'c' * 64)
+      end
+    end
+    recovery = result.fetch('toolchain_publication_recovery')
+    assert(recovery['attempts'].size == 3 && recovery['attempts'].all? { |a| a['state'] == 'build_info_revision_resolved' })
+    proof = recovery.fetch('distribution_checksum')
+    assert(proof['version'] == versions.last && proof['state'] == 'declared_checksum_corroborated' && failures.empty? && requests == 10)
+    assert(proof['evidence'].all? { |e| receipts.any? { |r| r['url'] == e['url'] && r['sha256'] == e['sha256'] } })
+    assert(!receipts.any? { |r| r['url'].end_with?('-dist.tgz') })
+  end
+
+  test('Toolchain delivery allows exact wrappers only and refuses direct archive and checksum redirects') do
+    mod = Maintenance::AssessmentToolchainDistribution
+    delivery = Maintenance::AssessmentToolchainDelivery
+    root = mod.base_url('0.16.0-dev-10')
+    %w[-wrapper -wrapper.bat].each do |suffix|
+      url = root + suffix
+      path = URI(url).path.delete_prefix(URI(delivery::REGISTRY).path)
+      location = "https://#{delivery::DELIVERY_HOST}#{delivery::DELIVERY_ROOT}#{path}?Expires=1&Key-Pair-Id=id&Signature=data"
+      assert(delivery.redirect_target(url, "Location: #{location}\r\n").to_s == location)
+      reject('toolchain_artifact_redirect_scope') { delivery.redirect_target(root + '-dist.tgz', "Location: #{location}\r\n") }
+      reject('toolchain_artifact_redirect_scope') { delivery.redirect_target(root + '-dist.tgz.sha256', "Location: #{location}\r\n") }
+      reject('toolchain_artifact_redirect_scope') { delivery.redirect_target(url, "Location: #{location.sub('dev-10/kotlin','dev-9/kotlin')}\r\n") }
+    end
   end
 
   test('provider responses are digest-bound and payload cache does not cross query sets') do

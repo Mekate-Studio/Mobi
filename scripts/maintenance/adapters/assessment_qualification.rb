@@ -8,6 +8,7 @@ require_relative '../lib/assessment_security'
 require_relative '../lib/assessment_publication_queue'
 require_relative '../lib/assessment_provider_trace'
 require_relative '../lib/assessment_kotlin_tuple'
+require_relative '../lib/assessment_toolchain_distribution'
 
 module Maintenance
   module AssessmentPatch
@@ -20,17 +21,9 @@ module Maintenance
       when 'toolchain'
         raise Failure, 'official_wrapper_provider_required' unless http
         raise Failure, 'current_wrapper_version_mismatch' unless File.read(File.join(source.root, 'kotlin'))[/^kotlin_cli_version=(\S+)/, 1] == baseline
-        hashes = %w[kotlin kotlin.bat].map do |path|
-          suffix = path == 'kotlin' ? '' : '.bat'
-          url = "https://packages.jetbrains.team/maven/p/amper/amper/org/jetbrains/kotlin/kotlin-cli/#{version}/kotlin-cli-#{version}-wrapper#{suffix}"
-          content = http.get(url, json: false).gsub("\r\n", "\n")
-          raise Failure, 'published_wrapper_version_mismatch' unless content.match?(/^(?:set )?kotlin_cli_version=#{Regexp.escape(version)}$/)
-          checksum = content[/^(?:set )?kotlin_cli_sha256=([0-9a-f]{64})$/, 1]
-          raise Failure, 'published_wrapper_checksum_missing' unless checksum
-          edits << edit(source, path, content)
-          checksum
+        AssessmentToolchainDistribution.wrapper_pair(http, version).each do |path, wrapper|
+          edits << edit(source, path, wrapper.fetch('content'))
         end
-        raise Failure, 'published_wrapper_distributions_disagree' unless hashes.uniq.size == 1
         # Keep the exporter/CI reviewed-version guards unchanged. A new owner
         # tuple must demonstrate compatibility; this patch cannot grant it.
       when 'kotlin'

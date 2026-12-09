@@ -1,5 +1,11 @@
 # Quality and dependency maintenance
 
+The [Toolchain distribution checksum result](evidence/2026-12-09-toolchain-distribution-checksums.md)
+corroborates the expected SHA-256 for one development build across both official
+wrappers and the registry sidecar. The archive bytes and their source binding
+remain unverified. Both native phases and packet verification passed. Canonical
+publication identity and security still block completion.
+
 The [Toolchain build-info result](evidence/2026-12-09-toolchain-build-info.md)
 corroborates four development build revision claims from official companion
 archives. The native phases and packet verification passed. Canonical
