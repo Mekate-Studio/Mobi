@@ -1,20 +1,21 @@
 # frozen_string_literal: true
 
 require_relative 'assessment_release_identity'
+require_relative 'assessment_toolchain_build_info'
 require 'rexml/document'
 
 module Maintenance
   module AssessmentToolchainPublications
     REPOSITORY = 'JetBrains/kotlin-toolchain'
-    REGISTRY = 'https://packages.jetbrains.team/maven/p/amper/amper'
+    REGISTRY = AssessmentToolchainBuildInfo::REGISTRY
     COORDINATE = 'org.jetbrains.kotlin:kotlin-cli'
     ROOT = REGISTRY + '/org/jetbrains/kotlin/kotlin-cli'
     API = 'https://api.github.com/repos/' + REPOSITORY
     SOURCE = 'https://github.com/' + REPOSITORY
     SCM_LOCATIONS = [SOURCE, SOURCE + '.git', 'scm:git:' + SOURCE, 'scm:git:' + SOURCE + '.git',
       'scm:git:git@github.com:' + REPOSITORY + '.git'].freeze
-    LIMITS = { 'versions' => 4, 'provider_reads' => 8, 'seconds_per_read' => 10,
-      'pom_bytes' => 64 * 1024, 'github_bytes' => 128 * 1024 }.freeze
+    LIMITS = { 'versions' => 4, 'provider_reads' => 12, 'seconds_per_read' => 10,
+      'pom_bytes' => 64 * 1024, 'github_bytes' => 128 * 1024, 'source_jar_bytes' => AssessmentToolchainBuildInfo::MAX_BYTES }.freeze
     module_function
 
     def snapshot(rows)
@@ -46,11 +47,25 @@ module Maintenance
     def recover(http, release, records, groups, inventory_sha, now:)
       version = release.fetch('version')
       tag = release['tag']
-      result = { 'version' => version, 'state' => 'incomplete', 'method' => tag ? 'exact_release_tag' : 'maven_descriptor',
-        'evidence' => [] }
+      method = if tag
+        'exact_release_tag'
+      elsif version.match?(AssessmentToolchainBuildInfo::DEV_VERSION)
+        'build_info_sources'
+      else
+        'maven_descriptor'
+      end
+      result = { 'version' => version, 'state' => 'incomplete', 'method' => method, 'evidence' => [] }
       raise Failure, 'toolchain_recovery_invalid_version' unless AssessmentReleaseNames.strict?(version)
       if tag
         bind_release(http, result, release, tag, records, groups, inventory_sha, now: now)
+      elsif method == 'build_info_sources'
+        url = AssessmentToolchainBuildInfo.source_url(version)
+        claim = AssessmentToolchainBuildInfo.revision(read(http, result, url, 'source_jar_bytes'), version)
+        revision = claim.fetch('revision')
+        result['companion_source_claim'] = claim
+        verify_commit(http, result, revision, revision)
+        result.merge!('state' => 'build_info_revision_resolved', 'revision' => revision,
+          'authority' => 'companion_source_claim_with_resolved_commit_only')
       else
         url = ROOT + "/#{version}/kotlin-cli-#{version}.pom"
         body = read(http, result, url, 'pom_bytes')
