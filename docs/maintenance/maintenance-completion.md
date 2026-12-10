@@ -38,12 +38,12 @@ Next cohesive increment: resolve catalog/publication identity blockers in the
 retained official evidence model, then run the full automation. Do not fetch or
 interpret candidate evidence manually while the prerequisite is open.
 
-The [Kotlin public CI checkout result](evidence/2026-12-10-kotlin-ci-build-revisions.md)
-corroborates three exact Git targets through public build records. The Maven
-source bindings remain open for all 3,978 unbound build tags. The
-inventory retains 273 unknown Kotlin tags and two
-unreadable publications. Toolchain still needs canonical publications and
-archive/source binding. Its latest batch leaves 58 leads deferred.
+The [Kotlin dev artifact byte result](evidence/2026-12-10-kotlin-dev-artifact-bytes.md)
+matches three Kotlin/Native utility JARs to public CI checkouts. Canonical
+publication binding remains open for all 3,981 build tags. The inventory
+retains 273 unknown tags and two unreadable publications.
+Toolchain still needs canonical publications and archive/source binding. Its
+latest batch leaves 60 leads deferred.
 
 ## MNT-02
 

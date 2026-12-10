@@ -271,6 +271,11 @@ module Maintenance
           checkouts = checks.count { |record| record['state'] == 'checkout_revision_corroborated' }
           lines << "Kotlin public CI build evidence: #{tags} exact Git targets verified, #{checkouts} checkouts corroborated across #{checks.size} attempts."
         end
+        bindings = channels.fetch('descriptor_attempts').filter_map { |attempt| attempt['artifact_binding'] }
+        if bindings.any?
+          matches = bindings.count { |entry| entry['state'] == 'published_bytes_match_checkout' }
+          lines << "Kotlin/Native utility artifacts: #{matches} exact published JARs matched CI bytes across #{bindings.size} attempts."
+        end
       end
       omitted = report['assessments'].size - visible.size
       lines << '' << "#{omitted} additional version decisions are retained in report.json." if omitted.positive?

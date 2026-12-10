@@ -677,9 +677,18 @@ preserve any verified Git target. No TeamCity credentials are needed. See
 the [Kotlin project README](https://github.com/JetBrains/kotlin#kotlin-programming-language)
 and [TeamCity build details](https://www.jetbrains.com/help/teamcity/rest/get-build-details.html).
 
-The combined build-channel check uses at most sixteen physical requests
-within the existing provider budget. The CI checkout and the still-missing
-Maven source binding are recorded independently.
+If the dev registry also lists the exact Kotlin/Native utility version,
+the assessor can bind that JAR to the corroborated checkout. It requires the
+exact TeamCity archive-member name, path and size before reading the member
+and the registry JAR. Both copies must be complete within the 1 MiB cap and
+match on SHA-256. Only the exact versioned JAR can use the scoped registry
+redirect. The enclosing Maven archive stays outside the download path. See
+the [TeamCity artifact API](https://www.jetbrains.com/help/teamcity/rest/manage-finished-builds.html).
+
+The combined build-channel check uses at most 28 physical requests within
+the existing provider budget. Each successful comparison covers one
+coordinate's bytes. Other Maven artifacts, including the Swift exporter,
+retain their own provenance requirements.
 
 Selected Maven-coordinate checks, actual-code and security/provenance stages and
 meaningful native qualification retain their existing roles. Canonical published

@@ -25,10 +25,10 @@ history below; completed implementation slices do not establish complete workflo
 coverage or a meaningful completion percentage.
 
 1. MNT-01: complete official catalog/publication and interval identity coverage.
-   The [Kotlin public CI checkout result](evidence/2026-12-10-kotlin-ci-build-revisions.md)
-   corroborates three exact checkout revisions. Continue with evidence that
-   ties published Maven bytes to those checkouts, the unreadable records and
-   unknown tags. Toolchain still needs canonical publications and archive binding.
+   The [Kotlin dev artifact byte result](evidence/2026-12-10-kotlin-dev-artifact-bytes.md)
+   binds one coordinate to three CI checkouts. Continue with the remaining
+   Kotlin artifacts, unreadable records and unknown tags. Toolchain still
+   needs canonical publications and archive binding.
 2. MNT-02/03: complete selected-input/byte provenance and paired security/provider
    coverage through cohesive, bounded implementation increments.
 3. MNT-04: implement and prove exact-packet human approval, drift-safe application

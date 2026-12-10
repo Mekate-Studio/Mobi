@@ -1,5 +1,10 @@
 # Quality and dependency maintenance
 
+The [Kotlin dev artifact byte result](evidence/2026-12-10-kotlin-dev-artifact-bytes.md)
+binds three published Kotlin/Native utility JARs to their public CI
+checkouts. Both native phases and packet verification passed. Canonical
+publication and security gaps remain.
+
 The [Kotlin public CI checkout result](evidence/2026-12-10-kotlin-ci-build-revisions.md)
 corroborates three checkout revisions against exact Git tags. The Maven
 artifact source bindings remain open. Both native phases and packet
