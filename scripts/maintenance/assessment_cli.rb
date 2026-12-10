@@ -265,6 +265,12 @@ module Maintenance
         lines << "Kotlin dev/bootstrap evidence: #{counts.fetch(AssessmentKotlinBuildChannels::LISTED)} listed, " +
           "#{counts.fetch(AssessmentKotlinBuildChannels::UNLISTED)} absent from checked scopes, " +
           "#{counts.fetch(AssessmentKotlinBuildChannels::UNAVAILABLE)} without complete coverage. #{corroborated} descriptor source claims corroborated."
+        checks = channels.fetch('descriptor_attempts').filter_map { |attempt| attempt['build_record'] }
+        if checks.any?
+          tags = checks.count { |record| record['resolved_git_target'] }
+          checkouts = checks.count { |record| record['state'] == 'checkout_revision_corroborated' }
+          lines << "Kotlin public CI build evidence: #{tags} exact Git targets verified, #{checkouts} checkouts corroborated across #{checks.size} attempts."
+        end
       end
       omitted = report['assessments'].size - visible.size
       lines << '' << "#{omitted} additional version decisions are retained in report.json." if omitted.positive?

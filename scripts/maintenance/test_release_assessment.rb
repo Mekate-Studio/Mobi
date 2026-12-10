@@ -648,7 +648,7 @@ module ReleaseAssessmentTest
     assert(!result['github_pages_complete'] && result['counts']['coverage_unavailable'] == 1)
   end
 
-  def self.build_channel_fixture(versions, listing_overrides: {}, descriptor: {}, resolved: 'b' * 40)
+  def self.build_channel_fixture(versions, listing_overrides: {}, descriptor: {}, resolved: 'b' * 40, build_record: nil)
     mod = Maintenance::AssessmentKotlinBuildChannels
     transport = Object.new; requests = []
     transport.define_singleton_method(:get) do |url, **options|
@@ -666,9 +666,14 @@ module ReleaseAssessmentTest
         version = descriptor.fetch('version', url.split('/')[-2])
         repo = descriptor.fetch('repo', 'https://github.com/JetBrains/kotlin')
         tag = descriptor.fetch('tag', 'b' * 40)
-        body = "<project><groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-compiler</artifactId><version>#{version}</version>"
+        artifact = url.split('/')[-3]
+        body = "<project><groupId>org.jetbrains.kotlin</groupId><artifactId>#{artifact}</artifactId><version>#{version}</version>"
         body += "<scm><url>#{repo}</url><tag>#{tag}</tag></scm>" if tag
         next descriptor.fetch('body', body + '</project>')
+      end
+      if URI(url).host == Maintenance::AssessmentKotlinBuildRecords::HOST
+        raise Maintenance::Failure, 'provider_http_403' unless build_record
+        next JSON.generate(build_record)
       end
       JSON.generate('sha' => resolved, 'html_url' => "https://github.com/JetBrains/kotlin/commit/#{resolved}")
     end
@@ -722,6 +727,78 @@ module ReleaseAssessmentTest
       attempt = build_channel_evidence(http, [version])['descriptor_attempts'].first
       assert(attempt['state'] == 'incomplete' && attempt['reason'] == reason && attempt['coordinate_verified'] == coordinate_verified)
       assert(requests.size == (resolved == 'a' * 40 ? 6 : 5))
+    end
+  end
+
+  def self.public_kotlin_build(version, target = 'b' * 40, **overrides)
+    mod = Maintenance::AssessmentKotlinBuildRecords
+    { 'id' => 42, 'number' => version, 'status' => 'SUCCESS', 'state' => 'finished', 'personal' => false,
+      'buildType' => { 'id' => mod::CONFIGURATION, 'projectId' => mod::PROJECT },
+      'revisions' => { 'count' => 1, 'revision' => [{ 'version' => target,
+        'vcs-root-instance' => { 'id' => '12', 'vcs-root-id' => 'Kotlin_Master', 'vcsName' => 'jetbrains.git' } }] } }.merge(overrides.transform_keys(&:to_s))
+  end
+
+  test('public CI checkout evidence retains the independent Git target and the descriptor gap') do
+    version = '2.6.0-dev-10'
+    mod = Maintenance::AssessmentKotlinBuildRecords
+    listings = { ['dev','swift-export-embeddable'] => [version] }
+    http, requests = build_channel_fixture(['1.0.0'], listing_overrides: listings, descriptor: { 'tag' => 'HEAD' },
+      build_record: { 'count' => 1, 'build' => [public_kotlin_build(version)] })
+    summary = build_channel_evidence(http, [version])
+    attempt = summary['descriptor_attempts'].first
+    record = attempt['build_record']
+    assert(attempt['state'] == 'incomplete' && attempt['reason'] == 'kotlin_build_descriptor_immutable_revision_unavailable')
+    assert(record['state'] == 'checkout_revision_corroborated' && record['build_id'] == 42 &&
+      record['resolved_git_target'] == 'b' * 40 && record['revision'] == 'b' * 40)
+    assert(requests.size == 7 && requests.last == [mod.url(version), {json: false, max_bytes: 32 * 1024, seconds: 10}])
+    assert(attempt['evidence'].size == 3 && attempt['evidence'].all? { |entry| entry['sha256'].match?(/\A[0-9a-f]{64}\z/) })
+  end
+
+  test('public CI checkout checks preserve tag evidence through empty ambiguous and unavailable records') do
+    version = '2.6.0-dev-10'
+    mod = Maintenance::AssessmentKotlinBuildRecords
+    listings = { ['dev','swift-export-embeddable'] => [version] }
+    good = public_kotlin_build(version)
+    cases = [
+      [nil, 'provider_http_403'],
+      [{ 'count' => 0, 'build' => [] }, 'kotlin_ci_build_not_observed'],
+      [{ 'count' => 1, 'build' => [good], 'nextHref' => '/next' }, 'kotlin_ci_build_lookup_truncated'],
+      [{ 'count' => 2, 'build' => [good,good] }, 'kotlin_ci_build_ambiguous'],
+      [{ 'count' => 1, 'build' => [good.merge('number' => '2.6.0-dev-11')] }, 'kotlin_ci_build_record_unproven'],
+      [{ 'count' => 1, 'build' => [good.merge('personal' => true)] }, 'kotlin_ci_build_record_unproven'],
+      [{ 'count' => 1, 'build' => [good.merge('revisions' => { 'count' => 1, 'revision' => [] })] }, 'kotlin_ci_checkout_ambiguous'],
+      [{ 'count' => 1, 'build' => [public_kotlin_build(version, 'a' * 40)] }, 'kotlin_ci_checkout_revision_mismatch']
+    ]
+    cases.each do |page, reason|
+      http, = build_channel_fixture(['1.0.0'], listing_overrides: listings, descriptor: { 'tag' => 'HEAD' }, build_record: page)
+      record = build_channel_evidence(http, [version])['descriptor_attempts'].first.fetch('build_record')
+      assert(record['state'] == 'incomplete' && record['reason'] == reason && record['resolved_git_target'] == 'b' * 40)
+    end
+    http, requests = build_channel_fixture(['1.0.0'], listing_overrides: listings, descriptor: { 'tag' => 'HEAD' }, resolved: 'a' * 40)
+    record = build_channel_evidence(http, [version])['descriptor_attempts'].first.fetch('build_record')
+    assert(record['reason'] == 'kotlin_build_descriptor_resolved_target_mismatch' && record['resolved_git_target'].nil?)
+    assert(requests.none? { |url, _| URI(url).host == mod::HOST })
+  end
+
+  test('public TeamCity retrieval accepts one exact read-only query without authorization headers') do
+    mod = Maintenance::AssessmentKotlinBuildRecords
+    url = mod.url('2.6.0-dev-10')
+    Dir.mktmpdir do |dir|
+      http = Maintenance::AssessmentHTTP.new(dir, token: 'fixture-secret')
+      calls = []
+      http.define_singleton_method(:curl_request) do |target, headers, payload|
+        calls << [target, headers, payload]
+        ['{"count":0,"build":[]}', '200', '']
+      end
+      assert(http.get(url) == {'count'=>0,'build'=>[]})
+      assert(calls.size == 1 && calls.first[0] == url && calls.first[2].nil? &&
+        calls.first[1].include?('Accept: application/json') && calls.first[1].none? { |value| value.include?('fixture-secret') })
+      [url + '&fields=private', url.sub('/builds?', '/buildTypes?'), url.sub('/guestAuth/', '/httpAuth/'),
+        url.sub('2.6.0-dev-10', '2.6.0')].each do |bad|
+        reject('Unsupported assessment URL') { http.get(bad) }
+      end
+      reject('Unsupported assessment URL') { http.packet(url, {'post'=>true}) }
+      assert(http.requests == 1)
     end
   end
 

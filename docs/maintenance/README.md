@@ -1,5 +1,10 @@
 # Quality and dependency maintenance
 
+The [Kotlin public CI checkout result](evidence/2026-12-10-kotlin-ci-build-revisions.md)
+corroborates three checkout revisions against exact Git tags. The Maven
+artifact source bindings remain open. Both native phases and packet
+verification passed. Canonical publication and security gaps remain.
+
 The [Kotlin build-channel result](evidence/2026-12-09-kotlin-build-channel-publications.md)
 adds official dev and bootstrap listing coverage. Three exact dev descriptors
 confirm their coordinates and lack an immutable revision. The native phases
