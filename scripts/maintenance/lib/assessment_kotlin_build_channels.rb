@@ -13,6 +13,7 @@ module Maintenance
     DEV = AssessmentKotlinTuple::COMPANIONS
     DEV_DELIVERY_ROOT = '/1104134873431408896/maven/492247395649240443'
     MAX_DESCRIPTORS = 3
+    DESCRIPTOR_PREFLIGHT_REFUSALS = %w[provider_request_budget provider_total_byte_budget provider_deadline provider_retry_after_active].freeze
     SCOPES = (DEV.map { |artifact| ['dev', artifact].freeze } + [%w[bootstrap kotlin-compiler].freeze]).freeze
     LISTED = AssessmentKotlinListings::LISTED
     UNLISTED = 'not_listed_in_checked_build_channels'
@@ -45,7 +46,45 @@ module Maintenance
       AssessmentJetBrainsDelivery.signed_target(redirect_path(url), headers, failure: 'kotlin_build_descriptor_redirect_scope')
     end
 
-    def collect(http, rows, baseline, inventory_sha)
+    def version_order(version)
+      [Gem::Version.new(version.downcase), version]
+    end
+
+    def descriptor_cursor(value)
+      value if AssessmentReleaseNames.strict?(value)
+    end
+
+    def descriptor_window(leads, after)
+      if after
+        boundary = version_order(after)
+        # Compare versions so a removed listing cannot strand the cursor.
+        start = leads.index { |row| (version_order(row.fetch('version_lead')) <=> boundary).negative? }
+        leads = leads.rotate(start) if start
+      end
+      leads.take(MAX_DESCRIPTORS)
+    end
+
+    def descriptor_progress(after, attempts, listings_complete)
+      # A POM with a captured digest has already been acquired. Its Git or
+      # CI refusal remains visible without holding the descriptor cursor.
+      refused = attempts.index do |attempt|
+        DESCRIPTOR_PREFLIGHT_REFUSALS.include?(attempt['reason']) && !attempt.fetch('evidence').first.key?('sha256')
+      end
+      attempted = attempts.take(refused || attempts.size)
+      state = if !listings_complete
+                'listing_incomplete'
+              elsif refused
+                'provider_refused'
+              elsif attempts.empty?
+                'no_listed_leads'
+              else
+                'advanced'
+              end
+      next_after = attempted.last.fetch('version_lead') if listings_complete && !attempted.empty?
+      { 'state' => state, 'after' => after, 'next_after' => next_after || after }
+    end
+
+    def collect(http, rows, baseline, inventory_sha, descriptor_after: nil)
       sources = SCOPES.map { |scope, artifact| listing(http, scope, artifact) }
       complete = sources.all? { |source, _| source['state'] == 'complete' }
       members = rows.sort_by { |row| row.fetch('name') }.map do |row|
@@ -56,11 +95,9 @@ module Maintenance
       end
       counts = members.each_with_object({ LISTED => 0, UNLISTED => 0, UNAVAILABLE => 0 }) { |row, counts| counts[row.fetch('state')] += 1 }
       by_id = sources.to_h { |source, _| [source['id'], source] }
-      leads = members.select { |row| row['state'] == LISTED }.sort_by do |row|
-        version = row.fetch('version_lead')
-        [Gem::Version.new(version.downcase), version]
-      end.reverse
-      attempts = leads.take(LIMITS['descriptors']).map do |row|
+      leads = members.select { |row| row['state'] == LISTED }.sort_by { |row| version_order(row.fetch('version_lead')) }.reverse
+      after = descriptor_cursor(descriptor_after)
+      attempts = descriptor_window(leads, after).map do |row|
         listed = row.fetch('listed_sources')
         attempt = probe(http, row, by_id.fetch(listed.first))
         checkout = attempt['build_record']
@@ -77,6 +114,7 @@ module Maintenance
         'limits' => LIMITS, 'authority' => 'exact_build_channel_scopes_only', 'sources' => sources.map(&:first),
         'counts' => counts, 'membership_sha256' => Maintenance.digest(members),
         'examples' => leads.take(AssessmentReleaseNames::MAX_PROOFS), 'descriptor_attempts' => attempts,
+        'descriptor_selection' => descriptor_progress(after, attempts, complete),
         'descriptor_deferred' => leads.size - attempts.size }
     end
 

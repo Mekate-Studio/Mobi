@@ -1,5 +1,10 @@
 # Quality and dependency maintenance
 
+The [Kotlin build-channel rotation](evidence/2026-12-10-kotlin-build-descriptor-rotation.md)
+uses scoped assessment history to rotate through up to three listed leads per run.
+The fresh continuation corroborated three more Kotlin/Native utility JARs.
+The full assessment still records canonical publication and security gaps.
+
 The [Kotlin dev artifact byte result](evidence/2026-12-10-kotlin-dev-artifact-bytes.md)
 binds three published Kotlin/Native utility JARs to their public CI
 checkouts. Both native phases and packet verification passed. Canonical

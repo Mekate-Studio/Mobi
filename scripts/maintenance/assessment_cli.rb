@@ -92,8 +92,11 @@ module Maintenance
       end
       report['history_state'] = continuity
       order = COMPONENTS.dup
-      cursor = prior && prior.dig('observation', 'selection_cursor', 'last_component')
-      order = order.rotate(order.index(cursor) + 1) if order.include?(cursor)
+      cursor = prior && prior.dig('observation', 'selection_cursor')
+      cursor = {} unless cursor.is_a?(Hash)
+      last_component = cursor['last_component']
+      order = order.rotate(order.index(last_component) + 1) if order.include?(last_component)
+      descriptor_after = AssessmentKotlinBuildChannels.descriptor_cursor(cursor['kotlin_build_descriptor_after'])
       report['selection_order'] = order
       report['selection'] = @component ? { 'mode' => 'component', 'component' => @component } : { 'mode' => 'rotation' }
 
@@ -104,7 +107,7 @@ module Maintenance
           coordinates = { 'toolchain' => [{ 'coordinate' => AssessmentToolchainPublications::COORDINATE, 'registry' => AssessmentToolchainPublications::REGISTRY }],
             'metro' => %w[dev.zacsweers.metro:runtime dev.zacsweers.metro:compiler] }.fetch(name, [])
           AssessmentCatalog.channels(http, repository, pins[name], catalog, maven: coordinates, kotlin_tuple: name == 'kotlin',
-            recover_toolchain: name == 'toolchain', now: @now)
+            recover_toolchain: name == 'toolchain', kotlin_descriptor_after: descriptor_after, now: @now)
         else
           { 'state' => 'incomplete', 'repository' => repository, 'releases' => [], 'gaps' => ['current_declaration_missing_or_ambiguous'] }
         end
@@ -196,8 +199,12 @@ module Maintenance
       # operational prerequisite while implemented coverage still has gaps.
       report['assessment_prerequisite_complete'] = report['state'] == 'complete' && !started.empty?
       report['operation_state'] = 'assessment_packet_recorded'
+      next_descriptor = report.dig('catalogs', 'kotlin', 'tag_inventory', 'blocked_build_group',
+        'build_channel_coverage', 'descriptor_selection', 'next_after') || descriptor_after
+      next_cursor = { 'last_component' => report['last_component'] }
+      next_cursor['kotlin_build_descriptor_after'] = next_descriptor if next_descriptor
       observation = {
-        'assessment_state' => report['state'], 'selection_cursor' => { 'last_component' => report['last_component'] },
+        'assessment_state' => report['state'], 'selection_cursor' => next_cursor,
         'catalogs' => report['catalogs'].transform_values { |catalog| catalog.slice('state', 'baseline', 'gaps').merge('versions' => catalog['releases'].map { |release| release.slice('version', 'channel') }) },
         'decisions' => report['assessments'].map { |row| [row['component'], row.dig('release', 'version'), row['decision']] }
       }
@@ -265,6 +272,10 @@ module Maintenance
         lines << "Kotlin dev/bootstrap evidence: #{counts.fetch(AssessmentKotlinBuildChannels::LISTED)} listed, " +
           "#{counts.fetch(AssessmentKotlinBuildChannels::UNLISTED)} absent from checked scopes, " +
           "#{counts.fetch(AssessmentKotlinBuildChannels::UNAVAILABLE)} without complete coverage. #{corroborated} descriptor source claims corroborated."
+        selection = channels.fetch('descriptor_selection')
+        lines << "Kotlin descriptor rotation attempted #{channels.fetch('descriptor_attempts').size} leads and deferred " +
+          "#{channels.fetch('descriptor_deferred')} in this run. Cursor #{selection.fetch('state')} " +
+          "(#{selection['after'] || 'start'} to #{selection['next_after'] || 'start'})."
         checks = channels.fetch('descriptor_attempts').filter_map { |attempt| attempt['build_record'] }
         if checks.any?
           tags = checks.count { |record| record['resolved_git_target'] }
