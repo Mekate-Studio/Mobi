@@ -648,11 +648,16 @@ module ReleaseAssessmentTest
     assert(!result['github_pages_complete'] && result['counts']['coverage_unavailable'] == 1)
   end
 
-  def self.build_channel_fixture(versions, listing_overrides: {}, descriptor: {}, resolved: 'b' * 40, build_record: nil)
+  def self.build_channel_fixture(versions, listing_overrides: {}, descriptor: {}, resolved: 'b' * 40, build_record: nil, artifact_responses: {})
     mod = Maintenance::AssessmentKotlinBuildChannels
     transport = Object.new; requests = []
     transport.define_singleton_method(:get) do |url, **options|
       requests << [url, options]
+      if artifact_responses.key?(url)
+        value = artifact_responses.fetch(url)
+        raise Maintenance::Failure, 'provider_http_404' if value.nil?
+        next value
+      end
       if url.end_with?('/maven-metadata.xml')
         path = url.delete_prefix(mod::ROOT + '/')
         scope, artifact = path.split('/').values_at(0, 4)
@@ -800,6 +805,96 @@ module ReleaseAssessmentTest
       reject('Unsupported assessment URL') { http.packet(url, {'post'=>true}) }
       assert(http.requests == 1)
     end
+  end
+
+  def self.ci_artifact_fixture
+    mod = Maintenance::AssessmentKotlinBuildArtifactBinding
+    version = '2.6.0-dev-10'
+    listing = { ['dev','swift-export-embeddable'] => [version], ['dev',mod::ARTIFACT] => [version] }
+    ci = mod.ci_url(42, version, 'content')
+    metadata_url = mod.ci_url(42, version, 'metadata')
+    registry = Maintenance::AssessmentKotlinBuildChannels::ROOT + '/dev/' + mod.member(version).delete_prefix('maven.zip!/')
+    body = "PK\x03\x04fixture-archive".b
+    metadata = { 'name' => mod.filename(version), 'fullName' => mod.member(version), 'size' => body.bytesize }
+    { version: version, listing: listing, ci: ci, metadata_url: metadata_url, registry: registry, body: body, metadata: metadata }
+  end
+
+  def self.ci_artifact_result(fixture, overrides: {}, checkout_revision: 'b' * 40)
+    version = fixture.fetch(:version)
+    responses = { fixture.fetch(:metadata_url) => JSON.generate(fixture.fetch(:metadata)),
+      fixture.fetch(:ci) => fixture.fetch(:body), fixture.fetch(:registry) => fixture.fetch(:body) }.merge(overrides)
+    http, requests = build_channel_fixture(['1.0.0'], listing_overrides: fixture.fetch(:listing),
+      descriptor: { 'tag' => 'HEAD' }, build_record: { 'count' => 1, 'build' => [public_kotlin_build(version, checkout_revision)] },
+      artifact_responses: responses)
+    [build_channel_evidence(http, [version])['descriptor_attempts'].first, requests]
+  end
+
+  test('exact Kotlin CI and Maven JAR bytes bind one coordinate to the corroborated checkout') do
+    f = ci_artifact_fixture
+    attempt, requests = ci_artifact_result(f)
+    proof = attempt.fetch('artifact_binding')
+    assert(attempt['state'] == 'incomplete' && proof['state'] == 'published_bytes_match_checkout')
+    assert(proof['build_id'] == 42 && proof['revision'] == 'b' * 40 && proof['checkout_sha256'] == Maintenance.digest(attempt['build_record']))
+    assert(proof['listing_sha256'].match?(/\A[0-9a-f]{64}\z/))
+    assert(proof['ci_artifact'] == proof['registry_artifact'] && proof['ci_artifact'] ==
+      { 'sha256' => Digest::SHA256.hexdigest(f[:body]), 'bytes' => f[:body].bytesize })
+    assert(requests.last(3).map(&:first) == f.values_at(:metadata_url,:ci,:registry))
+    assert(requests.last(2).all? { |_, options| options == { json: false, max_bytes: f[:body].bytesize, seconds: 10 } })
+  end
+
+  test('Kotlin artifact binding requires the exact member, matching complete bytes and a corroborated checkout') do
+    f = ci_artifact_fixture; metadata = f.fetch(:metadata); mod = Maintenance::AssessmentKotlinBuildArtifactBinding
+    [
+      [{f[:metadata_url] => JSON.generate(metadata.merge('fullName'=>'maven.zip!/different.jar'))}, 'kotlin_ci_artifact_member_mismatch', 1],
+      [{f[:metadata_url] => JSON.generate(metadata.merge('size'=>mod::ARTIFACT_BYTES+1))}, 'kotlin_ci_artifact_size_unavailable_or_out_of_scope', 1],
+      [{f[:ci] => f[:body].byteslice(0..-2)}, 'kotlin_ci_artifact_body_unproven', 2],
+      [{f[:ci] => 'a' * f[:body].bytesize}, 'kotlin_ci_artifact_body_unproven', 2],
+      [{f[:registry] => nil}, 'provider_http_404', 3],
+      [{f[:registry] => f[:body].sub('fixture','changed')}, 'kotlin_ci_artifact_digest_mismatch', 3]
+    ].each do |overrides, reason, reads|
+      attempt, requests = ci_artifact_result(f, overrides: overrides)
+      proof = attempt.fetch('artifact_binding')
+      assert(proof['state'] == 'incomplete' && proof['reason'] == reason && proof['evidence'].size == reads)
+      assert(requests.count { |url, _| f.values_at(:metadata_url,:ci,:registry).include?(url) } == reads)
+      assert(attempt['build_record']['state'] == 'checkout_revision_corroborated')
+      assert(proof['ci_artifact']['sha256'] != proof['registry_artifact']['sha256']) if reason.end_with?('_digest_mismatch')
+    end
+    attempt, requests = ci_artifact_result(f, checkout_revision: 'a' * 40)
+    assert(!attempt.key?('artifact_binding') && requests.size == 7)
+    f[:listing].delete(['dev',mod::ARTIFACT])
+    attempt, requests = ci_artifact_result(f)
+    assert(!attempt.key?('artifact_binding') && requests.size == 7)
+  end
+
+  test('Kotlin JAR transport permits only named CI members and exact scoped registry delivery') do
+    f = ci_artifact_fixture; mod = Maintenance::AssessmentKotlinBuildArtifactBinding
+    Dir.mktmpdir do |dir|
+      http = Maintenance::AssessmentHTTP.new(dir, token: 'fixture-secret')
+      calls = []
+      http.define_singleton_method(:curl_request) do |url, headers, payload|
+        calls << [url,headers,payload]
+        ['body', '200', '']
+      end
+      assert(http.get(f[:ci], json: false, max_bytes: 4096) == 'body')
+      assert(http.get(f[:metadata_url], json: false, max_bytes: 4096) == 'body')
+      assert(calls[0][1].include?('Accept: */*') && calls[1][1].include?('Accept: application/json'))
+      assert(calls.none? { |_,headers,_| headers.any? { |line| line.include?('fixture-secret') } })
+      [f[:ci].split('!/').first, f[:ci].sub('.jar','-sources.jar'), f[:ci].sub('/id:42/','/id:0/'),
+        f[:ci].sub('/2.6.0-dev-10/','/2.6.0-dev-11/'), f[:ci] + '?extra=true'].each do |url|
+        reject('Unsupported assessment URL') { http.get(url, max_bytes: 4096) }
+      end
+      reject('Unsupported assessment URL') { http.get(f[:ci], max_bytes: mod::ARTIFACT_BYTES + 1) }
+      reject('Unsupported assessment URL') { http.get(f[:metadata_url], max_bytes: mod::METADATA_BYTES + 1) }
+      reject('Unsupported assessment URL') { http.packet(f[:ci], {'post'=>true}) }
+      assert(http.requests == 2)
+    end
+    channels = Maintenance::AssessmentKotlinBuildChannels
+    host = Maintenance::AssessmentJetBrainsDelivery::HOST
+    path = channels.redirect_path(f[:registry])
+    location = "https://#{host}#{path}?Expires=1&Key-Pair-Id=fixture&Signature=test-signed-value&v=1"
+    check_jetbrains_redirect_accounting(f[:registry], location, mod::ARTIFACT_BYTES)
+    reject('kotlin_build_descriptor_redirect_scope') { channels.redirect_target(f[:registry].sub('.jar','-sources.jar'), "Location: #{location}\r\n") }
+    reject('kotlin_build_descriptor_redirect_scope') { channels.redirect_target(f[:registry], "Location: #{location.sub('kotlin-native-utils','kotlin-compiler-embeddable')}\r\n") }
   end
 
   test('dense unbound build coverage retains a compact hash of every classified tag') do

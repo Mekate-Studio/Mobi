@@ -2,6 +2,7 @@
 
 require_relative 'assessment_kotlin_listings'
 require_relative 'assessment_kotlin_build_records'
+require_relative 'assessment_kotlin_build_artifact_binding'
 require_relative 'assessment_maven_source'
 require_relative 'assessment_jetbrains_delivery'
 
@@ -16,9 +17,10 @@ module Maintenance
     LISTED = AssessmentKotlinListings::LISTED
     UNLISTED = 'not_listed_in_checked_build_channels'
     UNAVAILABLE = AssessmentKotlinListings::UNAVAILABLE
-    LIMITS = { 'listings' => SCOPES.size, 'descriptors' => MAX_DESCRIPTORS, 'provider_reads' => SCOPES.size + 4 * MAX_DESCRIPTORS,
+    LIMITS = { 'listings' => SCOPES.size, 'descriptors' => MAX_DESCRIPTORS, 'provider_reads' => SCOPES.size + (4 + AssessmentKotlinBuildArtifactBinding::READS_PER_BINDING) * MAX_DESCRIPTORS,
       'listing_bytes' => 128 * 1024, 'descriptor_bytes' => 64 * 1024, 'commit_bytes' => 128 * 1024, 'build_record_bytes' => 32 * 1024, 'seconds_per_read' => 10,
-      'build_record_rows' => AssessmentKotlinBuildRecords::ROW_LIMIT, 'build_record_lookup_limit' => AssessmentKotlinBuildRecords::SEARCH_LIMIT }.freeze
+      'build_record_rows' => AssessmentKotlinBuildRecords::ROW_LIMIT, 'build_record_lookup_limit' => AssessmentKotlinBuildRecords::SEARCH_LIMIT,
+      'ci_artifact_metadata_bytes' => AssessmentKotlinBuildArtifactBinding::METADATA_BYTES, 'ci_artifact_bytes' => AssessmentKotlinBuildArtifactBinding::ARTIFACT_BYTES }.freeze
     module_function
 
     def redirect_path(url)
@@ -26,8 +28,17 @@ module Maintenance
       return unless url.start_with?(registry + '/')
 
       path = url.delete_prefix(registry)
-      match = %r{\A/org/jetbrains/kotlin/(?<artifact>[a-z-]+)/(?<version>[^/]+)/\k<artifact>-\k<version>\.pom\z}.match(path)
-      DEV_DELIVERY_ROOT + path if match && DEV.include?(match[:artifact]) && AssessmentReleaseNames.strict?(match[:version])
+      match = %r{\A/org/jetbrains/kotlin/(?<artifact>[a-z-]+)/(?<version>[^/]+)/\k<artifact>-\k<version>\.(?<extension>pom|jar)\z}.match(path)
+      return unless match && DEV.include?(match[:artifact]) && AssessmentReleaseNames.strict?(match[:version])
+      if match[:extension] == 'jar'
+        return unless match[:artifact] == AssessmentKotlinBuildArtifactBinding::ARTIFACT &&
+          AssessmentKotlinBuildRecords.eligible?(match[:version])
+      end
+      DEV_DELIVERY_ROOT + path
+    end
+
+    def redirect_bytes(url)
+      url.end_with?('.jar') ? LIMITS.fetch('ci_artifact_bytes') : LIMITS.fetch('descriptor_bytes')
     end
 
     def redirect_target(url, headers)
@@ -49,10 +60,20 @@ module Maintenance
         version = row.fetch('version_lead')
         [Gem::Version.new(version.downcase), version]
       end.reverse
-      attempts = leads.take(LIMITS['descriptors']).map { |row| probe(http, row, by_id.fetch(row['listed_sources'].first)) }
+      attempts = leads.take(LIMITS['descriptors']).map do |row|
+        listed = row.fetch('listed_sources')
+        attempt = probe(http, row, by_id.fetch(listed.first))
+        checkout = attempt['build_record']
+        binding = AssessmentKotlinBuildArtifactBinding
+        if checkout && checkout['state'] == 'checkout_revision_corroborated' && listed.include?(binding::LISTING)
+          attempt['artifact_binding'] = binding.observe(http, row['version_lead'], checkout, by_id.fetch(binding::LISTING))
+        end
+        attempt
+      end
       { 'repository' => REPOSITORY, 'baseline' => baseline, 'inventory_sha256' => inventory_sha,
         'deriver_sha256' => Maintenance.file_sha(__FILE__), 'descriptor_parser_sha256' => Maintenance.file_sha(File.join(__dir__, 'assessment_maven_source.rb')),
         'build_record_parser_sha256' => Maintenance.file_sha(File.join(__dir__, 'assessment_kotlin_build_records.rb')),
+        'artifact_binding_deriver_sha256' => Maintenance.file_sha(File.join(__dir__, 'assessment_kotlin_build_artifact_binding.rb')),
         'limits' => LIMITS, 'authority' => 'exact_build_channel_scopes_only', 'sources' => sources.map(&:first),
         'counts' => counts, 'membership_sha256' => Maintenance.digest(members),
         'examples' => leads.take(AssessmentReleaseNames::MAX_PROOFS), 'descriptor_attempts' => attempts,
