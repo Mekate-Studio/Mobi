@@ -660,11 +660,26 @@ A source claim requires the exact coordinate, the official SCM repository,
 and an immutable revision that matches both the advertised target and the
 independently resolved exact tag. Exact dev POM paths may use one signed
 delivery hop. Both hops count toward the existing budget and receipts omit
-the signed query. The whole check uses at most thirteen physical requests.
-The unbound group stays blocked
+the signed query. The unbound group stays blocked
 for canonical publication and byte provenance, including when a descriptor
 corroborates source. The build-channel registry is evidence only and supplies
 no dependency resolver input.
+
+A dev POM with exact coordinates and the official SCM repository can
+trigger a separate checkout check when it lacks an immutable revision. The
+assessor first verifies the exact Git tag against the retained advertisement.
+It then queries the public Kotlin compiler and Maven-artifact TeamCity
+configuration for the exact build number. The query checks up to 5,000
+records and returns at most two rows. A single successful finished
+non-personal build with one matching Git revision corroborates the build
+checkout. Missing or ambiguous records leave that stage incomplete and
+preserve any verified Git target. No TeamCity credentials are needed. See
+the [Kotlin project README](https://github.com/JetBrains/kotlin#kotlin-programming-language)
+and [TeamCity build details](https://www.jetbrains.com/help/teamcity/rest/get-build-details.html).
+
+The combined build-channel check uses at most sixteen physical requests
+within the existing provider budget. The CI checkout and the still-missing
+Maven source binding are recorded independently.
 
 Selected Maven-coordinate checks, actual-code and security/provenance stages and
 meaningful native qualification retain their existing roles. Canonical published

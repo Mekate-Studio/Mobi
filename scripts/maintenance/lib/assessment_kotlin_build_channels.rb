@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'assessment_kotlin_listings'
+require_relative 'assessment_kotlin_build_records'
 require_relative 'assessment_maven_source'
 require_relative 'assessment_jetbrains_delivery'
 
@@ -15,8 +16,9 @@ module Maintenance
     LISTED = AssessmentKotlinListings::LISTED
     UNLISTED = 'not_listed_in_checked_build_channels'
     UNAVAILABLE = AssessmentKotlinListings::UNAVAILABLE
-    LIMITS = { 'listings' => SCOPES.size, 'descriptors' => MAX_DESCRIPTORS, 'provider_reads' => SCOPES.size + 3 * MAX_DESCRIPTORS,
-      'listing_bytes' => 128 * 1024, 'descriptor_bytes' => 64 * 1024, 'commit_bytes' => 128 * 1024, 'seconds_per_read' => 10 }.freeze
+    LIMITS = { 'listings' => SCOPES.size, 'descriptors' => MAX_DESCRIPTORS, 'provider_reads' => SCOPES.size + 4 * MAX_DESCRIPTORS,
+      'listing_bytes' => 128 * 1024, 'descriptor_bytes' => 64 * 1024, 'commit_bytes' => 128 * 1024, 'build_record_bytes' => 32 * 1024, 'seconds_per_read' => 10,
+      'build_record_rows' => AssessmentKotlinBuildRecords::ROW_LIMIT, 'build_record_lookup_limit' => AssessmentKotlinBuildRecords::SEARCH_LIMIT }.freeze
     module_function
 
     def redirect_path(url)
@@ -50,6 +52,7 @@ module Maintenance
       attempts = leads.take(LIMITS['descriptors']).map { |row| probe(http, row, by_id.fetch(row['listed_sources'].first)) }
       { 'repository' => REPOSITORY, 'baseline' => baseline, 'inventory_sha256' => inventory_sha,
         'deriver_sha256' => Maintenance.file_sha(__FILE__), 'descriptor_parser_sha256' => Maintenance.file_sha(File.join(__dir__, 'assessment_maven_source.rb')),
+        'build_record_parser_sha256' => Maintenance.file_sha(File.join(__dir__, 'assessment_kotlin_build_records.rb')),
         'limits' => LIMITS, 'authority' => 'exact_build_channel_scopes_only', 'sources' => sources.map(&:first),
         'counts' => counts, 'membership_sha256' => Maintenance.digest(members),
         'examples' => leads.take(AssessmentReleaseNames::MAX_PROOFS), 'descriptor_attempts' => attempts,
@@ -82,15 +85,19 @@ module Maintenance
       body = read(http, result, base + "/#{version}/#{artifact}-#{version}.pom", 'descriptor_bytes')
       project = AssessmentMavenSource.project(body, group, artifact, version, failure: 'kotlin_build_descriptor')
       result['coordinate_verified'] = true
-      revision = AssessmentMavenSource.revision(project, REPOSITORY, failure: 'kotlin_build_descriptor')
+      begin
+        revision = AssessmentMavenSource.revision(project, REPOSITORY, failure: 'kotlin_build_descriptor')
+      rescue Failure => error
+        if error.message == 'kotlin_build_descriptor_immutable_revision_unavailable' &&
+            source['channel'] == 'dev' && AssessmentKotlinBuildRecords.eligible?(version)
+          result['build_record'] = observe_checkout(http, result, tag.fetch('name'), version, target)
+        end
+        raise
+      end
       raise Failure, 'kotlin_build_descriptor_advertised_target_mismatch' unless revision == target
 
       result['descriptor_revision'] = revision
-      url = "https://api.github.com/repos/#{REPOSITORY}/commits/#{CGI.escape('refs/tags/' + tag.fetch('name'))}"
-      commit = JSON.parse(read(http, result, url, 'commit_bytes'))
-      unless commit.is_a?(Hash) && commit['sha'] == revision && commit['html_url'] == "https://github.com/#{REPOSITORY}/commit/#{revision}"
-        raise Failure, 'kotlin_build_descriptor_resolved_target_mismatch'
-      end
+      verify_tag(http, result, tag.fetch('name'), revision)
 
       # This scope binds a POM's source claim. Byte verification and canonical
       # publication authority remain with their existing stages.
@@ -99,6 +106,29 @@ module Maintenance
       result.merge('reason' => error.message)
     rescue REXML::ParseException, JSON::ParserError
       result.merge('reason' => 'kotlin_build_publication_response_invalid')
+    end
+
+    def observe_checkout(http, result, tag, version, target)
+      observation = { 'state' => 'incomplete', 'configuration' => AssessmentKotlinBuildRecords::CONFIGURATION,
+        'resolved_git_target' => nil }
+      verify_tag(http, result, tag, target)
+      observation['resolved_git_target'] = target
+      body = read(http, result, AssessmentKotlinBuildRecords.url(version), 'build_record_bytes')
+      # The build record describes its checkout. It cannot supply the missing
+      # immutable revision for the selected Maven publication on its own.
+      observation.merge(AssessmentKotlinBuildRecords.checkout(body, version, target))
+    rescue Failure => error
+      observation.merge('reason' => error.message)
+    rescue JSON::ParserError
+      observation.merge('reason' => 'kotlin_ci_git_tag_response_invalid')
+    end
+
+    def verify_tag(http, result, tag, revision)
+      url = "https://api.github.com/repos/#{REPOSITORY}/commits/#{CGI.escape('refs/tags/' + tag)}"
+      commit = JSON.parse(read(http, result, url, 'commit_bytes'))
+      unless commit.is_a?(Hash) && commit['sha'] == revision && commit['html_url'] == "https://github.com/#{REPOSITORY}/commit/#{revision}"
+        raise Failure, 'kotlin_build_descriptor_resolved_target_mismatch'
+      end
     end
 
     def read(http, result, url, bound)

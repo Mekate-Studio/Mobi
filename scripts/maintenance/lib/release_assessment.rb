@@ -46,7 +46,7 @@ module Maintenance
       # GitHub's vendor type is not a generic JSON type: YouTrack rejects it.
       # Raw Maven/artifact bodies must remain independent of JSON negotiation.
       return 'application/vnd.github+json' if uri.host == 'api.github.com'
-      return 'application/json' if %w[youtrack.jetbrains.com api.osv.dev].include?(uri.host)
+      return 'application/json' if %w[youtrack.jetbrains.com api.osv.dev].include?(uri.host) || uri.host == AssessmentKotlinBuildRecords::HOST
       '*/*'
     end
 
@@ -148,7 +148,12 @@ module Maintenance
       raise Failure, 'invalid_provider_response_limit' unless max_bytes.is_a?(Integer) && max_bytes.positive? && max_bytes <= MAX_BYTES
       raise Failure, 'provider_deadline' if seconds && (!seconds.is_a?(Numeric) || !seconds.finite? || seconds <= 0)
       uri = URI(url)
-      raise Failure, 'Unsupported assessment URL' unless uri.scheme == 'https' && (git_tags ? uri.host == 'github.com' && uri.path.match?(%r{\A/[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.git\z}) : HOSTS.include?(uri.host)) && !uri.userinfo && !uri.fragment && [nil, 443].include?(uri.port)
+      allowed = if git_tags
+        uri.host == 'github.com' && uri.path.match?(%r{\A/[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.git\z})
+      else
+        HOSTS.include?(uri.host) || (payload.nil? && AssessmentKotlinBuildRecords.valid_request?(uri))
+      end
+      raise Failure, 'Unsupported assessment URL' unless uri.scheme == 'https' && allowed && !uri.userinfo && !uri.fragment && [nil, 443].include?(uri.port)
       key = [url, Maintenance.digest(payload)]
       if @cache.key?(key)
         raise Failure, 'provider_response_size' if @cache.fetch(key).bytesize > max_bytes
