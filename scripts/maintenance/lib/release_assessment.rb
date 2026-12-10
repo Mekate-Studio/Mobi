@@ -328,7 +328,8 @@ module Maintenance
     # Releases omit unpublished-to-GitHub prereleases. Cross-check official tags
     # and the actual Maven coordinates; absent notes/dates remain blockers,
     # rather than being invented from tag order or an artifact's fetch time.
-    def channels(http, repository, baseline, catalog, maven: [], kotlin_tuple: false, recover_toolchain: false, now: Time.now.utc)
+    def channels(http, repository, baseline, catalog, maven: [], kotlin_tuple: false, recover_toolchain: false,
+      kotlin_descriptor_after: nil, now: Time.now.utc)
       # Witnesses are intermediate data from collect. The packet carries only
       # the input digest and a compact summary of the proofs that matched.
       catalog = catalog.dup
@@ -475,7 +476,8 @@ module Maintenance
         group = inventory.fetch('blocked_build_group')
         group['listing_coverage'] = listings.build_coverage(blocked_builds, inventory['sha256'])
         unless blocked_builds.empty?
-          group['build_channel_coverage'] = AssessmentKotlinBuildChannels.collect(http, blocked_builds, baseline, inventory['sha256'])
+          group['build_channel_coverage'] = AssessmentKotlinBuildChannels.collect(http, blocked_builds, baseline, inventory['sha256'],
+            descriptor_after: kotlin_descriptor_after)
         end
       end
       if recover_toolchain

@@ -668,6 +668,9 @@ module ReleaseAssessmentTest
           values.map { |version| "<version>#{version}</version>" }.join + '</versions></versioning></metadata>'
       end
       if url.end_with?('.pom')
+        failure = descriptor.fetch('failures', {})[url.split('/')[-2]]
+        raise Maintenance::Failure, failure if failure
+
         version = descriptor.fetch('version', url.split('/')[-2])
         repo = descriptor.fetch('repo', 'https://github.com/JetBrains/kotlin')
         tag = descriptor.fetch('tag', 'b' * 40)
@@ -685,9 +688,9 @@ module ReleaseAssessmentTest
     [transport, requests]
   end
 
-  def self.build_channel_evidence(http, versions)
+  def self.build_channel_evidence(http, versions, after: nil)
     tags = versions.map { |version| { 'name' => 'build-' + version, 'object_sha' => 'a' * 40, 'peeled_sha' => 'b' * 40 } }
-    Maintenance::AssessmentKotlinBuildChannels.collect(http, tags, '2.5.0-RC', 'c' * 64)
+    Maintenance::AssessmentKotlinBuildChannels.collect(http, tags, '2.5.0-RC', 'c' * 64, descriptor_after: after)
   end
 
   test('build channels bind exact listed POMs to agreeing advertised and independent tag targets') do
@@ -703,6 +706,42 @@ module ReleaseAssessmentTest
       options == { json: false, max_bytes: 128 * 1024, seconds: 10 } })
     assert(requests.drop(4).each_slice(2).all? { |pom, git| pom.first.end_with?('.pom') && pom.last[:max_bytes] == 64 * 1024 &&
       git.first.include?('/commits/refs%2Ftags%2Fbuild-') && git.last[:max_bytes] == 128 * 1024 })
+  end
+
+  test('descriptor windows resume by version across listing changes and wrap under the same bound') do
+    versions = %w[2.6.0-dev-10 2.6.0-dev-6 2.6.0-dev-5 2.6.0-dev-3 2.6.0-dev-2 2.6.0-dev-1]
+    http, requests = build_channel_fixture(versions)
+    val = build_channel_evidence(http, versions.reverse, after: '2.6.0-dev-7')
+    assert(val['descriptor_attempts'].map { |row| row['version_lead'] } == %w[2.6.0-dev-6 2.6.0-dev-5 2.6.0-dev-3])
+    assert(val['descriptor_selection'] == { 'state' => 'advanced', 'after' => '2.6.0-dev-7', 'next_after' => '2.6.0-dev-3' })
+    assert(val['descriptor_deferred'] == 3 && requests.size == 10)
+    wrapped = build_channel_evidence(http, versions, after: val.dig('descriptor_selection', 'next_after'))
+    assert(wrapped['descriptor_attempts'].map { |row| row['version_lead'] } == %w[2.6.0-dev-2 2.6.0-dev-1 2.6.0-dev-10])
+    assert(wrapped['membership_sha256'] == val['membership_sha256'] && wrapped['counts'] == val['counts'])
+    invalid = build_channel_evidence(http, versions, after: { 'unexpected' => 'cursor' })
+    assert(invalid.dig('descriptor_selection', 'after').nil? &&
+      invalid['descriptor_attempts'].map { |row| row['version_lead'] } == %w[2.6.0-dev-10 2.6.0-dev-6 2.6.0-dev-5])
+    empty = build_channel_evidence(http, ['2.6.0-dev-11'], after: '2.6.0-dev-3')
+    assert(empty['descriptor_selection'] == { 'state' => 'no_listed_leads', 'after' => '2.6.0-dev-3', 'next_after' => '2.6.0-dev-3' })
+  end
+
+  test('descriptor progress holds on incomplete listings and stops before provider refusals') do
+    versions = %w[2.6.0-dev-6 2.6.0-dev-5 2.6.0-dev-4 2.6.0-dev-3 2.6.0-dev-2 2.6.0-dev-1]
+    after = versions.first
+    partial, = build_channel_fixture(versions, listing_overrides: { ['dev','kotlin-native-utils'] => nil })
+    val = build_channel_evidence(partial, versions, after: after)
+    assert(val['descriptor_attempts'].first['state'] == 'descriptor_source_corroborated')
+    assert(val['descriptor_selection'] == { 'state' => 'listing_incomplete', 'after' => after, 'next_after' => after })
+    %w[provider_request_budget provider_total_byte_budget provider_deadline provider_retry_after_active].each do |reason|
+      limited, = build_channel_fixture(versions, descriptor: { 'failures' => { '2.6.0-dev-4' => reason } })
+      val = build_channel_evidence(limited, versions, after: after)
+      assert(val['descriptor_selection'] == { 'state' => 'provider_refused', 'after' => after, 'next_after' => '2.6.0-dev-5' })
+      assert(val['descriptor_attempts'][1]['reason'] == reason && val['descriptor_attempts'][2]['state'] == 'descriptor_source_corroborated')
+    end
+    missing, = build_channel_fixture(versions, descriptor: { 'failures' => { '2.6.0-dev-5' => 'provider_http_404' } })
+    val = build_channel_evidence(missing, versions, after: after)
+    assert(val['descriptor_attempts'].first['reason'] == 'provider_http_404')
+    assert(val['descriptor_selection'] == { 'state' => 'advanced', 'after' => after, 'next_after' => '2.6.0-dev-3' })
   end
 
   test('build-channel listing failures preserve positive sibling evidence and withhold absence') do
@@ -1501,12 +1540,15 @@ module ReleaseAssessmentTest
       File.write(File.join(root, 'shared-core/module.yaml'), "dependencies:\n  - dev.zacsweers.metro:runtime:1.5.0\n  - org.jetbrains.kotlin:swift-export-embeddable:2.5.0-RC\n")
       File.write(File.join(root, 'shared-core/FeedApi.kt'), 'class FeedApi')
       Dir.mkdir(File.join(root, 'evidence'))
+      build_versions = (1..6).map { |number| "2.6.0-dev-#{number}" }
       transport = lambda do |url|
         if url.end_with?('maven-metadata.xml')
           group, artifact, versions = if url.include?('/dev/zacsweers/metro/')
                                        ['dev.zacsweers.metro', url.include?('/compiler/') ? 'compiler' : 'runtime', %w[1.5.0 1.6.0]]
                                      elsif url.include?('/kotlin-cli/')
                                        ['org.jetbrains.kotlin', 'kotlin-cli', ['0.14.1']]
+                                     elsif url.start_with?(Maintenance::AssessmentKotlinBuildChannels::ROOT + '/bootstrap/')
+                                       ['org.jetbrains.kotlin', 'kotlin-compiler', build_versions]
                                      else
                                        ['org.jetbrains.kotlin', url.split('/')[-2], ['2.5.0-RC']]
                                      end
@@ -1518,8 +1560,17 @@ module ReleaseAssessmentTest
           rows = [release(version)]
           rows << release('1.6.0') if version == '1.5.0'
           repository = url[%r{/repos/(.+)/releases\?}, 1]
+          if repository == 'JetBrains/kotlin'
+            %w[2.3.0 2.4.0].each { |value| rows << release(value, tag_name: 'build-' + value, name: "Kotlin #{value}") }
+          end
           rows.each { |row| row['html_url'] = "https://github.com/#{repository}/releases/tag/#{row['tag_name']}" }
           JSON.generate(rows)
+        elsif url.end_with?('.pom')
+          version = url.split('/')[-2]
+          "<project><groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-compiler</artifactId><version>#{version}</version>" +
+            "<scm><url>https://github.com/JetBrains/kotlin</url><tag>#{'b' * 40}</tag></scm></project>"
+        elsif url.include?('/commits/refs%2Ftags%2Fbuild-')
+          JSON.generate('sha' => 'b' * 40, 'html_url' => "https://github.com/JetBrains/kotlin/commit/#{'b' * 40}")
         elsif url.include?('/compare/')
           JSON.generate('base_commit' => { 'sha' => 'a' * 40 }, 'merge_base_commit' => { 'sha' => 'a' * 40 }, 'status' => 'ahead',
             'total_commits' => 1, 'commits' => [{ 'sha' => 'b' * 40 }],
@@ -1530,7 +1581,11 @@ module ReleaseAssessmentTest
       end
       tags = lambda do |repository, seconds:|
         versions = repository == 'ZacSweers/metro' ? %w[1.5.0 1.6.0] : repository.include?('kotlin-toolchain') ? ['0.14.1'] : ['2.5.0-RC']
-        versions.each_with_index.map { |version, index| (index.zero? ? 'a' : 'b') * 40 + "\trefs/tags/v#{version}\n" }.join
+        standard = versions.each_with_index.map { |version, index| (index.zero? ? 'a' : 'b') * 40 + "\trefs/tags/v#{version}\n" }
+        if repository == 'JetBrains/kotlin'
+          standard.concat(build_versions.map { |value| 'b' * 40 + "\trefs/tags/build-#{value}\n" })
+        end
+        standard.join
       end
       http = Maintenance::AssessmentHTTP.new(File.join(root, 'evidence'), transport: transport, tag_transport: tags)
       called = 0
@@ -1552,8 +1607,16 @@ module ReleaseAssessmentTest
       assert(result['completion']['source_binding']['source_sha256'] == result['source_sha256'])
       assert(result['completion']['milestones'].last['state'] == 'not_implemented')
       assert(File.read(File.join(runner.output, 'summary.md')).include?('MNT-01'))
-      second = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW + 1).run
+      kotlin_channels = ->(packet) { packet.dig('catalogs', 'kotlin', 'tag_inventory', 'blocked_build_group', 'build_channel_coverage') }
+      assert(kotlin_channels.call(result)['descriptor_attempts'].map { |attempt| attempt['version_lead'] } == build_versions.last(3).reverse)
+      assert(File.read(File.join(runner.output, 'summary.md')).include?('Cursor advanced (start to 2.6.0-dev-4)'))
+      next_http = Maintenance::AssessmentHTTP.new(File.join(root, 'evidence'), transport: transport, tag_transport: tags)
+      second = Maintenance::ReleaseAssessment.new(root, http: next_http, qualifier: qualifier, now: NOW + 1).run
       assert(second['history_state'] == 'restored' && second['selection_order'].first == 'tca')
+      assert(kotlin_channels.call(second)['descriptor_attempts'].map { |attempt| attempt['version_lead'] } == build_versions.first(3).reverse)
+      assert(kotlin_channels.call(second)['descriptor_attempts'].all? { |attempt| attempt['state'] == 'descriptor_source_corroborated' })
+      assert(next_http.receipts.count { |receipt| receipt['url'].end_with?('.pom') } == 3)
+      assert(second['notification']['changes'].none? { |change| change['field'].start_with?('selection_cursor') })
       assert(called == 2)
       assert(second['selection'] == { 'mode' => 'rotation' })
       default_history = File.join(root, '.maintenance/release-assessment-state.json')
@@ -1561,12 +1624,15 @@ module ReleaseAssessmentTest
       focused = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW + 2, component: 'metro').run
       assert(called == 3 && focused['selection'] == { 'mode' => 'component', 'component' => 'metro' })
       assert(focused['history_state'] == 'missing' && focused['catalogs'].size == 6)
+      assert(kotlin_channels.call(focused).dig('descriptor_selection', 'after').nil?)
       assert(focused['bounds']['qualified_candidates'] == 1 && focused['bounds']['official_evidence_api_requests'] == second['bounds']['official_evidence_api_requests'])
       assert(Maintenance.file_sha(default_history) == default_sha && File.file?(File.join(root, '.maintenance/release-assessment-metro-state.json')))
       restored = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW + 3, component: 'metro').run
       assert(called == 4 && restored['history_state'] == 'restored')
+      assert(kotlin_channels.call(restored).dig('descriptor_selection', 'after') == '2.6.0-dev-4')
       excluded = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW + 4, component: 'kotlin', previous: default_history).run
       assert(called == 4 && excluded['history_state'] != 'restored')
+      assert(kotlin_channels.call(excluded).dig('descriptor_selection', 'after').nil?)
       assert(excluded['assessments'].find { |entry| entry['component'] == 'metro' }.dig('decision', 'reason') == 'component_not_selected')
       assert(excluded['assessments'].none? { |entry| entry['assessment_started'] } && !excluded['assessment_prerequisite_complete'])
       assert(Maintenance.file_sha(default_history) == default_sha)

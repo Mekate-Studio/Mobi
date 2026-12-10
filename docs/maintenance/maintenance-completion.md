@@ -38,12 +38,13 @@ Next cohesive increment: resolve catalog/publication identity blockers in the
 retained official evidence model, then run the full automation. Do not fetch or
 interpret candidate evidence manually while the prerequisite is open.
 
-The [Kotlin dev artifact byte result](evidence/2026-12-10-kotlin-dev-artifact-bytes.md)
-matches three Kotlin/Native utility JARs to public CI checkouts. Canonical
-publication binding remains open for all 3,981 build tags. The inventory
-retains 273 unknown tags and two unreadable publications.
-Toolchain still needs canonical publications and archive/source binding. Its
-latest batch leaves 60 leads deferred.
+The [Kotlin build-channel rotation](evidence/2026-12-10-kotlin-build-descriptor-rotation.md)
+used scoped history to assess three different listed leads. All three
+Kotlin/Native utility JARs matched public CI archive members. Canonical
+publication binding remains open for all 3,987 build
+tags. The inventory retains 273 unknown tags and
+2 unreadable publications. Toolchain still needs canonical
+publications and archive/source binding.
 
 ## MNT-02
 

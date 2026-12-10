@@ -655,7 +655,17 @@ build tag. The packet binds the results to the inventory and the listing
 digests. A missing or malformed listing leaves unmatched coverage unavailable.
 Absence from all four listings describes those scopes at capture time.
 
-For up to three newest exact matches, the assessor reads one versioned POM.
+The assessor reads one versioned POM for each of up to three listed leads.
+The first run starts with the newest. A restored assessment snapshot resumes
+with the next lower listed version and wraps to the newest as needed.
+The cursor works across listing changes, including when its prior version
+disappears. Incomplete listings hold the cursor. A provider limit during
+POM acquisition holds progression before that slot, while an ordinary
+provider failure stays visible and can be retried on the next pass.
+Local, scheduled and focused runs use their existing history scopes.
+The packet records the previous and next cursor and this run's deferred
+count. Every selected probe uses current evidence.
+
 A source claim requires the exact coordinate, the official SCM repository,
 and an immutable revision that matches both the advertised target and the
 independently resolved exact tag. Exact dev POM paths may use one signed
