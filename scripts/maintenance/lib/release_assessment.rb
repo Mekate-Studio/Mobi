@@ -82,7 +82,7 @@ module Maintenance
     def jetbrains_redirect(url, headers)
       if @request_limit <= AssessmentToolchainDelivery::MAX_BYTES && AssessmentToolchainDelivery.redirect_path(url)
         AssessmentToolchainDelivery.redirect_target(url, headers)
-      elsif AssessmentKotlinBuildChannels.redirect_path(url) && @request_limit <= AssessmentKotlinBuildChannels.redirect_bytes(url)
+      elsif (limit = AssessmentKotlinBuildChannels.redirect_bytes(url)) && @request_limit <= limit
         AssessmentKotlinBuildChannels.redirect_target(url, headers)
       end
     end
@@ -146,9 +146,17 @@ module Maintenance
     end
 
     def fetch(url, payload = nil, max_bytes: MAX_BYTES, seconds: nil, git_tags: false)
-      raise Failure, 'invalid_provider_response_limit' unless max_bytes.is_a?(Integer) && max_bytes.positive? && max_bytes <= MAX_BYTES
+      raise Failure, 'invalid_provider_response_limit' unless max_bytes.is_a?(Integer) && max_bytes.positive?
       raise Failure, 'provider_deadline' if seconds && (!seconds.is_a?(Numeric) || !seconds.finite? || seconds <= 0)
       uri = URI(url)
+      if max_bytes > MAX_BYTES
+        # The general provider limit still applies outside the exact read-only
+        # Kotlin content routes. The shared byte budget is reserved below.
+        scoped_limit = if payload.nil? && !git_tags
+                         AssessmentKotlinBuildArtifactBinding.ci_request_bytes(uri) || AssessmentKotlinBuildChannels.redirect_bytes(url)
+                       end
+        raise Failure, 'invalid_provider_response_limit' unless scoped_limit && max_bytes <= scoped_limit
+      end
       allowed = if git_tags
         uri.host == 'github.com' && uri.path.match?(%r{\A/[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.git\z})
       else

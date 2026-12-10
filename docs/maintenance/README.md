@@ -1,5 +1,9 @@
 # Quality and dependency maintenance
 
+The [Kotlin Swift exporter byte check](evidence/2026-12-10-kotlin-swift-export-artifact-bytes.md)
+matched one published dev exporter JAR to its exact public CI archive member.
+Canonical publication and security evidence remain incomplete.
+
 The [Kotlin build-channel rotation](evidence/2026-12-10-kotlin-build-descriptor-rotation.md)
 uses scoped assessment history to rotate through up to three listed leads per run.
 The fresh continuation corroborated three more Kotlin/Native utility JARs.

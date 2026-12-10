@@ -38,13 +38,13 @@ Next cohesive increment: resolve catalog/publication identity blockers in the
 retained official evidence model, then run the full automation. Do not fetch or
 interpret candidate evidence manually while the prerequisite is open.
 
-The [Kotlin build-channel rotation](evidence/2026-12-10-kotlin-build-descriptor-rotation.md)
-used scoped history to assess three different listed leads. All three
-Kotlin/Native utility JARs matched public CI archive members. Canonical
-publication binding remains open for all 3,987 build
-tags. The inventory retains 273 unknown tags and
-2 unreadable publications. Toolchain still needs canonical
-publications and archive/source binding.
+The [Kotlin Swift exporter byte check](evidence/2026-12-10-kotlin-swift-export-artifact-bytes.md)
+binds one exact dev exporter JAR to its corroborated public CI checkout.
+Wider exporter coverage, the compiler companion and two utility member
+mismatches remain open. Canonical publication binding remains open for
+3,992 build tags. The inventory retains
+273 unknown tags and 2 unreadable publications.
+Toolchain still needs canonical publications and archive/source binding.
 
 ## MNT-02
 

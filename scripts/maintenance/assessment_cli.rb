@@ -287,6 +287,11 @@ module Maintenance
           matches = bindings.count { |entry| entry['state'] == 'published_bytes_match_checkout' }
           lines << "Kotlin/Native utility artifacts: #{matches} exact published JARs matched CI bytes across #{bindings.size} attempts."
         end
+        exporter = channels.fetch('descriptor_attempts').filter_map { |attempt| attempt['swift_export_artifact_binding'] }.first
+        if exporter
+          detail = exporter['reason'] || exporter.fetch('state')
+          lines << "Kotlin Swift exporter dev artifact #{exporter.fetch('version')} reported #{detail}."
+        end
       end
       omitted = report['assessments'].size - visible.size
       lines << '' << "#{omitted} additional version decisions are retained in report.json." if omitted.positive?
