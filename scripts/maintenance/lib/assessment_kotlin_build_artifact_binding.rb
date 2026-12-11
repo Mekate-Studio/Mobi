@@ -10,8 +10,10 @@ module Maintenance
     SWIFT_EXPORT = 'swift-export-embeddable'
     SWIFT_EXPORT_LISTING = 'dev/' + SWIFT_EXPORT
     MAVEN_PATH = '/org/jetbrains/kotlin/'
-    MEMBER_ROOT = 'maven.zip!' + MAVEN_PATH
+    ARCHIVE = 'maven.zip'
+    MEMBER_ROOT = ARCHIVE + '!' + MAVEN_PATH
     METADATA_QUERY = 'fields=name%2CfullName%2Csize'
+    EMPTY_METADATA = { 'name' => '', 'fullName' => '' }.freeze
     METADATA_BYTES = 16 * 1024
     ARTIFACT_BYTES = 1024 * 1024
     SWIFT_EXPORT_BYTES = 12 * 1024 * 1024
@@ -28,19 +30,31 @@ module Maintenance
       "#{MEMBER_ROOT}#{artifact}/#{version}/#{filename(version, artifact: artifact)}"
     end
 
+    def ci_artifacts_url(build_id)
+      "https://#{AssessmentKotlinBuildRecords::HOST}#{AssessmentKotlinBuildRecords::PATH}/id:#{build_id}/artifacts"
+    end
+
     def ci_url(build_id, version, kind, artifact: ARTIFACT)
       suffix = kind == 'metadata' ? '?' + METADATA_QUERY : ''
       path = member(version, artifact: artifact)
-      "https://#{AssessmentKotlinBuildRecords::HOST}#{AssessmentKotlinBuildRecords::PATH}/id:#{build_id}/artifacts/#{kind}/#{path}#{suffix}"
+      "#{ci_artifacts_url(build_id)}/#{kind}/#{path}#{suffix}"
+    end
+
+    def archive_metadata_url(build_id)
+      "#{ci_artifacts_url(build_id)}/metadata/#{ARCHIVE}?#{METADATA_QUERY}"
     end
 
     def ci_request_bytes(uri)
-      return unless uri.host == AssessmentKotlinBuildRecords::HOST
       prefix = AssessmentKotlinBuildRecords::PATH
+      return unless uri.host == AssessmentKotlinBuildRecords::HOST && uri.path.start_with?(prefix + '/')
       path = uri.path.delete_prefix(prefix)
+      if uri.query == METADATA_QUERY && path.match?(%r{\A/id:[1-9][0-9]{0,19}/artifacts/metadata/#{Regexp.escape(ARCHIVE)}\z})
+        return METADATA_BYTES
+      end
+
       pattern = %r{\A/id:[1-9][0-9]{0,19}/artifacts/(?<kind>metadata|content)/#{Regexp.escape(MEMBER_ROOT)}(?<artifact>[a-z-]+)/(?<version>[^/]+)/\k<artifact>-\k<version>\.jar\z}
       match = pattern.match(path)
-      return unless uri.path.start_with?(prefix + '/') && match && AssessmentKotlinBuildRecords.eligible?(match[:version])
+      return unless match && AssessmentKotlinBuildRecords.eligible?(match[:version])
       content_bytes = CONTENT_BYTES[match[:artifact]]
       return unless content_bytes
 
@@ -72,6 +86,12 @@ module Maintenance
       result['revision'] = checkout['revision']
       metadata_url = ci_url(build_id, version, 'metadata', artifact: artifact)
       metadata = JSON.parse(read(http, result, metadata_url, METADATA_BYTES))
+      if metadata == EMPTY_METADATA
+        # The guest API can return an empty object shape with HTTP 200. Only
+        # this observed response warrants checking the enclosing archive.
+        result['archive_metadata'] = observe_archive_metadata(http, result, build_id)
+        raise Failure, 'kotlin_ci_artifact_metadata_unavailable'
+      end
       jar = filename(version, artifact: artifact)
       unless metadata.is_a?(Hash) && metadata['fullName'] == member(version, artifact: artifact) && metadata['name'] == jar
         raise Failure, 'kotlin_ci_artifact_member_mismatch'
@@ -92,6 +112,21 @@ module Maintenance
       result.merge('reason' => error.message)
     rescue JSON::ParserError
       result.merge('reason' => 'kotlin_ci_artifact_metadata_invalid')
+    end
+
+    def observe_archive_metadata(http, result, build_id)
+      metadata = JSON.parse(read(http, result, archive_metadata_url(build_id), METADATA_BYTES))
+      return { 'state' => 'unavailable' } if metadata == EMPTY_METADATA
+      unless metadata.is_a?(Hash) && metadata['name'] == ARCHIVE && metadata['fullName'] == ARCHIVE &&
+          metadata['size'].is_a?(Integer) && metadata['size'].between?(1, (1 << 63) - 1)
+        raise Failure, 'kotlin_ci_archive_metadata_unproven'
+      end
+
+      { 'state' => 'observed', 'declared_bytes' => metadata['size'] }
+    rescue Failure => error
+      { 'state' => 'incomplete', 'reason' => error.message }
+    rescue JSON::ParserError
+      { 'state' => 'incomplete', 'reason' => 'kotlin_ci_archive_metadata_invalid' }
     end
 
     def identity(http, result, url, size)

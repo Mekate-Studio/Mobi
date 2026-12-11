@@ -912,6 +912,63 @@ module ReleaseAssessmentTest
     assert(!attempt.key?('artifact_binding') && requests.size == 7)
   end
 
+  test('empty Kotlin member metadata checks only the enclosing archive and preserves the incomplete binding') do
+    mod = Maintenance::AssessmentKotlinBuildArtifactBinding
+    empty = JSON.generate('name' => '', 'fullName' => '')
+    archive = mod.archive_metadata_url(42)
+    [
+      [empty, { 'state' => 'unavailable' }],
+      [JSON.generate('name' => 'maven.zip', 'fullName' => 'maven.zip', 'size' => 430_000_000),
+        { 'state' => 'observed', 'declared_bytes' => 430_000_000 }],
+      [JSON.generate('name' => 'maven.zip', 'fullName' => 'other.zip', 'size' => 500),
+        { 'state' => 'incomplete', 'reason' => 'kotlin_ci_archive_metadata_unproven' }],
+      ['{', { 'state' => 'incomplete', 'reason' => 'kotlin_ci_archive_metadata_invalid' }],
+      [nil, { 'state' => 'incomplete', 'reason' => 'provider_http_404' }]
+    ].each do |body, diagnostic|
+      f = ci_artifact_fixture
+      attempt, requests = ci_artifact_result(f, overrides: { f[:metadata_url] => empty, archive => body })
+      proof = attempt.fetch('artifact_binding')
+      assert(proof['state'] == 'incomplete' && proof['reason'] == 'kotlin_ci_artifact_metadata_unavailable')
+      assert(proof['archive_metadata'] == diagnostic && attempt.dig('build_record', 'state') == 'checkout_revision_corroborated')
+      assert(proof['evidence'].map { |entry| entry['url'] } == [f[:metadata_url], archive])
+      assert(requests.last == [archive, { json: false, max_bytes: mod::METADATA_BYTES, seconds: mod::SECONDS_PER_READ }])
+      assert(!proof.key?('authority') && !proof.key?('ci_artifact') && !proof.key?('registry_artifact'))
+    end
+
+    exporter = ci_artifact_fixture(artifact: mod::SWIFT_EXPORT)
+    attempt, = ci_artifact_result(exporter, overrides: { exporter[:metadata_url] => empty, archive => empty })
+    assert(attempt.dig('swift_export_artifact_binding', 'archive_metadata', 'state') == 'unavailable')
+
+    f = ci_artifact_fixture
+    conflicting = JSON.generate('name' => '', 'fullName' => '', 'size' => 0)
+    attempt, requests = ci_artifact_result(f, overrides: { f[:metadata_url] => conflicting })
+    assert(attempt.dig('artifact_binding', 'reason') == 'kotlin_ci_artifact_member_mismatch')
+    assert(requests.last.first == f[:metadata_url] && !attempt['artifact_binding'].key?('archive_metadata'))
+  end
+
+  test('Kotlin enclosing archive diagnostics are exact bounded GET metadata and share the HTTP cache') do
+    mod = Maintenance::AssessmentKotlinBuildArtifactBinding
+    archive = mod.archive_metadata_url(42)
+    Dir.mktmpdir do |dir|
+      http = Maintenance::AssessmentHTTP.new(dir, token: 'fixture-secret')
+      calls = []
+      http.define_singleton_method(:curl_request) do |url, headers, payload|
+        calls << [url, headers, payload]
+        ['{"name":"","fullName":""}', '200', '']
+      end
+      2.times { assert(http.get(archive, max_bytes: mod::METADATA_BYTES) == mod::EMPTY_METADATA) }
+      assert(calls.size == 1 && calls.first[0] == archive && calls.first[2].nil?)
+      assert(calls.first[1].include?('Accept: application/json') && calls.first[1].none? { |header| header.include?('fixture-secret') })
+      [archive.sub('/metadata/', '/content/'), archive.sub('/metadata/', '/children/'),
+        archive.sub('maven.zip', 'other.zip'), archive.sub('/id:42/', '/id:0/'), archive + '&extra=1'].each do |url|
+        reject('Unsupported assessment URL') { http.get(url, max_bytes: mod::METADATA_BYTES) }
+      end
+      reject('Unsupported assessment URL') { http.get(archive, max_bytes: mod::METADATA_BYTES + 1) }
+      reject('Unsupported assessment URL') { http.packet(archive, { 'post' => true }) }
+      assert(http.requests == 1 && http.receipts.size == 1)
+    end
+  end
+
   test('Kotlin JAR transport permits only named CI members and exact scoped registry delivery') do
     f = ci_artifact_fixture; mod = Maintenance::AssessmentKotlinBuildArtifactBinding
     Dir.mktmpdir do |dir|
