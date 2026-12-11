@@ -25,11 +25,11 @@ history below; completed implementation slices do not establish complete workflo
 coverage or a meaningful completion percentage.
 
 1. MNT-01: complete official catalog/publication and interval identity coverage.
-   The [Kotlin Swift exporter byte check](evidence/2026-12-10-kotlin-swift-export-artifact-bytes.md)
-   matches one published dev exporter JAR to public CI. Continue with wider
-   exporter coverage, the compiler companion, utility member mismatches,
-   canonical publications, unreadable records and unknown tags. Toolchain
-   still needs canonical publications and archive binding.
+   The [Kotlin CI archive metadata check](evidence/2026-12-11-kotlin-ci-artifact-availability.md)
+   attributes the two earlier utility mismatches to unavailable member metadata.
+   Continue with missing artifact evidence, wider exporter coverage, the
+   compiler companion, canonical publications, unreadable records and unknown
+   tags. Toolchain still needs canonical publications and archive binding.
 2. MNT-02/03: complete selected-input/byte provenance and paired security/provider
    coverage through cohesive, bounded implementation increments.
 3. MNT-04: implement and prove exact-packet human approval, drift-safe application

@@ -1,5 +1,9 @@
 # Quality and dependency maintenance
 
+The [Kotlin CI archive metadata check](evidence/2026-12-11-kotlin-ci-artifact-availability.md)
+separates unavailable metadata from conflicting member identity. The fresh
+run corroborated three checkouts and kept all four artifact proofs incomplete.
+
 The [Kotlin Swift exporter byte check](evidence/2026-12-10-kotlin-swift-export-artifact-bytes.md)
 matched one published dev exporter JAR to its exact public CI archive member.
 Canonical publication and security evidence remain incomplete.

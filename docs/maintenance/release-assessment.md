@@ -703,6 +703,15 @@ routes can use up to 12 MiB per copy. The existing signed registry hop uses the
 same exact path and size limit. Each read still shares the assessment's
 aggregate request, byte and time limits.
 
+The guest API can return empty member names with HTTP 200. The assessor
+records that shape as unavailable member metadata and reads metadata for
+the exact enclosing `maven.zip` on the same build. It records an observed
+archive, unavailable archive metadata, or an incomplete diagnostic.
+Conflicting member names, malformed shapes and HTTP failures stay distinct.
+The diagnostic grants no byte or publication evidence and establishes no
+cause for unavailability. Its 16 KiB, ten-second read fits within the existing
+binding limit because the two JAR reads require valid member metadata.
+
 The combined build-channel check uses at most 32 physical requests, including
 up to four for one exporter sample. Each match covers one named coordinate and
 version. Wider exporter coverage, the compiler companion and canonical release
