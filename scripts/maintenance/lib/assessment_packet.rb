@@ -13,8 +13,7 @@ module Maintenance
       raise Failure, 'Assessment evidence missing, symlinked or changed' unless File.file?(path) && !File.symlink?(path) && Maintenance.file_sha(path) == sha
     end
 
-    def verify(root, path, now: Time.now.utc)
-      root = File.realpath(root)
+    def read(root, path)
       path = File.expand_path(path, root)
       parent = File.join(root, '.maintenance', 'release-assessments')
       relative = path.delete_prefix(parent + '/')
@@ -25,6 +24,12 @@ module Maintenance
       expected = Maintenance.digest(report.reject { |key, _| key == 'packet_sha256' })
       raise Failure, 'Assessment packet digest changed' unless report['schema'] == 1 && report['kind'] == 'local_release_assessment' && report['packet_sha256'] == expected
       raise Failure, 'Assessment packet cannot authorize adoption or publication' unless %w[adoption_authorized retirement_authorized pr_creation_authorized].all? { |key| report[key] == false }
+      [report, path, expected]
+    end
+
+    def verify(root, path, now: Time.now.utc)
+      root = File.realpath(root)
+      report, path, expected = read(root, path)
       source = Source.new(root)
       raise Failure, 'Assessment source changed; reassess before approval' unless report['source_sha256'] == Maintenance.digest(source.files)
       binding = report['git'] || report.fetch('assessments').filter_map { |row| row.dig('stages', 'qualification', 'binding', 'git') }.first

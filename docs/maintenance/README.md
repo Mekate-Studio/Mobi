@@ -1,5 +1,9 @@
 # Quality and dependency maintenance
 
+The [retained Kotlin dev artifact replay](evidence/2026-12-11-retained-kotlin-artifact-replay.md)
+reproduced two exact byte proofs from a prior packet offline. The original
+capture and authority limits remain visible from a later checkout.
+
 The [Kotlin dev artifact priority sample](evidence/2026-12-11-kotlin-dev-artifact-priority.md)
 matched the Swift exporter and Kotlin/Native utility JARs for the newest
 paired dev lead in the checked listings. The other two slots advanced the

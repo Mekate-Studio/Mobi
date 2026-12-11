@@ -725,6 +725,21 @@ up to four for one exporter sample. Each match covers one named coordinate and
 version. Wider exporter coverage, the compiler companion and canonical release
 binding remain open.
 
+Replay exact Kotlin dev byte matches from an owned retained assessment packet:
+
+```bash
+./scripts/dev/dependency_updates.sh verify-kotlin-dev-artifacts .maintenance/release-assessments/<run-id>/report.json
+```
+
+Use the original `report.json` and sibling `evidence/` directory, even from a
+later checkout. The command checks the sealed packet and replays its captured
+tag, checkout, dev listing, member metadata and JAR receipts offline. It returns
+only reproduced positive claims, their original assessment identity and the
+count of unverified checks. A packet with zero original byte matches reports
+incomplete. Missing or inconsistent proof inputs fail verification. Historical
+replay renews no freshness and grants no adoption or retirement authority.
+Use `verify-release-assessment` for current-source and assessment verification.
+
 Selected Maven-coordinate checks, actual-code and security/provenance stages and
 meaningful native qualification retain their existing roles. Canonical published
 releases additionally require the source binding below. Unknown metadata keeps
