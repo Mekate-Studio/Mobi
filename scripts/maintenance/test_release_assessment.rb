@@ -2,6 +2,7 @@
 
 require_relative 'assessment_cli'
 require_relative 'lib/assessment_packet'
+require_relative 'lib/assessment_kotlin_artifact_replay'
 require_relative 'lib/assessment_security'
 require_relative 'assessment_check'
 require_relative 'test_build_inputs'
@@ -1116,6 +1117,103 @@ module ReleaseAssessmentTest
       reject('invalid_provider_response_limit') { http.fetch(f[:registry], { 'post' => true }, max_bytes: limit) }
       reject('Unsupported assessment URL') { http.get(f[:ci].sub('https:', 'http:'), max_bytes: limit) }
       assert(http.requests == 2)
+    end
+  end
+
+  def self.retained_kotlin_packet(root)
+    channels = Maintenance::AssessmentKotlinBuildChannels
+    fixture = ci_artifact_fixture
+    version = fixture.fetch(:version)
+    refs = "#{'b' * 40}\trefs/tags/build-#{version}\n"
+    provider, = build_channel_fixture([], listing_overrides: fixture.fetch(:listing),
+      descriptor: { 'tag' => 'HEAD' }, build_record: { 'count' => 1, 'build' => [public_kotlin_build(version)] },
+      artifact_responses: ci_artifact_responses(fixture))
+    run_id = 'e' * 32
+    directory = File.join(root, '.maintenance', 'release-assessments', run_id)
+    evidence = File.join(directory, 'evidence')
+    FileUtils.mkdir_p(evidence)
+    started = Time.now.utc.iso8601
+    http = Maintenance::AssessmentHTTP.new(evidence, transport: ->(url) { provider.get(url) },
+      tag_transport: ->(_repo, seconds:) { refs })
+    tag_refs = http.tag_refs(channels::REPOSITORY)
+    inventory_sha = Digest::SHA256.hexdigest(tag_refs)
+    result = channels.collect(http, Maintenance::AssessmentCatalog.tag_records(tag_refs), '2.5.0-RC', inventory_sha)
+    report = { 'schema' => 1, 'kind' => 'local_release_assessment', 'state' => 'incomplete', 'run_id' => run_id,
+      'created_at' => started, 'operation_state' => 'assessment_packet_recorded',
+      'source_sha256' => 'a' * 64, 'git' => { 'head' => 'b' * 40, 'index_sha256' => 'c' * 64 },
+      'adoption_authorized' => false, 'retirement_authorized' => false, 'pr_creation_authorized' => false,
+      'provider_evidence' => http.receipts, 'catalogs' => { 'kotlin' => { 'repository' => channels::REPOSITORY,
+        'tag_inventory' => { 'sha256' => inventory_sha, 'blocked_build_group' => { 'build_channel_coverage' => result } } } } }
+    [File.join(directory, 'report.json'), report, result.fetch('descriptor_attempts').first]
+  end
+
+  def self.write_retained_kotlin_packet(path, report)
+    report['packet_sha256'] = Maintenance.digest(report.reject { |key, _| key == 'packet_sha256' })
+    File.write(path, JSON.generate(report))
+  end
+
+  test('retained Kotlin dev artifact verification replays captured evidence independently of current source or age') do
+    Dir.mktmpdir do |temp|
+      root = File.realpath(temp)
+      path, report, attempt = retained_kotlin_packet(root)
+      write_retained_kotlin_packet(path, report)
+      before = File.binread(path)
+      replay = Maintenance::AssessmentKotlinArtifactReplay.verify(root, path, now: Time.now.utc + 32 * 86_400)
+      proof = attempt.fetch('artifact_binding')
+      assert(replay['state'] == 'historical_artifacts_verified' && replay['packet_sha256'] == report['packet_sha256'])
+      assert(replay['verified'] == [proof.slice('version', 'coordinate', 'build_id', 'revision', 'ci_artifact')])
+      assert(replay['git'] == report['git'] && replay['assessment_started_at'] == report['created_at'])
+      assert(replay['provider_requests'].zero? && !replay['freshness_renewed'] &&
+        !replay['adoption_authorized'] && !replay['pr_creation_authorized'] && !replay['retirement_authorized'])
+      assert(File.binread(path) == before)
+      proof['state'] = 'incomplete'
+      write_retained_kotlin_packet(path, report)
+      replay = Maintenance::AssessmentKotlinArtifactReplay.verify(root, path)
+      assert(replay['state'] == 'incomplete' && replay['unverified_artifact_checks'] == 1 && replay['verified'].empty?)
+    end
+  end
+
+  test('retained Kotlin artifact verification refuses resealed claims, duplicate receipts, and missing or changed bytes') do
+    mod = Maintenance::AssessmentKotlinArtifactReplay
+    Dir.mktmpdir do |temp|
+      root = File.realpath(temp)
+      path, report, attempt = retained_kotlin_packet(root)
+      proof = attempt.fetch('artifact_binding')
+      captured = proof.fetch('ci_artifact').fetch('sha256')
+      body_path = File.join(File.dirname(path), 'evidence', captured + '.body')
+      body = File.binread(body_path)
+
+      proof['ci_artifact']['sha256'] = 'a' * 64
+      write_retained_kotlin_packet(path, report)
+      reject('artifact proof did not reproduce') { mod.verify(root, path) }
+      proof['ci_artifact']['sha256'] = captured
+
+      target = attempt['advertised_target']
+      attempt['advertised_target'] = 'a' * 40
+      write_retained_kotlin_packet(path, report)
+      reject('tag target changed') { mod.verify(root, path) }
+      attempt['advertised_target'] = target
+
+      receipts = report.fetch('provider_evidence')
+      receipts << receipts.first.dup
+      write_retained_kotlin_packet(path, report)
+      reject('receipt is missing or ambiguous') { mod.verify(root, path) }
+      receipts.pop
+      original_time = receipts.first['retrieved_at']
+      receipts.first['retrieved_at'] = (Time.iso8601(report['created_at']) - 1).iso8601
+      write_retained_kotlin_packet(path, report)
+      reject('Invalid retained Kotlin provider receipt') { mod.verify(root, path) }
+      receipts.first['retrieved_at'] = original_time
+      write_retained_kotlin_packet(path, report)
+
+      File.binwrite(body_path, body + 'extra')
+      reject('artifact proof did not reproduce') { mod.verify(root, path) }
+      File.unlink(body_path)
+      reject('artifact proof did not reproduce') { mod.verify(root, path) }
+      raw = File.join(root, 'outside.body')
+      File.binwrite(raw, body)
+      File.symlink(raw, body_path)
+      reject('artifact proof did not reproduce') { mod.verify(root, path) }
     end
   end
 
