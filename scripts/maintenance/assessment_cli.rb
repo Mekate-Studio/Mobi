@@ -295,7 +295,12 @@ module Maintenance
           detail = exporter['reason'] || exporter.fetch('state')
           lines << "Kotlin Swift exporter dev artifact #{exporter.fetch('version')} reported #{detail}."
         end
-        archive_states = (bindings + [exporter]).compact.filter_map { |entry| entry.dig('archive_metadata', 'state') }.tally
+        compiler = channels.fetch('descriptor_attempts').first&.dig(AssessmentKotlinBuildArtifactBinding::COMPILER_PROOF)
+        if compiler
+          detail = compiler['reason'] || compiler.fetch('state')
+          lines << "Kotlin embeddable compiler dev artifact #{compiler.fetch('version')} reported #{detail}."
+        end
+        archive_states = (bindings + [exporter, compiler]).compact.filter_map { |entry| entry.dig('archive_metadata', 'state') }.tally
         if archive_states.any?
           lines << "Kotlin CI archive metadata for empty member responses was observed for #{archive_states.fetch('observed', 0)} checks, " +
             "unavailable for #{archive_states.fetch('unavailable', 0)} and incomplete for #{archive_states.fetch('incomplete', 0)}."

@@ -9,8 +9,8 @@ module Maintenance
     CHANNELS = AssessmentKotlinBuildChannels
     BINDING = AssessmentKotlinBuildArtifactBinding
     ARTIFACTS = { 'artifact_binding' => BINDING::ARTIFACT,
-      'swift_export_artifact_binding' => BINDING::SWIFT_EXPORT }.freeze
-    MATCHED = 'published_bytes_match_checkout'
+      'swift_export_artifact_binding' => BINDING::SWIFT_EXPORT, BINDING::COMPILER_PROOF => BINDING::COMPILER }.freeze
+    MATCHED = BINDING::MATCHED
 
     # The live recognizers receive only exact, bounded packet receipts here.
     # This reader has no transport or fallback when a capture is missing.
@@ -81,8 +81,15 @@ module Maintenance
       unless attempts.is_a?(Array) && attempts.size <= CHANNELS::MAX_DESCRIPTORS &&
           attempts.all? { |attempt| attempt.is_a?(Hash) } &&
           attempts.map { |attempt| attempt['version_lead'] }.uniq.size == attempts.size &&
-          attempts.count { |attempt| attempt.key?('swift_export_artifact_binding') } <= CHANNELS::LIMITS.fetch('swift_export_artifact_attempts')
+          attempts.count { |attempt| attempt.key?('swift_export_artifact_binding') } <= CHANNELS::LIMITS.fetch('swift_export_artifact_attempts') &&
+          attempts.count { |attempt| attempt.key?(BINDING::COMPILER_PROOF) } <= CHANNELS::LIMITS.fetch('compiler_artifact_attempts')
         raise Failure, 'Invalid retained Kotlin artifact attempt bounds'
+      end
+
+      compiler = attempts.find { |attempt| attempt.dig(BINDING::COMPILER_PROOF, 'state') == MATCHED }
+      if compiler && (!compiler.equal?(attempts.first) || compiler['version_lead'] != channel.dig('descriptor_selection', 'priority_version') ||
+          !CHANNELS.companion_bytes_matched?(compiler))
+        raise Failure, 'Retained Kotlin compiler proof scope changed'
       end
 
       claims = attempts.sum { |attempt| ARTIFACTS.keys.count { |key| attempt.key?(key) } }

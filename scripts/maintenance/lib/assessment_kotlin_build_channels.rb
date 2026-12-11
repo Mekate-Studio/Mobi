@@ -20,11 +20,13 @@ module Maintenance
     UNAVAILABLE = AssessmentKotlinListings::UNAVAILABLE
     LIMITS = { 'listings' => SCOPES.size, 'descriptors' => MAX_DESCRIPTORS,
       'provider_reads' => SCOPES.size + (4 + AssessmentKotlinBuildArtifactBinding::READS_PER_BINDING) * MAX_DESCRIPTORS +
-        AssessmentKotlinBuildArtifactBinding::READS_PER_BINDING,
+        2 * AssessmentKotlinBuildArtifactBinding::READS_PER_BINDING,
       'listing_bytes' => 128 * 1024, 'descriptor_bytes' => 64 * 1024, 'commit_bytes' => 128 * 1024, 'build_record_bytes' => 32 * 1024, 'seconds_per_read' => 10,
       'build_record_rows' => AssessmentKotlinBuildRecords::ROW_LIMIT, 'build_record_lookup_limit' => AssessmentKotlinBuildRecords::SEARCH_LIMIT,
       'ci_artifact_metadata_bytes' => AssessmentKotlinBuildArtifactBinding::METADATA_BYTES, 'ci_artifact_bytes' => AssessmentKotlinBuildArtifactBinding::ARTIFACT_BYTES,
-      'swift_export_artifact_attempts' => 1, 'swift_export_artifact_bytes' => AssessmentKotlinBuildArtifactBinding::SWIFT_EXPORT_BYTES }.freeze
+      'swift_export_artifact_attempts' => 1, 'swift_export_artifact_bytes' => AssessmentKotlinBuildArtifactBinding::SWIFT_EXPORT_BYTES,
+      'compiler_artifact_attempts' => 1, 'compiler_artifact_bytes' => AssessmentKotlinBuildArtifactBinding::COMPILER_BYTES,
+      'compiler_artifact_content_seconds' => AssessmentKotlinBuildArtifactBinding::COMPILER_CONTENT_SECONDS }.freeze
     module_function
 
     def redirect_match(url)
@@ -134,6 +136,7 @@ module Maintenance
       # Put the larger sample after the existing probes so it cannot consume
       # their read allowance or keep the descriptor cursor from progressing.
       bind_swift_export(http, attempts, sources)
+      bind_compiler(http, attempts.first, sources) unless priority.empty?
       # A repeated priority sample does not advance or hold the rotating
       # window. Compute progress only from the attempts selected by the cursor.
       selection = descriptor_progress(after, attempts.drop(priority.size), complete)
@@ -159,6 +162,29 @@ module Maintenance
 
       attempt['swift_export_artifact_binding'] = binding.observe(http, attempt['version_lead'], attempt.fetch('build_record'), source,
         artifact: binding::SWIFT_EXPORT)
+    end
+
+    def companion_bytes_matched?(attempt)
+      matched = AssessmentKotlinBuildArtifactBinding::MATCHED
+      attempt.dig('artifact_binding', 'state') == matched && attempt.dig('swift_export_artifact_binding', 'state') == matched
+    end
+
+    def bind_compiler(http, attempt, sources)
+      binding = AssessmentKotlinBuildArtifactBinding
+      version = attempt.fetch('version_lead')
+      source, versions = sources.find { |reference, _| reference['id'] == binding::COMPILER_LISTING }
+      # This proof costs two large reads. Use them only when they can
+      # complete the exact priority build's three-coordinate byte comparison.
+      reason = if !companion_bytes_matched?(attempt)
+                 'kotlin_ci_compiler_companions_unproven'
+               elsif !versions.key?(version)
+                 'kotlin_ci_compiler_dev_listing_unavailable'
+               end
+      attempt[binding::COMPILER_PROOF] = if reason
+        { 'state' => 'incomplete', 'reason' => reason, 'version' => version, 'coordinate' => 'org.jetbrains.kotlin:' + binding::COMPILER }
+      else
+        binding.observe(http, version, attempt.fetch('build_record'), source, artifact: binding::COMPILER)
+      end
     end
 
     def listing(http, scope, artifact)

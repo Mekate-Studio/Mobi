@@ -9,6 +9,10 @@ module Maintenance
     LISTING = 'dev/' + ARTIFACT
     SWIFT_EXPORT = 'swift-export-embeddable'
     SWIFT_EXPORT_LISTING = 'dev/' + SWIFT_EXPORT
+    COMPILER = 'kotlin-compiler-embeddable'
+    COMPILER_LISTING = 'dev/' + COMPILER
+    COMPILER_PROOF = 'compiler_artifact_binding'
+    MATCHED = 'published_bytes_match_checkout'
     MAVEN_PATH = '/org/jetbrains/kotlin/'
     ARCHIVE = 'maven.zip'
     MEMBER_ROOT = ARCHIVE + '!' + MAVEN_PATH
@@ -17,8 +21,10 @@ module Maintenance
     METADATA_BYTES = 16 * 1024
     ARTIFACT_BYTES = 1024 * 1024
     SWIFT_EXPORT_BYTES = 12 * 1024 * 1024
-    CONTENT_BYTES = { ARTIFACT => ARTIFACT_BYTES, SWIFT_EXPORT => SWIFT_EXPORT_BYTES }.freeze
+    COMPILER_BYTES = 56 * 1024 * 1024
+    CONTENT_BYTES = { ARTIFACT => ARTIFACT_BYTES, SWIFT_EXPORT => SWIFT_EXPORT_BYTES, COMPILER => COMPILER_BYTES }.freeze
     SECONDS_PER_READ = 10
+    COMPILER_CONTENT_SECONDS = 20
     READS_PER_BINDING = 4
     module_function
 
@@ -101,13 +107,14 @@ module Maintenance
         raise Failure, 'kotlin_ci_artifact_size_unavailable_or_out_of_scope'
       end
 
-      result['ci_artifact'] = identity(http, result, ci_url(build_id, version, 'content', artifact: artifact), size)
-      result['registry_artifact'] = identity(http, result, "#{base}/#{version}/#{jar}", size)
+      seconds = artifact == COMPILER ? COMPILER_CONTENT_SECONDS : SECONDS_PER_READ
+      result['ci_artifact'] = identity(http, result, ci_url(build_id, version, 'content', artifact: artifact), size, seconds: seconds)
+      result['registry_artifact'] = identity(http, result, "#{base}/#{version}/#{jar}", size, seconds: seconds)
       unless result['ci_artifact'] == result['registry_artifact']
         raise Failure, 'kotlin_ci_artifact_digest_mismatch'
       end
 
-      result.merge('state' => 'published_bytes_match_checkout', 'authority' => 'exact_dev_jar_bytes_and_verified_ci_checkout_only')
+      result.merge('state' => MATCHED, 'authority' => 'exact_dev_jar_bytes_and_verified_ci_checkout_only')
     rescue Failure => error
       result.merge('reason' => error.message)
     rescue JSON::ParserError
@@ -129,18 +136,18 @@ module Maintenance
       { 'state' => 'incomplete', 'reason' => 'kotlin_ci_archive_metadata_invalid' }
     end
 
-    def identity(http, result, url, size)
-      body = read(http, result, url, size)
-      unless body.bytesize == size && body.b.start_with?("PK\x03\x04".b)
+    def identity(http, result, url, size, seconds:)
+      body = read(http, result, url, size, seconds: seconds)
+      unless body.bytesize == size && body.byteslice(0, 4) == "PK\x03\x04".b
         raise Failure, 'kotlin_ci_artifact_body_unproven'
       end
       result['evidence'].last.slice('sha256','bytes')
     end
 
-    def read(http, result, url, limit)
+    def read(http, result, url, limit, seconds: SECONDS_PER_READ)
       entry = { 'url' => url }
       result.fetch('evidence') << entry
-      body = http.get(url, json: false, max_bytes: limit, seconds: SECONDS_PER_READ)
+      body = http.get(url, json: false, max_bytes: limit, seconds: seconds)
       unless body.is_a?(String) && body.bytesize <= limit
         raise Failure, 'kotlin_ci_artifact_response_invalid'
       end

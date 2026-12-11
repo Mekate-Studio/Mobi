@@ -720,10 +720,18 @@ The diagnostic grants no byte or publication evidence and establishes no
 cause for unavailability. Its 16 KiB, ten-second read fits within the existing
 binding limit because the two JAR reads require valid member metadata.
 
-The combined build-channel check uses at most 32 physical requests, including
-up to four for one exporter sample. Each match covers one named coordinate and
-version. Wider exporter coverage, the compiler companion and canonical release
-binding remain open.
+The assessor also checks one `kotlin-compiler-embeddable` JAR when the priority
+build has both companion byte matches and the exact compiler dev listing.
+Only the exact compiler JAR content routes allow up to 56 MiB per copy and
+twenty seconds per read. The sampler uses the existing metadata and size
+guards, the checked signed registry hop and the same aggregate provider limits.
+Missing prerequisites and unsupported responses leave the compiler check
+incomplete.
+
+The combined build-channel check uses at most 36 physical requests, including
+up to four each for one exporter and one compiler sample. Each match covers
+one named coordinate and version. Wider artifact coverage and canonical
+release binding remain open.
 
 Replay exact Kotlin dev byte matches from an owned retained assessment packet:
 
