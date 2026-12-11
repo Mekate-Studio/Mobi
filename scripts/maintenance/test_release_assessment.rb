@@ -726,6 +726,49 @@ module ReleaseAssessmentTest
     assert(empty['descriptor_selection'] == { 'state' => 'no_listed_leads', 'after' => '2.6.0-dev-3', 'next_after' => '2.6.0-dev-3' })
   end
 
+  test('one newest paired dev lead is sampled independently of the rotating descriptors') do
+    versions = %w[2.7.0-dev-1 2.6.0-dev-11 2.6.0-dev-10 2.6.0-dev-9 2.6.0-dev-8 2.6.0-dev-7 2.6.0-dev-6 2.6.0-dev-5]
+    listings = { ['dev','swift-export-embeddable'] => %w[2.6.0-dev-11 2.6.0-dev-10 2.6.0-dev-9],
+      ['dev','kotlin-native-utils'] => %w[2.6.0-dev-10 2.6.0-dev-9] }
+    http, requests = build_channel_fixture(versions, listing_overrides: listings)
+    result = build_channel_evidence(http, versions.reverse, after: '2.6.0-dev-8')
+    assert(result['descriptor_attempts'].map { |attempt| attempt['version_lead'] } == %w[2.6.0-dev-10 2.6.0-dev-7 2.6.0-dev-6])
+    assert(result['descriptor_selection'] == { 'state' => 'advanced', 'after' => '2.6.0-dev-8',
+      'next_after' => '2.6.0-dev-6', 'priority_version' => '2.6.0-dev-10' })
+    assert(result['descriptor_deferred'] == 5 && requests.size == 10)
+    wrapped = build_channel_evidence(http, versions, after: result.dig('descriptor_selection', 'next_after'))
+    assert(wrapped['descriptor_attempts'].map { |attempt| attempt['version_lead'] } == %w[2.6.0-dev-10 2.6.0-dev-5 2.7.0-dev-1])
+    assert(result['membership_sha256'] == wrapped['membership_sha256'])
+
+    new_version = '2.6.0-dev-12'
+    advanced_listings = listings.transform_values { |listed| listed + [new_version] }
+    next_http, = build_channel_fixture(versions, listing_overrides: advanced_listings)
+    resumed = build_channel_evidence(next_http, versions + [new_version], after: '2.6.0-dev-11')
+    assert(resumed['descriptor_attempts'].map { |attempt| attempt['version_lead'] } == %w[2.6.0-dev-12 2.6.0-dev-10 2.6.0-dev-9])
+    assert(resumed.dig('descriptor_selection', 'next_after') == '2.6.0-dev-9')
+  end
+
+  test('priority refusals stay visible and ordinary rotation handles incomplete or small listings') do
+    versions = %w[2.6.0-dev-10 2.6.0-dev-9 2.6.0-dev-8 2.6.0-dev-7 2.6.0-dev-6 2.6.0-dev-5]
+    listings = { ['dev','swift-export-embeddable'] => versions, ['dev','kotlin-native-utils'] => versions }
+    failures = { '2.6.0-dev-10' => 'provider_http_404', '2.6.0-dev-6' => 'provider_request_budget' }
+    http, = build_channel_fixture(versions, listing_overrides: listings, descriptor: { 'failures' => failures })
+    result = build_channel_evidence(http, versions, after: '2.6.0-dev-8')
+    assert(result['descriptor_attempts'].map { |attempt| attempt['reason'] } == ['provider_http_404', nil, 'provider_request_budget'])
+    assert(result['descriptor_selection'] == { 'state' => 'provider_refused', 'after' => '2.6.0-dev-8',
+      'next_after' => '2.6.0-dev-7', 'priority_version' => '2.6.0-dev-10' })
+
+    partial, = build_channel_fixture(versions, listing_overrides: listings.merge(['bootstrap','kotlin-compiler'] => nil))
+    result = build_channel_evidence(partial, versions, after: '2.6.0-dev-8')
+    assert(result['descriptor_attempts'].map { |attempt| attempt['version_lead'] } == %w[2.6.0-dev-7 2.6.0-dev-6 2.6.0-dev-5])
+    assert(result['descriptor_selection'] == { 'state' => 'listing_incomplete', 'after' => '2.6.0-dev-8', 'next_after' => '2.6.0-dev-8' })
+
+    ordinary, = build_channel_fixture(versions.take(3), listing_overrides: listings)
+    result = build_channel_evidence(ordinary, versions.take(3), after: '2.6.0-dev-10')
+    assert(result['descriptor_attempts'].map { |attempt| attempt['version_lead'] } == %w[2.6.0-dev-9 2.6.0-dev-8 2.6.0-dev-10])
+    assert(!result['descriptor_selection'].key?('priority_version'))
+  end
+
   test('descriptor progress holds on incomplete listings and stops before provider refusals') do
     versions = %w[2.6.0-dev-6 2.6.0-dev-5 2.6.0-dev-4 2.6.0-dev-3 2.6.0-dev-2 2.6.0-dev-1]
     after = versions.first
