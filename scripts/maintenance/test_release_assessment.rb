@@ -680,8 +680,9 @@ module ReleaseAssessmentTest
         next descriptor.fetch('body', body + '</project>')
       end
       if URI(url).host == Maintenance::AssessmentKotlinBuildRecords::HOST
+        raise Maintenance::Failure, 'provider_http_404' if url.include?('/artifacts/')
         raise Maintenance::Failure, 'provider_http_403' unless build_record
-        next JSON.generate(build_record)
+        next JSON.generate(build_record.respond_to?(:call) ? build_record.call(url) : build_record)
       end
       JSON.generate('sha' => resolved, 'html_url' => "https://github.com/JetBrains/kotlin/commit/#{resolved}")
     end
@@ -794,7 +795,8 @@ module ReleaseAssessmentTest
     assert(attempt['state'] == 'incomplete' && attempt['reason'] == 'kotlin_build_descriptor_immutable_revision_unavailable')
     assert(record['state'] == 'checkout_revision_corroborated' && record['build_id'] == 42 &&
       record['resolved_git_target'] == 'b' * 40 && record['revision'] == 'b' * 40)
-    assert(requests.size == 7 && requests.last == [mod.url(version), {json: false, max_bytes: 32 * 1024, seconds: 10}])
+    assert(requests.size == 8 && requests[-2] == [mod.url(version), {json: false, max_bytes: 32 * 1024, seconds: 10}])
+    assert(attempt.dig('swift_export_artifact_binding', 'reason') == 'provider_http_404')
     assert(attempt['evidence'].size == 3 && attempt['evidence'].all? { |entry| entry['sha256'].match?(/\A[0-9a-f]{64}\z/) })
   end
 
@@ -846,22 +848,26 @@ module ReleaseAssessmentTest
     end
   end
 
-  def self.ci_artifact_fixture
+  def self.ci_artifact_fixture(artifact: Maintenance::AssessmentKotlinBuildArtifactBinding::ARTIFACT, version: '2.6.0-dev-10', padding: 0)
     mod = Maintenance::AssessmentKotlinBuildArtifactBinding
-    version = '2.6.0-dev-10'
-    listing = { ['dev','swift-export-embeddable'] => [version], ['dev',mod::ARTIFACT] => [version] }
-    ci = mod.ci_url(42, version, 'content')
-    metadata_url = mod.ci_url(42, version, 'metadata')
-    registry = Maintenance::AssessmentKotlinBuildChannels::ROOT + '/dev/' + mod.member(version).delete_prefix('maven.zip!/')
-    body = "PK\x03\x04fixture-archive".b
-    metadata = { 'name' => mod.filename(version), 'fullName' => mod.member(version), 'size' => body.bytesize }
+    listing = { ['dev',artifact] => [version] }
+    ci = mod.ci_url(42, version, 'content', artifact: artifact)
+    metadata_url = mod.ci_url(42, version, 'metadata', artifact: artifact)
+    member = mod.member(version, artifact: artifact)
+    registry = Maintenance::AssessmentKotlinBuildChannels::ROOT + '/dev/' + member.delete_prefix('maven.zip!/')
+    body = "PK\x03\x04fixture-archive".b + 'x'.b * padding
+    metadata = { 'name' => mod.filename(version, artifact: artifact), 'fullName' => member, 'size' => body.bytesize }
     { version: version, listing: listing, ci: ci, metadata_url: metadata_url, registry: registry, body: body, metadata: metadata }
+  end
+
+  def self.ci_artifact_responses(fixture)
+    { fixture.fetch(:metadata_url) => JSON.generate(fixture.fetch(:metadata)),
+      fixture.fetch(:ci) => fixture.fetch(:body), fixture.fetch(:registry) => fixture.fetch(:body) }
   end
 
   def self.ci_artifact_result(fixture, overrides: {}, checkout_revision: 'b' * 40)
     version = fixture.fetch(:version)
-    responses = { fixture.fetch(:metadata_url) => JSON.generate(fixture.fetch(:metadata)),
-      fixture.fetch(:ci) => fixture.fetch(:body), fixture.fetch(:registry) => fixture.fetch(:body) }.merge(overrides)
+    responses = ci_artifact_responses(fixture).merge(overrides)
     http, requests = build_channel_fixture(['1.0.0'], listing_overrides: fixture.fetch(:listing),
       descriptor: { 'tag' => 'HEAD' }, build_record: { 'count' => 1, 'build' => [public_kotlin_build(version, checkout_revision)] },
       artifact_responses: responses)
@@ -901,6 +907,7 @@ module ReleaseAssessmentTest
     attempt, requests = ci_artifact_result(f, checkout_revision: 'a' * 40)
     assert(!attempt.key?('artifact_binding') && requests.size == 7)
     f[:listing].delete(['dev',mod::ARTIFACT])
+    f[:listing][['dev','kotlin-compiler-embeddable']] = [f[:version]]
     attempt, requests = ci_artifact_result(f)
     assert(!attempt.key?('artifact_binding') && requests.size == 7)
   end
@@ -934,6 +941,82 @@ module ReleaseAssessmentTest
     check_jetbrains_redirect_accounting(f[:registry], location, mod::ARTIFACT_BYTES)
     reject('kotlin_build_descriptor_redirect_scope') { channels.redirect_target(f[:registry].sub('.jar','-sources.jar'), "Location: #{location}\r\n") }
     reject('kotlin_build_descriptor_redirect_scope') { channels.redirect_target(f[:registry], "Location: #{location.sub('kotlin-native-utils','kotlin-compiler-embeddable')}\r\n") }
+  end
+
+  test('Swift exporter binds only one listed checkout after the existing utility probes') do
+    mod = Maintenance::AssessmentKotlinBuildArtifactBinding
+    large = ci_artifact_fixture(artifact: mod::SWIFT_EXPORT, padding: Maintenance::AssessmentHTTP::MAX_BYTES)
+    older = ci_artifact_fixture(artifact: mod::SWIFT_EXPORT, version: '2.6.0-dev-9')
+    native = ci_artifact_fixture
+    versions = [large[:version], older[:version]]
+    listings = { ['dev',mod::SWIFT_EXPORT] => versions, ['dev',mod::ARTIFACT] => [native.fetch(:version)] }
+    responses = [large, older, native].map { |fixture| ci_artifact_responses(fixture) }.reduce(:merge)
+    records = lambda do |url|
+      version = URI.decode_www_form(URI(url).query).to_h.fetch('locator')[/number:([^,]+)/, 1]
+      { 'count' => 1, 'build' => [public_kotlin_build(version)] }
+    end
+    http, requests = build_channel_fixture([], listing_overrides: listings, descriptor: { 'tag' => 'HEAD' },
+      build_record: records, artifact_responses: responses)
+    newer_attempt, older_attempt = build_channel_evidence(http, versions).fetch('descriptor_attempts')
+    exporter = newer_attempt.fetch('swift_export_artifact_binding')
+    assert(exporter['state'] == 'published_bytes_match_checkout' && exporter['coordinate'] == 'org.jetbrains.kotlin:swift-export-embeddable')
+    assert(exporter['ci_artifact'] == exporter['registry_artifact'] &&
+      exporter['registry_artifact'] == { 'sha256' => Digest::SHA256.hexdigest(large[:body]), 'bytes' => large[:body].bytesize })
+    assert(newer_attempt.dig('artifact_binding','state') == 'published_bytes_match_checkout')
+    assert(older_attempt.dig('build_record','state') == 'checkout_revision_corroborated' && !older_attempt.key?('swift_export_artifact_binding'))
+    assert(requests.last(3).map(&:first) == large.values_at(:metadata_url, :ci, :registry))
+    assert(requests.last(2).all? { |_, options| options == { json: false, max_bytes: large[:body].bytesize, seconds: 10 } })
+  end
+
+  test('Swift exporter rejects missing, oversized, short or mismatched content') do
+    mod = Maintenance::AssessmentKotlinBuildArtifactBinding
+    fixture = ci_artifact_fixture(artifact: mod::SWIFT_EXPORT)
+    cases = [
+      [{ fixture[:metadata_url] => nil }, 'provider_http_404'],
+      [{ fixture[:metadata_url] => JSON.generate(fixture[:metadata].merge('size' => mod::SWIFT_EXPORT_BYTES + 1)) },
+        'kotlin_ci_artifact_size_unavailable_or_out_of_scope'],
+      [{ fixture[:ci] => fixture[:body].byteslice(0..-2) }, 'kotlin_ci_artifact_body_unproven'],
+      [{ fixture[:registry] => fixture[:body].sub('fixture', 'changed') }, 'kotlin_ci_artifact_digest_mismatch']
+    ]
+    cases.each do |overrides, reason|
+      attempt, = ci_artifact_result(fixture, overrides: overrides)
+      assert(attempt.dig('build_record','state') == 'checkout_revision_corroborated')
+      proof = attempt.fetch('swift_export_artifact_binding')
+      assert(proof['state'] == 'incomplete' && proof['reason'] == reason && !proof.key?('authority'))
+    end
+    invalid_checkout, requests = ci_artifact_result(fixture, checkout_revision: 'a' * 40)
+    assert(!invalid_checkout.key?('swift_export_artifact_binding') && requests.size == 7)
+  end
+
+  test('the larger provider limit is scoped to the exact read-only Swift exporter content routes') do
+    mod = Maintenance::AssessmentKotlinBuildArtifactBinding
+    f = ci_artifact_fixture(artifact: mod::SWIFT_EXPORT)
+    native = ci_artifact_fixture
+    channels = Maintenance::AssessmentKotlinBuildChannels
+    host = Maintenance::AssessmentJetBrainsDelivery::HOST
+    path = channels.redirect_path(f[:registry])
+    location = "https://#{host}#{path}?Expires=1&Key-Pair-Id=fixture&Signature=test-signed-value&v=1"
+    check_jetbrains_redirect_accounting(f[:registry], location, mod::SWIFT_EXPORT_BYTES)
+    reject('kotlin_build_descriptor_redirect_scope') do
+      channels.redirect_target(f[:registry], "Location: #{location.sub(mod::SWIFT_EXPORT, mod::ARTIFACT)}\r\n")
+    end
+
+    Dir.mktmpdir do |dir|
+      http = Maintenance::AssessmentHTTP.new(dir, transport: ->(_url) { f[:body] })
+      limit = mod::SWIFT_EXPORT_BYTES
+      assert(http.get(f[:ci], json: false, max_bytes: limit) == f[:body])
+      assert(http.get(f[:registry], json: false, max_bytes: limit) == f[:body])
+      [f[:metadata_url], f[:ci] + '?extra=true', f[:ci].split('!/').first, f[:ci].sub('.jar','-sources.jar'),
+        f[:registry].sub('/dev/', '/bootstrap/'), f[:registry].sub('.jar', '.pom'), f[:registry] + '?extra=true',
+        f[:registry].sub(mod::SWIFT_EXPORT, 'kotlin-compiler-embeddable'),
+        "https://#{host}#{path}", native[:registry], native[:ci], 'https://api.github.com/repos/example/owner'].each do |url|
+        reject('invalid_provider_response_limit') { http.get(url, max_bytes: limit) }
+      end
+      reject('invalid_provider_response_limit') { http.get(f[:ci], max_bytes: limit + 1) }
+      reject('invalid_provider_response_limit') { http.fetch(f[:registry], { 'post' => true }, max_bytes: limit) }
+      reject('Unsupported assessment URL') { http.get(f[:ci].sub('https:', 'http:'), max_bytes: limit) }
+      assert(http.requests == 2)
+    end
   end
 
   test('dense unbound build coverage retains a compact hash of every classified tag') do

@@ -695,10 +695,18 @@ match on SHA-256. Only the exact versioned JAR can use the scoped registry
 redirect. The enclosing Maven archive stays outside the download path. See
 the [TeamCity artifact API](https://www.jetbrains.com/help/teamcity/rest/manage-finished-builds.html).
 
-The combined build-channel check uses at most 28 physical requests within
-the existing provider budget. Each successful comparison covers one
-coordinate's bytes. Other Maven artifacts, including the Swift exporter,
-retain their own provenance requirements.
+After the utility checks, the assessor samples the first corroborated checkout
+in the current window with an exact `swift-export-embeddable` dev listing.
+It checks the named TeamCity member and the published exporter JAR using the
+same metadata and full SHA-256 comparison. Only these exact exporter content
+routes can use up to 12 MiB per copy. The existing signed registry hop uses the
+same exact path and size limit. Each read still shares the assessment's
+aggregate request, byte and time limits.
+
+The combined build-channel check uses at most 32 physical requests, including
+up to four for one exporter sample. Each match covers one named coordinate and
+version. Wider exporter coverage, the compiler companion and canonical release
+binding remain open.
 
 Selected Maven-coordinate checks, actual-code and security/provenance stages and
 meaningful native qualification retain their existing roles. Canonical published

@@ -8,7 +8,7 @@ require_relative 'assessment_jetbrains_delivery'
 
 module Maintenance
   module AssessmentKotlinBuildChannels
-    ROOT = 'https://packages.jetbrains.team/maven/p/kt'
+    ROOT = AssessmentKotlinBuildArtifactBinding::REGISTRY
     REPOSITORY = AssessmentReleaseNames::REPOSITORY
     DEV = AssessmentKotlinTuple::COMPANIONS
     DEV_DELIVERY_ROOT = '/1104134873431408896/maven/492247395649240443'
@@ -18,13 +18,16 @@ module Maintenance
     LISTED = AssessmentKotlinListings::LISTED
     UNLISTED = 'not_listed_in_checked_build_channels'
     UNAVAILABLE = AssessmentKotlinListings::UNAVAILABLE
-    LIMITS = { 'listings' => SCOPES.size, 'descriptors' => MAX_DESCRIPTORS, 'provider_reads' => SCOPES.size + (4 + AssessmentKotlinBuildArtifactBinding::READS_PER_BINDING) * MAX_DESCRIPTORS,
+    LIMITS = { 'listings' => SCOPES.size, 'descriptors' => MAX_DESCRIPTORS,
+      'provider_reads' => SCOPES.size + (4 + AssessmentKotlinBuildArtifactBinding::READS_PER_BINDING) * MAX_DESCRIPTORS +
+        AssessmentKotlinBuildArtifactBinding::READS_PER_BINDING,
       'listing_bytes' => 128 * 1024, 'descriptor_bytes' => 64 * 1024, 'commit_bytes' => 128 * 1024, 'build_record_bytes' => 32 * 1024, 'seconds_per_read' => 10,
       'build_record_rows' => AssessmentKotlinBuildRecords::ROW_LIMIT, 'build_record_lookup_limit' => AssessmentKotlinBuildRecords::SEARCH_LIMIT,
-      'ci_artifact_metadata_bytes' => AssessmentKotlinBuildArtifactBinding::METADATA_BYTES, 'ci_artifact_bytes' => AssessmentKotlinBuildArtifactBinding::ARTIFACT_BYTES }.freeze
+      'ci_artifact_metadata_bytes' => AssessmentKotlinBuildArtifactBinding::METADATA_BYTES, 'ci_artifact_bytes' => AssessmentKotlinBuildArtifactBinding::ARTIFACT_BYTES,
+      'swift_export_artifact_attempts' => 1, 'swift_export_artifact_bytes' => AssessmentKotlinBuildArtifactBinding::SWIFT_EXPORT_BYTES }.freeze
     module_function
 
-    def redirect_path(url)
+    def redirect_match(url)
       registry = ROOT + '/dev'
       return unless url.start_with?(registry + '/')
 
@@ -32,14 +35,22 @@ module Maintenance
       match = %r{\A/org/jetbrains/kotlin/(?<artifact>[a-z-]+)/(?<version>[^/]+)/\k<artifact>-\k<version>\.(?<extension>pom|jar)\z}.match(path)
       return unless match && DEV.include?(match[:artifact]) && AssessmentReleaseNames.strict?(match[:version])
       if match[:extension] == 'jar'
-        return unless match[:artifact] == AssessmentKotlinBuildArtifactBinding::ARTIFACT &&
+        return unless AssessmentKotlinBuildArtifactBinding::CONTENT_BYTES.key?(match[:artifact]) &&
           AssessmentKotlinBuildRecords.eligible?(match[:version])
       end
-      DEV_DELIVERY_ROOT + path
+      match
+    end
+
+    def redirect_path(url)
+      match = redirect_match(url)
+      DEV_DELIVERY_ROOT + match[0] if match
     end
 
     def redirect_bytes(url)
-      url.end_with?('.jar') ? LIMITS.fetch('ci_artifact_bytes') : LIMITS.fetch('descriptor_bytes')
+      match = redirect_match(url)
+      return unless match
+      return LIMITS.fetch('descriptor_bytes') if match[:extension] == 'pom'
+      AssessmentKotlinBuildArtifactBinding::CONTENT_BYTES.fetch(match[:artifact])
     end
 
     def redirect_target(url, headers)
@@ -107,6 +118,9 @@ module Maintenance
         end
         attempt
       end
+      # Put the larger sample after the existing probes so it cannot consume
+      # their read allowance or keep the descriptor cursor from progressing.
+      bind_swift_export(http, attempts, sources)
       { 'repository' => REPOSITORY, 'baseline' => baseline, 'inventory_sha256' => inventory_sha,
         'deriver_sha256' => Maintenance.file_sha(__FILE__), 'descriptor_parser_sha256' => Maintenance.file_sha(File.join(__dir__, 'assessment_maven_source.rb')),
         'build_record_parser_sha256' => Maintenance.file_sha(File.join(__dir__, 'assessment_kotlin_build_records.rb')),
@@ -116,6 +130,18 @@ module Maintenance
         'examples' => leads.take(AssessmentReleaseNames::MAX_PROOFS), 'descriptor_attempts' => attempts,
         'descriptor_selection' => descriptor_progress(after, attempts, complete),
         'descriptor_deferred' => leads.size - attempts.size }
+    end
+
+    def bind_swift_export(http, attempts, sources)
+      binding = AssessmentKotlinBuildArtifactBinding
+      source, versions = sources.find { |reference, _| reference['id'] == binding::SWIFT_EXPORT_LISTING }
+      attempt = attempts.find do |row|
+        row.dig('build_record', 'state') == 'checkout_revision_corroborated' && versions.key?(row['version_lead'])
+      end
+      return unless attempt
+
+      attempt['swift_export_artifact_binding'] = binding.observe(http, attempt['version_lead'], attempt.fetch('build_record'), source,
+        artifact: binding::SWIFT_EXPORT)
     end
 
     def listing(http, scope, artifact)

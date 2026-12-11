@@ -25,11 +25,11 @@ history below; completed implementation slices do not establish complete workflo
 coverage or a meaningful completion percentage.
 
 1. MNT-01: complete official catalog/publication and interval identity coverage.
-   The [Kotlin build-channel rotation](evidence/2026-12-10-kotlin-build-descriptor-rotation.md)
-   advances through listed leads within the existing request cap. It verified
-   three more JARs for the Kotlin/Native utility coordinate. Continue with the
-   remaining Kotlin artifacts, canonical publications, unreadable records and
-   unknown tags. Toolchain still needs canonical publications and archive binding.
+   The [Kotlin Swift exporter byte check](evidence/2026-12-10-kotlin-swift-export-artifact-bytes.md)
+   matches one published dev exporter JAR to public CI. Continue with wider
+   exporter coverage, the compiler companion, utility member mismatches,
+   canonical publications, unreadable records and unknown tags. Toolchain
+   still needs canonical publications and archive binding.
 2. MNT-02/03: complete selected-input/byte provenance and paired security/provider
    coverage through cohesive, bounded implementation increments.
 3. MNT-04: implement and prove exact-packet human approval, drift-safe application

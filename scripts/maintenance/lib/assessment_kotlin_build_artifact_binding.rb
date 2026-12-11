@@ -4,68 +4,85 @@ require_relative 'assessment_kotlin_build_records'
 
 module Maintenance
   module AssessmentKotlinBuildArtifactBinding
+    REGISTRY = 'https://packages.jetbrains.team/maven/p/kt'
     ARTIFACT = 'kotlin-native-utils'
     LISTING = 'dev/' + ARTIFACT
-    MEMBER_ROOT = 'maven.zip!/org/jetbrains/kotlin/' + ARTIFACT
+    SWIFT_EXPORT = 'swift-export-embeddable'
+    SWIFT_EXPORT_LISTING = 'dev/' + SWIFT_EXPORT
+    MAVEN_PATH = '/org/jetbrains/kotlin/'
+    MEMBER_ROOT = 'maven.zip!' + MAVEN_PATH
     METADATA_QUERY = 'fields=name%2CfullName%2Csize'
     METADATA_BYTES = 16 * 1024
     ARTIFACT_BYTES = 1024 * 1024
+    SWIFT_EXPORT_BYTES = 12 * 1024 * 1024
+    CONTENT_BYTES = { ARTIFACT => ARTIFACT_BYTES, SWIFT_EXPORT => SWIFT_EXPORT_BYTES }.freeze
     SECONDS_PER_READ = 10
     READS_PER_BINDING = 4
     module_function
 
-    def filename(version)
-      "#{ARTIFACT}-#{version}.jar"
+    def filename(version, artifact: ARTIFACT)
+      "#{artifact}-#{version}.jar"
     end
 
-    def member(version)
-      "#{MEMBER_ROOT}/#{version}/#{filename(version)}"
+    def member(version, artifact: ARTIFACT)
+      "#{MEMBER_ROOT}#{artifact}/#{version}/#{filename(version, artifact: artifact)}"
     end
 
-    def ci_url(build_id, version, kind)
+    def ci_url(build_id, version, kind, artifact: ARTIFACT)
       suffix = kind == 'metadata' ? '?' + METADATA_QUERY : ''
-      "https://#{AssessmentKotlinBuildRecords::HOST}#{AssessmentKotlinBuildRecords::PATH}/id:#{build_id}/artifacts/#{kind}/#{member(version)}#{suffix}"
+      path = member(version, artifact: artifact)
+      "https://#{AssessmentKotlinBuildRecords::HOST}#{AssessmentKotlinBuildRecords::PATH}/id:#{build_id}/artifacts/#{kind}/#{path}#{suffix}"
+    end
+
+    def ci_request_bytes(uri)
+      return unless uri.host == AssessmentKotlinBuildRecords::HOST
+      prefix = AssessmentKotlinBuildRecords::PATH
+      path = uri.path.delete_prefix(prefix)
+      pattern = %r{\A/id:[1-9][0-9]{0,19}/artifacts/(?<kind>metadata|content)/#{Regexp.escape(MEMBER_ROOT)}(?<artifact>[a-z-]+)/(?<version>[^/]+)/\k<artifact>-\k<version>\.jar\z}
+      match = pattern.match(path)
+      return unless uri.path.start_with?(prefix + '/') && match && AssessmentKotlinBuildRecords.eligible?(match[:version])
+      content_bytes = CONTENT_BYTES[match[:artifact]]
+      return unless content_bytes
+
+      return METADATA_BYTES if match[:kind] == 'metadata' && uri.query == METADATA_QUERY
+      content_bytes if match[:kind] == 'content' && uri.query.nil?
     end
 
     def valid_ci_request?(uri, max_bytes)
-      return false unless uri.host == AssessmentKotlinBuildRecords::HOST
-      prefix = AssessmentKotlinBuildRecords::PATH
-      path = uri.path.delete_prefix(prefix)
-      pattern = %r{\A/id:(?<id>[1-9][0-9]{0,19})/artifacts/(?<kind>metadata|content)/#{Regexp.escape(MEMBER_ROOT)}/(?<version>[^/]+)/#{ARTIFACT}-\k<version>\.jar\z}
-      match = pattern.match(path)
-      return false unless uri.path.start_with?(prefix + '/') && match && AssessmentKotlinBuildRecords.eligible?(match[:version])
-      if match[:kind] == 'metadata'
-        uri.query == METADATA_QUERY && max_bytes <= METADATA_BYTES
-      else
-        uri.query.nil? && max_bytes <= ARTIFACT_BYTES
-      end
+      limit = ci_request_bytes(uri)
+      limit && max_bytes <= limit
     end
 
-    def observe(http, version, checkout, listing)
-      result = { 'state' => 'incomplete', 'version' => version, 'coordinate' => 'org.jetbrains.kotlin:' + ARTIFACT,
+    def observe(http, version, checkout, listing, artifact: ARTIFACT)
+      coordinate = 'org.jetbrains.kotlin:' + artifact
+      base = REGISTRY + '/dev' + MAVEN_PATH + artifact
+      result = { 'state' => 'incomplete', 'version' => version, 'coordinate' => coordinate,
         'checkout_sha256' => Maintenance.digest(checkout), 'listing_sha256' => listing['sha256'], 'evidence' => [] }
       build_id = checkout['build_id']
       unless checkout['state'] == 'checkout_revision_corroborated' && checkout['revision'] == checkout['resolved_git_target'] &&
           checkout['revision'].to_s.match?(AssessmentReleaseIdentity::SHA) &&
           build_id.is_a?(Integer) && build_id.positive? && build_id.to_s.size <= 20 &&
-          AssessmentKotlinBuildRecords.eligible?(version) && listing['id'] == LISTING && listing['state'] == 'complete' &&
+          AssessmentKotlinBuildRecords.eligible?(version) && CONTENT_BYTES.key?(artifact) &&
+          listing['id'] == 'dev/' + artifact && listing['coordinate'] == coordinate &&
+          listing['url'] == base + '/maven-metadata.xml' && listing['state'] == 'complete' &&
           listing['sha256'].to_s.match?(AssessmentReleaseIdentity::DIGEST)
         raise Failure, 'kotlin_ci_artifact_input_unproven'
       end
       result['build_id'] = build_id
       result['revision'] = checkout['revision']
-      metadata = JSON.parse(read(http, result, ci_url(build_id, version, 'metadata'), METADATA_BYTES))
-      unless metadata.is_a?(Hash) && metadata['fullName'] == member(version) && metadata['name'] == filename(version)
+      metadata_url = ci_url(build_id, version, 'metadata', artifact: artifact)
+      metadata = JSON.parse(read(http, result, metadata_url, METADATA_BYTES))
+      jar = filename(version, artifact: artifact)
+      unless metadata.is_a?(Hash) && metadata['fullName'] == member(version, artifact: artifact) && metadata['name'] == jar
         raise Failure, 'kotlin_ci_artifact_member_mismatch'
       end
       size = metadata['size']
-      unless size.is_a?(Integer) && size.between?(4, ARTIFACT_BYTES)
+      unless size.is_a?(Integer) && size.between?(4, CONTENT_BYTES.fetch(artifact))
         raise Failure, 'kotlin_ci_artifact_size_unavailable_or_out_of_scope'
       end
 
-      result['ci_artifact'] = identity(http, result, ci_url(build_id, version, 'content'), size)
-      base = listing.fetch('url').delete_suffix('/maven-metadata.xml')
-      result['registry_artifact'] = identity(http, result, "#{base}/#{version}/#{filename(version)}", size)
+      result['ci_artifact'] = identity(http, result, ci_url(build_id, version, 'content', artifact: artifact), size)
+      result['registry_artifact'] = identity(http, result, "#{base}/#{version}/#{jar}", size)
       unless result['ci_artifact'] == result['registry_artifact']
         raise Failure, 'kotlin_ci_artifact_digest_mismatch'
       end
