@@ -656,8 +656,16 @@ digests. A missing or malformed listing leaves unmatched coverage unavailable.
 Absence from all four listings describes those scopes at capture time.
 
 The assessor reads one versioned POM for each of up to three listed leads.
-The first run starts with the newest. A restored assessment snapshot resumes
-with the next lower listed version and wraps to the newest as needed.
+When complete listings exceed three leads, one slot goes to the newest exact
+dev version listed for both Kotlin/Native utility and Swift exporter. It
+runs first and uses the same checkout and byte checks. The rotating slots
+exclude that version and advance the cursor independently. A superseded
+priority version returns to rotation while it is listed. When all leads fit,
+the listings are incomplete or no exact pair qualifies, ordinary rotation
+uses the full window.
+
+Without a cursor, rotation starts from the newest remaining lead. A restored
+snapshot resumes at the next lower listed version and wraps as needed.
 The cursor works across listing changes, including when its prior version
 disappears. Incomplete listings hold the cursor. A provider limit during
 POM acquisition holds progression before that slot, while an ordinary

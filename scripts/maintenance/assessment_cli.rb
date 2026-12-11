@@ -276,6 +276,9 @@ module Maintenance
         lines << "Kotlin descriptor rotation attempted #{channels.fetch('descriptor_attempts').size} leads and deferred " +
           "#{channels.fetch('descriptor_deferred')} in this run. Cursor #{selection.fetch('state')} " +
           "(#{selection['after'] || 'start'} to #{selection['next_after'] || 'start'})."
+        if selection['priority_version']
+          lines << "Kotlin dev artifact priority sample used one descriptor for #{selection.fetch('priority_version')}."
+        end
         checks = channels.fetch('descriptor_attempts').filter_map { |attempt| attempt['build_record'] }
         if checks.any?
           tags = checks.count { |record| record['resolved_git_target'] }

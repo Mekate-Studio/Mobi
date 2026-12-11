@@ -65,14 +65,25 @@ module Maintenance
       value if AssessmentReleaseNames.strict?(value)
     end
 
-    def descriptor_window(leads, after)
+    def priority_lead(leads, listings_complete)
+      return unless listings_complete && leads.size > MAX_DESCRIPTORS
+
+      binding = AssessmentKotlinBuildArtifactBinding
+      leads.find do |row|
+        listed = row.fetch('listed_sources')
+        AssessmentKotlinBuildRecords.eligible?(row.fetch('version_lead')) &&
+          listed.include?(binding::LISTING) && listed.include?(binding::SWIFT_EXPORT_LISTING)
+      end
+    end
+
+    def descriptor_window(leads, after, limit)
       if after
         boundary = version_order(after)
         # Compare versions so a removed listing cannot strand the cursor.
         start = leads.index { |row| (version_order(row.fetch('version_lead')) <=> boundary).negative? }
         leads = leads.rotate(start) if start
       end
-      leads.take(MAX_DESCRIPTORS)
+      leads.take(limit)
     end
 
     def descriptor_progress(after, attempts, listings_complete)
@@ -108,7 +119,9 @@ module Maintenance
       by_id = sources.to_h { |source, _| [source['id'], source] }
       leads = members.select { |row| row['state'] == LISTED }.sort_by { |row| version_order(row.fetch('version_lead')) }.reverse
       after = descriptor_cursor(descriptor_after)
-      attempts = descriptor_window(leads, after).map do |row|
+      priority = [priority_lead(leads, complete)].compact
+      window = descriptor_window(leads - priority, after, MAX_DESCRIPTORS - priority.size)
+      attempts = (priority + window).map do |row|
         listed = row.fetch('listed_sources')
         attempt = probe(http, row, by_id.fetch(listed.first))
         checkout = attempt['build_record']
@@ -121,6 +134,10 @@ module Maintenance
       # Put the larger sample after the existing probes so it cannot consume
       # their read allowance or keep the descriptor cursor from progressing.
       bind_swift_export(http, attempts, sources)
+      # A repeated priority sample does not advance or hold the rotating
+      # window. Compute progress only from the attempts selected by the cursor.
+      selection = descriptor_progress(after, attempts.drop(priority.size), complete)
+      selection['priority_version'] = priority.first.fetch('version_lead') unless priority.empty?
       { 'repository' => REPOSITORY, 'baseline' => baseline, 'inventory_sha256' => inventory_sha,
         'deriver_sha256' => Maintenance.file_sha(__FILE__), 'descriptor_parser_sha256' => Maintenance.file_sha(File.join(__dir__, 'assessment_maven_source.rb')),
         'build_record_parser_sha256' => Maintenance.file_sha(File.join(__dir__, 'assessment_kotlin_build_records.rb')),
@@ -128,7 +145,7 @@ module Maintenance
         'limits' => LIMITS, 'authority' => 'exact_build_channel_scopes_only', 'sources' => sources.map(&:first),
         'counts' => counts, 'membership_sha256' => Maintenance.digest(members),
         'examples' => leads.take(AssessmentReleaseNames::MAX_PROOFS), 'descriptor_attempts' => attempts,
-        'descriptor_selection' => descriptor_progress(after, attempts, complete),
+        'descriptor_selection' => selection,
         'descriptor_deferred' => leads.size - attempts.size }
     end
 

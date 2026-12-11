@@ -38,12 +38,11 @@ Next cohesive increment: resolve catalog/publication identity blockers in the
 retained official evidence model, then run the full automation. Do not fetch or
 interpret candidate evidence manually while the prerequisite is open.
 
-The [Kotlin CI archive metadata check](evidence/2026-12-11-kotlin-ci-artifact-availability.md)
-distinguishes unavailable archive/member metadata from path conflicts.
-The fresh run has three corroborated checkouts with incomplete artifact
-proofs. Missing artifact evidence, wider exporter coverage and the compiler
-companion remain open. Canonical publication binding remains open for
-4,003 build tags. The inventory retains
+The [Kotlin dev artifact priority sample](evidence/2026-12-11-kotlin-dev-artifact-priority.md)
+matched both JARs for one checked dev lead and kept two older artifact
+checks incomplete. Missing artifact evidence, wider exporter coverage and
+the compiler companion remain open. Canonical publication binding remains
+open for 4,017 build tags. The inventory retains
 273 unknown tags and 2 unreadable publications.
 Toolchain still needs canonical publications and archive/source binding.
 

@@ -1,5 +1,10 @@
 # Quality and dependency maintenance
 
+The [Kotlin dev artifact priority sample](evidence/2026-12-11-kotlin-dev-artifact-priority.md)
+matched the Swift exporter and Kotlin/Native utility JARs for the newest
+paired dev lead in the checked listings. The other two slots advanced the
+descriptor rotation.
+
 The [Kotlin CI archive metadata check](evidence/2026-12-11-kotlin-ci-artifact-availability.md)
 separates unavailable metadata from conflicting member identity. The fresh
 run corroborated three checkouts and kept all four artifact proofs incomplete.
