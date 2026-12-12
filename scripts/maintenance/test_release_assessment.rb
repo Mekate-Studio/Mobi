@@ -2830,10 +2830,14 @@ module ReleaseAssessmentTest
     end
   end
 
-  def self.target_alias_catalog(names, records: name_proofs, repository: 'JetBrains/kotlin')
+  def self.target_alias_catalog(names, records: name_proofs, repository: 'JetBrains/kotlin', &resolve_commit)
     seed = kotlin_catalog(records, repository: repository)
-    raw = 'a' * 40 + "\trefs/tags/v2.5.0-RC\n" + names.map { |name, object, peeled| object * 40 + "\trefs/tags/#{name}\n" + (peeled ? peeled * 40 + "\trefs/tags/#{name}^{}\n" : '') }.join
+    sha = ->(value) { value.size == 1 ? value * 40 : value }
+    raw = 'a' * 40 + "\trefs/tags/v2.5.0-RC\n" + names.map do |name, object, peeled|
+      sha.call(object) + "\trefs/tags/#{name}\n" + (peeled ? sha.call(peeled) + "\trefs/tags/#{name}^{}\n" : '')
+    end.join
     http = Object.new; http.define_singleton_method(:tag_refs) { |_repo| raw }
+    http.define_singleton_method(:get, &resolve_commit) if resolve_commit
     [Maintenance::AssessmentCatalog.channels(http, repository, '2.5.0-RC', seed), raw]
   end
 
@@ -2955,6 +2959,64 @@ module ReleaseAssessmentTest
     value = Maintenance::AssessmentCatalog.channels(transport, 'JetBrains/kotlin', '2.5.0-RC', seed)
     assert(value['gaps'].include?('release_catalog_page_limit') && value['gaps'].include?('unreadable_release_record'))
     assert(!value.fetch('tag_inventory').key?('historical_publications'))
+  end
+
+  test('exact early prerelease records require both annotated and lightweight refs to resolve') do
+    bootstrap = kotlin_record('M11.1-bootstrap', 'Kotlin M11.1', 1099297).merge('prerelease' => true, 'published_at' => '2015-03-27T18:16:15Z')
+    dot = kotlin_record('dot-operator', 'Dot Operator', 250943).merge('prerelease' => true, 'published_at' => '2014-04-01T13:14:22Z')
+    bootstrap_target = 'c9e43fdf971416519ece1c530a99aa97bc861b91'
+    dot_target = '322d884b6295d14fea28aa1dfd23b5a77e80a731'
+    tags = [['M11.1-bootstrap', '52de883fed405464d55d12dbd84c49512ba09783', bootstrap_target], ['dot-operator', dot_target]]
+    expected_calls = {
+      'https://api.github.com/repos/JetBrains/kotlin/commits/refs%2Ftags%2FM11.1-bootstrap' => bootstrap_target,
+      'https://api.github.com/repos/JetBrains/kotlin/commits/refs%2Ftags%2Fdot-operator' => dot_target
+    }
+    calls = []
+    value, = target_alias_catalog(tags, records: [bootstrap, dot]) do |url|
+      calls << url
+      { 'sha' => expected_calls.fetch(url) }
+    end
+    inventory = value.fetch('tag_inventory')
+    summary = inventory.fetch('historical_publications')
+    assert(summary['state'] == 'accounted' && summary['classified_records'] == 2 && summary['unreadable_records_remaining'].zero?)
+    assert(calls.sort == expected_calls.keys.sort && value['releases'].empty? && value['gaps'].empty?)
+    assert(inventory['historical_versions'] == 3 && inventory['publication_source_alias_tags'].zero?)
+    summary.fetch('examples').zip([bootstrap, dot], [bootstrap_target, dot_target]).each do |proof, record, target|
+      assert(proof['publication_id'] == record['id'] && proof['publication_sha256'] == Maintenance.digest(record))
+      assert(proof['resolved_commit_sha'] == target && proof['target_sha'] == target && !proof.key?('version'))
+    end
+  end
+
+  test('exact early prerelease records refuse changed or conflicting evidence before commit lookup') do
+    tag = ['dot-operator', '322d884b6295d14fea28aa1dfd23b5a77e80a731']
+    record = kotlin_record(tag.first, 'Dot Operator', 250943).merge('prerelease' => true, 'published_at' => '2014-04-01T13:14:22Z')
+    other = kotlin_record('different-publication', 'Other publication', 50).merge('prerelease' => true)
+    cases = [
+      [[], [record]], [[['dot-operator', 'c']], [record]], [[tag + ['c']], [record]], [[tag], [record, record]],
+      [[tag], [record.merge('id' => 999)]], [[tag], [record.merge('published_at' => '2014-04-02T13:14:22Z')]],
+      [[tag], [record.merge('prerelease' => false)]], [[tag], [record, other.merge('id' => record['id'])]],
+      [[tag, [other['tag_name'], tag.last]], [record, other]], [[tag, ['v1.0.0', tag.last]], [record]]
+    ]
+    cases.each do |refs, records|
+      value, = target_alias_catalog(refs, records: records) { |url| raise "unexpected commit request #{url}" }
+      assert(value.dig('tag_inventory', 'historical_publications', 'classified_records').zero?)
+      assert(value['gaps'].include?('unreadable_release_record'))
+    end
+  end
+
+  test('exact early prerelease records stay unreadable on failed or divergent commit lookup') do
+    record = kotlin_record('dot-operator', 'Dot Operator', 250943).merge('prerelease' => true, 'published_at' => '2014-04-01T13:14:22Z')
+    tags = [['dot-operator', '322d884b6295d14fea28aa1dfd23b5a77e80a731']]
+    [
+      ->(_url) { raise Maintenance::Failure, 'provider_http_404' },
+      ->(_url) { { 'sha' => 'b' * 40 } },
+      ->(_url) { {} }
+    ].each do |resolve|
+      value, = target_alias_catalog(tags, records: [record], &resolve)
+      assert(value.dig('tag_inventory', 'historical_publications', 'classified_records').zero?)
+      assert(value.dig('tag_inventory', 'historical_publications', 'unreadable_records_remaining') == 1)
+      assert(value['gaps'].include?('unreadable_release_record') && value['releases'].empty?)
+    end
   end
 
   test('historical target aliases retain complete accounting and bounded evidence for dense groups') do

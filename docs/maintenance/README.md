@@ -1,5 +1,9 @@
 # Quality and dependency maintenance
 
+The latest catalog accounted for both early Kotlin prereleases and cleared
+the unreadable publication gap. Canonical build-tag and security gaps remain.
+See the [early publication evidence](evidence/2026-12-12-early-kotlin-publications.md).
+
 The [Kotlin dev compiler artifact check](evidence/2026-12-11-kotlin-dev-compiler-artifact.md)
 matched the compiler, utility and Swift exporter JARs for the same
 sampled dev checkout. The historical verifier reproduced all three proofs.
@@ -43,7 +47,7 @@ and packet verification passed. Canonical publication and security gaps remain.
 
 The [Kotlin historical publication result](evidence/2026-12-09-historical-publication-targets.md)
 accounts for one older short prerelease using its exact advertised target.
-Two unreadable publication records remain. Both native phases and packet
+That run retained two unreadable publication records. Both native phases and packet
 verification passed. Catalog identity and security still block completion.
 
 The [Toolchain distribution checksum result](evidence/2026-12-09-toolchain-distribution-checksums.md)

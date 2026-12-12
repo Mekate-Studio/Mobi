@@ -598,6 +598,14 @@ digests. The proof adds no provider reads and preserves the existing veto
 for inferring other aliases at the same target. Candidate selection and
 canonical source binding still require their own evidence.
 
+The catalog also recognizes two reviewed early prereleases with non-version
+labels. A complete official listing, matching prerelease ID and date, a later
+valid baseline publication, the exact advertised source object and the
+independently resolved commit are required. The exact lookups share the
+existing request budget. Moved, ambiguous or unavailable evidence keeps the
+record unreadable. A match grants historical accounting only. See the
+[early publication evidence](evidence/2026-12-12-early-kotlin-publications.md).
+
 A separate bounded layer calibrates eight declared historical grammars: short
 build labels; milestone/dotted IDE, beta/qualified IDE, milestone/qualified IDE,
 RC/qualified IDE, numeric-directory IDE, short-milestone IDE and IDEA-prefix forms.

@@ -26,10 +26,11 @@ coverage or a meaningful completion percentage.
 
 1. MNT-01: complete official catalog/publication and interval identity coverage.
    The [Kotlin dev compiler artifact check](evidence/2026-12-11-kotlin-dev-compiler-artifact.md)
-   matches and replays all three JARs for one sampled checkout. Continue
-   with canonical publications, unreadable records, unknown tags and remaining
-   artifact evidence. Toolchain still needs canonical publications and archive
-   binding.
+   matches and replays all three JARs for one sampled checkout. The latest
+   catalog accounted for both remaining unreadable Kotlin records. Continue
+   with canonical publications, unknown tags and remaining artifact evidence.
+   Toolchain still needs canonical publications and archive binding. See the
+   [early publication evidence](evidence/2026-12-12-early-kotlin-publications.md).
 2. MNT-02/03: complete selected-input/byte provenance and paired security/provider
    coverage through cohesive, bounded implementation increments.
 3. MNT-04: implement and prove exact-packet human approval, drift-safe application
