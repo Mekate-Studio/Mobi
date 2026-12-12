@@ -424,12 +424,13 @@ Main-artifact or other-classifier references cannot substitute for the requested
 publication. These filenames remain unverified leads until independent bytes
 match. Snapshots, unknown layouts, classified extracted folders, other unsupported
 members and missing fingerprints remain gaps.
-Direct files require independent published SHA-256 correspondence. For captured
-`classes.jar` inputs, a bounded published AAR download supplies the exact member
-identity; its outer checksum alone cannot establish member correspondence.
-ZIP inspection runs without extraction or execution, rejecting duplicate,
-unsafe, encrypted, special and oversized entries. These are publication-byte
-bindings, separate from resolver ownership, shading and runtime reachability.
+Direct files require independent published SHA-256 correspondence. Captured
+`classes.jar` and `libs/repackaged.jar` inputs require their exact member bytes
+from a bounded published AAR. Both phases and both member names share the
+acquisition. Each member has its own identity or gap. ZIP inspection rejects
+duplicate, unsafe, encrypted, special and oversized entries. These bindings
+establish publication correspondence. Resolver ownership, shading and runtime
+reachability need their own evidence.
 
 Both initial advisory query sets and shared finding records precede publication
 requests. Safe coordinate leads are queried conservatively and labeled

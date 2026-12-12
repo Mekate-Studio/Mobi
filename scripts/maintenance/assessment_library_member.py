@@ -10,9 +10,12 @@ import zipfile
 
 MAX_BYTES = 8 * 1024 * 1024
 MAX_ENTRIES = 4096
+MEMBER_NAMES = ('classes.jar', 'libs/repackaged.jar')
 
 
-def inspect(body):
+def inspect(body, member_name='classes.jar'):
+    if member_name not in MEMBER_NAMES:
+        raise ValueError('unsupported_library_classifier_or_member')
     if not body or len(body) > MAX_BYTES:
         raise ValueError('library_aar_body_limit')
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
@@ -29,9 +32,9 @@ def inspect(body):
                     or stat.S_IFMT(mode) not in (0, stat.S_IFREG, stat.S_IFDIR)):
                 raise ValueError('library_aar_unsafe_or_duplicate_entry')
             names.add(name)
-        if 'classes.jar' not in names:
+        if member_name not in names:
             raise ValueError('library_aar_member_missing')
-        member = archive.getinfo('classes.jar')
+        member = archive.getinfo(member_name)
         if (member.is_dir() or stat.S_IFMT(member.external_attr >> 16) not in (0, stat.S_IFREG)
                 or member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
                 or not 0 < member.file_size <= MAX_BYTES):
@@ -52,7 +55,7 @@ def inspect(body):
 if __name__ == '__main__':
     signal.alarm(10)
     try:
-        result = {'state': 'collected', 'identity': inspect(sys.stdin.buffer.read(MAX_BYTES + 1))}
+        result = {'state': 'collected', 'identity': inspect(sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1])}
     except (ValueError, OSError, RuntimeError, zipfile.BadZipFile, NotImplementedError) as error:
         result = {'state': 'incomplete', 'reason': str(error) if isinstance(error, ValueError)
                   else 'library_aar_unreadable'}
