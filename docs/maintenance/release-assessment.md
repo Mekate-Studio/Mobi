@@ -426,6 +426,24 @@ path, SHA-256 and size. Skipped and ambiguous observations stay unresolved.
 This captures local producer correspondence and retains the invocation-time
 byte gap. See the [selected Android R.jar evidence](evidence/2026-12-12-selected-android-r-jar.md).
 
+For a retained report with one passing native baseline/candidate pair, the
+targeted Android SDK verifier matches the Android 37.0 platform's selected
+classpath JAR and package properties to the stable publisher archive.
+
+```bash
+./scripts/dev/dependency_updates.sh verify-android-sdk-platform .maintenance/release-assessments/<run-id>/report.json
+```
+
+It binds the retained captures by digest before making at most two HTTPS
+requests to Google. The archive is checked against the catalog size and
+checksum. The verifier hashes the two ZIP members without extracting them,
+compares each phase separately and removes its temporary downloads. A missing
+or different publisher revision, absent capture or byte mismatch leaves an
+incomplete result. The command operates outside the paired assessment's
+provider budget and leaves its freshness, security status and authorization
+decisions as recorded. See the
+[selected Android SDK platform evidence](evidence/2026-12-12-selected-android-sdk-platform.md).
+
 Compiler library publication verification reuses those captured inputs. The
 supported normalized Kotlin Maven-cache layout supplies unverified standard
 JAR/AAR/KLib coordinate leads following the

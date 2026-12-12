@@ -72,8 +72,13 @@ The observations bind the post-build fingerprint and retain invocation-time
 byte uncertainty. See the [local KLib evidence](evidence/2026-12-12-local-klib-producers.md).
 
 The adopted Android Debug capture matched the selected resource JAR to its
-executed delegated task. The SDK artifact and invocation-time bytes still
-need evidence. See the [selected Android R.jar evidence](evidence/2026-12-12-selected-android-r-jar.md).
+executed delegated task. Its invocation-time bytes still need evidence. See the
+[selected Android R.jar evidence](evidence/2026-12-12-selected-android-r-jar.md).
+
+The selected Android 37.0 SDK JAR and platform properties matched Google's
+published revision 2 archive in both retained Kotlin phases. Wider SDK,
+invocation-time byte and security coverage remain open. See the
+[selected Android SDK platform evidence](evidence/2026-12-12-selected-android-sdk-platform.md).
 
 ## MNT-03
 

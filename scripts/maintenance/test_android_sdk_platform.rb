@@ -1,0 +1,155 @@
+# frozen_string_literal: true
+
+require_relative 'lib/release_assessment'
+
+module AndroidSDKPlatformTest
+  VERIFY = Maintenance::AssessmentAndroidSDKPlatform
+  RUN = '1' * 32
+  PATH = '.maintenance/release-assessments/' + ('2' * 32) + '/report.json'
+  JAR = "selected android classes\0".b
+  PROPERTIES = "Pkg.Revision=2\n"
+  ZIP_JAR = 'android-17/android.jar'
+  ZIP_PROPERTIES = 'android-17/source.properties'
+  URL = VERIFY::REPOSITORY + 'platform-37.0_r02.zip'
+  ENTRIES = [[ZIP_JAR, JAR], [ZIP_PROPERTIES, PROPERTIES]].freeze
+  module_function
+
+  def assert(condition, message)
+    raise message unless condition
+  end
+
+  def zip(entries = ENTRIES)
+    script = <<~PYTHON
+      import base64, io, json, sys, zipfile
+      out = io.BytesIO()
+      with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+          for name, body in json.load(sys.stdin):
+              archive.writestr(name, base64.b64decode(body))
+      sys.stdout.buffer.write(out.getvalue())
+    PYTHON
+    out, _err, status = Open3.capture3('/usr/bin/python3', '-I', '-c', script,
+      stdin_data: JSON.generate(entries.map { |name, body| [name, [body].pack('m0')] }), binmode: true)
+    assert(status.success?, 'fixture ZIP assembly failed')
+    out
+  end
+
+  def catalog(body, checksum: Digest::SHA1.hexdigest(body), filename: 'platform-37.0_r02.zip')
+    <<~XML
+      <sdk:sdk-repository xmlns:sdk="http://schemas.android.com/sdk/android/repo/repository2/03">
+        <remotePackage path="#{VERIFY::PACKAGE}">
+          <revision><major>2</major></revision><channelRef ref="channel-0"/>
+          <archives><archive><complete>
+            <size>#{body.bytesize}</size><checksum type="sha1">#{checksum}</checksum><url>#{filename}</url>
+          </complete></archive></archives>
+        </remotePackage>
+      </sdk:sdk-repository>
+    XML
+  end
+
+  def fixture(root, candidate_jar: JAR, candidate_properties: PROPERTIES, candidate_role: 'classpath', candidate_status: 'passed')
+    directory = File.dirname(File.join(root, PATH))
+    refs = {}
+    VERIFY::PHASES.each do |phase|
+      jar, properties, role = phase == 'candidate' ? [candidate_jar, candidate_properties, candidate_role] : [JAR, PROPERTIES, 'classpath']
+      prefix = "native/#{RUN}/steps/#{phase}-toolchain-mobile/"
+      files = { 'compiler-classpaths.json' => { 'schema' => 1,
+        'invocations' => [{ 'platform' => 'android', 'library_inputs' => [{ 'role' => role, 'path' => VERIFY::SELECTED_JAR }] }],
+        'inputs' => { VERIFY::SELECTED_JAR => { 'state' => 'fingerprinted', 'identity' => {
+          'kind' => 'file', 'sha256' => Digest::SHA256.hexdigest(jar), 'bytes' => jar.bytesize } } } },
+        'sdk-inputs.json' => { "#{VERIFY::PLATFORM}/source.properties" => Digest::SHA256.hexdigest(properties) } }
+      FileUtils.mkdir_p(File.join(directory, prefix))
+      files.each do |name, payload|
+        path = File.join(directory, prefix + name)
+        File.write(path, JSON.generate(payload))
+        refs[prefix + name] = Maintenance.file_sha(path)
+      end
+    end
+    packet = { 'schema' => 1, 'kind' => 'local_release_assessment', 'adoption_authorized' => false,
+      'retirement_authorized' => false, 'pr_creation_authorized' => false, 'assessments' => [
+        { 'assessment_started' => true, 'stages' => { 'qualification' => {
+          'run_id' => RUN, 'state' => 'complete', 'baseline' => 'passed', 'candidate' => candidate_status },
+          'evidence' => { 'run_id' => RUN, 'state' => 'complete', 'files' => refs } } }
+      ] }
+    packet['packet_sha256'] = Maintenance.digest(packet)
+    File.write(File.join(root, PATH), JSON.generate(packet))
+    refs
+  end
+
+  def verify(root, archive, xml: catalog(archive))
+    requests = []
+    result = VERIFY.verify(root, PATH, transport: lambda do |url|
+      requests << url
+      { VERIFY::CATALOG => xml, URL => archive }.fetch(url)
+    end)
+    assert(Dir.glob(File.join(root, '.maintenance', 'android-sdk-platform-*')).empty?, 'the temporary bodies survived')
+    [result, requests]
+  end
+
+  def run
+    body = zip
+    Dir.mktmpdir do |directory|
+      root = File.realpath(directory)
+      refs = fixture(root)
+      result, requests = verify(root, body)
+      assert(result['state'] == VERIFY::MATCHED && requests == [VERIFY::CATALOG, URL], 'bounded publisher match failed')
+      assert(result['provider_evidence'].size == 2 && result['provider_evidence'].last['sha256'] == Digest::SHA256.hexdigest(body), 'missing archive receipt')
+      assert(result['phases'].values.all? { |phase| phase['state'] == 'matched' && phase['capture_sha256'].size == 2 }, 'missing phase bindings')
+      assert(%w[adoption_authorized retirement_authorized pr_creation_authorized].none? { |key| result[key] }, 'verification granted authority')
+
+      fixture(root, candidate_jar: 'different android classes', candidate_properties: 'Pkg.Revision=1')
+      result, _requests = verify(root, body)
+      assert(result['state'] == 'incomplete' && result.dig('phases', 'baseline', 'state') == 'matched' &&
+        result.dig('phases', 'candidate', 'mismatches') == %w[android.jar source.properties], 'mismatch lost phase or member attribution')
+
+      fixture(root, candidate_role: 'friend')
+      result, requests = verify(root, body)
+      assert(result['reason'] == 'sdk_platform_missing_selected_jar_or_package_fingerprint' && requests.empty?, 'non-classpath bytes were accepted')
+      fixture(root, candidate_status: 'failed')
+      result, requests = verify(root, body)
+      assert(result['reason'] == 'sdk_platform_incomplete_paired_qualification' && requests.empty?, 'failed phase was accepted')
+
+      fixture(root)
+      File.write(File.join(root, File.dirname(PATH), refs.keys.last), '{}')
+      result, requests = verify(root, body)
+      assert(result['state'] == 'incomplete' && requests.empty?, 'capture tampering reached a provider')
+
+      fixture(root)
+      result, requests = verify(root, body, xml: catalog(body, checksum: '0' * 40))
+      assert(result['reason'] == 'sdk_platform_archive_catalog_integrity_mismatch' && requests.size == 2, 'catalog checksum mismatch accepted')
+      result, requests = verify(root, body, xml: catalog(body, filename: '../platform-37.0_r02.zip'))
+      assert(result['reason'] == 'sdk_platform_invalid_archive_record' && requests == [VERIFY::CATALOG], 'untrusted archive URL followed')
+      [catalog(body).sub('<major>2</major>', '<major>2</major><major>3</major>'), '<!DOCTYPE xml>' + catalog(body)].each do |xml|
+        result, requests = verify(root, body, xml: xml)
+        assert(result['state'] == 'incomplete' && requests == [VERIFY::CATALOG], 'malformed catalog reached archive acquisition')
+      end
+
+      [
+        [zip(ENTRIES + [[ZIP_JAR, JAR]]), 'sdk_platform_archive_unsafe_or_duplicate_entry'],
+        [zip(ENTRIES + [['android-18/android.jar', JAR]]), 'sdk_platform_archive_jar_missing_or_ambiguous'],
+        [zip(ENTRIES + [['android-17/../other', 'unsafe']]), 'sdk_platform_archive_unsafe_or_duplicate_entry'],
+        [zip(ENTRIES.first(1)), 'sdk_platform_archive_member_missing'],
+        [zip([[ZIP_JAR, JAR], [ZIP_PROPERTIES, 'x' * (VERIFY::PROPERTIES_LIMIT + 1)]]), 'sdk_platform_archive_member_limit']
+      ].each do |archive, reason|
+        result, _requests = verify(root, archive)
+        assert(result['state'] == 'incomplete' && result['reason'] == reason, "invalid archive accepted: #{reason}")
+      end
+
+      result = VERIFY.verify(root, PATH, transport: ->(_url) { raise Maintenance::Failure, 'provider_http_503' })
+      assert(result['reason'] == 'provider_http_503' && result['provider_failures'].size == 1, 'provider failure lost attribution')
+      http = Maintenance::AssessmentHTTP.new(root, transport: ->(_url) { body })
+      large_limit = Maintenance::AssessmentHTTP::MAX_BYTES + 1
+      [URL + '?redirect', URL.sub('37.0', '36.0'), URL.sub('dl.google.com', 'kotlinlang.org')].each do |url|
+        begin
+          http.get(url, max_bytes: large_limit, json: false)
+        rescue Maintenance::Failure => error
+          assert(error.message == 'invalid_provider_response_limit', 'unexpected route refusal')
+        end
+      end
+      assert(http.requests.zero?, 'wide provider limit escaped the exact archive route')
+      assert(http.get(URL, max_bytes: large_limit, json: false) == body && http.requests == 1, 'archive transport cap override failed')
+    end
+    puts 'Android SDK platform provenance contracts passed'
+  end
+end
+
+AndroidSDKPlatformTest.run if $PROGRAM_NAME == __FILE__

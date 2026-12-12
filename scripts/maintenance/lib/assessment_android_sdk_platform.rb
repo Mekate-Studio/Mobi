@@ -1,0 +1,169 @@
+# frozen_string_literal: true
+
+require_relative 'assessment_packet'
+require 'digest/sha1'
+require 'rexml/document'
+
+module Maintenance
+  module AssessmentAndroidSDKPlatform
+    REPOSITORY = 'https://dl.google.com/android/repository/'
+    CATALOG = REPOSITORY + 'repository2-3.xml'
+    PACKAGE = 'platforms;android-37.0'
+    PLATFORM = 'platforms/android-37.0'
+    SELECTED_JAR = "{sdk}/#{PLATFORM}/android.jar"
+    CATALOG_LIMIT = 4 * 1024 * 1024
+    ARCHIVE_LIMIT = 72 * 1024 * 1024
+    JAR_LIMIT = 64 * 1024 * 1024
+    PROPERTIES_LIMIT = 16 * 1024
+    EVIDENCE_LIMIT = 8 * 1024 * 1024
+    PHASES = %w[baseline candidate].freeze
+    MATCHED = 'android_sdk_platform_artifact_verified'
+    module_function
+
+    def archive_request_limit(uri)
+      return unless uri.scheme == 'https' && uri.host == 'dl.google.com' && uri.port == 443
+      return if uri.userinfo || uri.query || uri.fragment
+      return unless uri.path.match?(%r{\A/android/repository/platform-37\.0_r[0-9]{2}\.zip\z})
+
+      ARCHIVE_LIMIT
+    end
+
+    def verify(root, path, transport: nil)
+      result = { 'schema' => 1, 'state' => 'incomplete', 'package' => PACKAGE, 'selected_path' => SELECTED_JAR,
+        'adoption_authorized' => false, 'retirement_authorized' => false, 'pr_creation_authorized' => false }
+      root = File.realpath(root)
+      report, path, packet_sha = AssessmentPacket.read(root, path)
+      result['packet_sha256'] = packet_sha
+      row, run = paired_run(report)
+      result['qualification_run_id'] = run
+      # Validate both retained captures before making a request. The current
+      # SDK installation is independent of those observations.
+      result['phases'] = PHASES.to_h do |phase|
+        prefix = "native/#{run}/steps/#{phase}-toolchain-mobile/"
+        [phase, captured_phase(File.dirname(path), row.fetch('files'), prefix)]
+      end
+      Dir.mktmpdir('android-sdk-platform-', File.join(root, '.maintenance')) do |temp|
+        http = AssessmentHTTP.new(temp, max_requests: 2, seconds: 75,
+          max_total_bytes: CATALOG_LIMIT + ARCHIVE_LIMIT, transport: transport)
+        result['provider_evidence'] = http.receipts
+        result['provider_failures'] = http.failures
+        archive = catalog_archive(http.get(CATALOG, json: false, max_bytes: CATALOG_LIMIT))
+        result['archive'] = archive
+        body = http.get(archive.fetch('url'), json: false, max_bytes: archive.fetch('bytes'))
+        unless body.bytesize == archive['bytes'] && Digest::SHA1.hexdigest(body) == archive['catalog_sha1']
+          raise Failure, 'sdk_platform_archive_catalog_integrity_mismatch'
+        end
+        members = archive_members(body)
+        result['archive_members'] = members
+        result['phases'].each_value do |phase|
+          differences = []
+          differences << 'android.jar' unless phase['jar'] == members['android.jar']
+          differences << 'source.properties' unless phase['source_properties_sha256'] == members['source.properties']['sha256']
+          phase['mismatches'] = differences
+          phase['state'] = differences.empty? ? 'matched' : 'mismatch'
+        end
+        result['state'] = MATCHED if result['phases'].values.all? { |phase| phase['state'] == 'matched' }
+      end
+      result
+    rescue Failure => error
+      result.merge('reason' => error.message)
+    rescue Errno::ENOENT, KeyError, TypeError, NoMethodError, ArgumentError, JSON::ParserError
+      result.merge('reason' => 'malformed_or_missing_sdk_platform_evidence')
+    end
+
+    def paired_run(report)
+      rows = report.fetch('assessments').select do |row|
+        row['assessment_started'] == true && row.dig('stages', 'qualification', 'run_id')
+      end
+      raise Failure, 'sdk_platform_single_paired_qualification_required' unless rows.one?
+
+      stages = rows.first.fetch('stages')
+      qualification, evidence = stages.fetch('qualification'), stages.fetch('evidence')
+      run = qualification.fetch('run_id')
+      unless run.is_a?(String) && run.match?(/\A[0-9a-f]{32}\z/) && evidence['run_id'] == run &&
+          evidence['state'] == 'complete' && qualification['state'] == 'complete' &&
+          PHASES.all? { |phase| qualification[phase] == 'passed' }
+        raise Failure, 'sdk_platform_incomplete_paired_qualification'
+      end
+      [evidence, run]
+    end
+
+    def captured_phase(directory, refs, prefix)
+      classpaths, inventory = %w[compiler-classpaths.json sdk-inputs.json].map do |filename|
+        reference = prefix + filename
+        path = File.join(directory, reference)
+        unless File.realpath(File.dirname(path)) == File.dirname(path) && File.file?(path) &&
+            !File.symlink?(path) && File.size(path) <= EVIDENCE_LIMIT
+          raise Failure, 'invalid_sdk_platform_capture_path'
+        end
+        AssessmentPacket.reference!(path, refs.fetch(reference))
+        JSON.parse(File.read(path))
+      end
+      selected = classpaths.fetch('invocations').any? do |invocation|
+        invocation['platform'] == 'android' && invocation.fetch('library_inputs', []).any? do |library|
+          library['role'] == 'classpath' && library['path'] == SELECTED_JAR
+        end
+      end
+      capture = classpaths.fetch('inputs')[SELECTED_JAR]
+      jar = capture&.fetch('identity', nil)
+      properties = inventory["#{PLATFORM}/source.properties"]
+      unless classpaths['schema'] == 1 && selected && capture&.fetch('state', nil) == 'fingerprinted' &&
+          jar && jar['kind'] == 'file' && jar.fetch('bytes').is_a?(Integer) && jar['bytes'].between?(1, JAR_LIMIT) &&
+          AssessmentPacket::SHA.match?(jar.fetch('sha256')) && AssessmentPacket::SHA.match?(properties)
+        raise Failure, 'sdk_platform_missing_selected_jar_or_package_fingerprint'
+      end
+
+      { 'state' => 'captured', 'jar' => jar.slice('sha256', 'bytes'), 'source_properties_sha256' => properties,
+        'timing' => classpaths['timing'], 'capture_sha256' => refs.slice(prefix + 'compiler-classpaths.json', prefix + 'sdk-inputs.json') }
+    end
+
+    def catalog_archive(body)
+      # Reject document type declarations before parsing untrusted metadata.
+      raise Failure, 'sdk_platform_invalid_catalog' if body.match?(/<!DOCTYPE|<!ENTITY/i)
+
+      document = REXML::Document.new(body)
+      matches = document.root.get_elements('remotePackage').select { |entry| entry.attributes['path'] == PACKAGE }
+      raise Failure, 'sdk_platform_package_missing_or_ambiguous' unless matches.one?
+
+      package = matches.first
+      channel = element(package, 'channelRef').attributes['ref']
+      major = element(package, 'revision/major').text
+      revision = element(package, 'revision')
+      if channel != 'channel-0' || !major&.match?(/\A[1-9][0-9]?\z/) || revision.elements.to_a.map(&:name) != ['major']
+        raise Failure, 'sdk_platform_unsupported_revision_or_channel'
+      end
+
+      archive = element(package, 'archives/archive/complete')
+      filename = element(archive, 'url').text
+      size = element(archive, 'size').text
+      checksum = element(archive, 'checksum')
+      unless filename == format('platform-37.0_r%02d.zip', major.to_i) && size&.match?(/\A[1-9][0-9]{0,7}\z/) &&
+          size.to_i <= ARCHIVE_LIMIT && [nil, 'sha1'].include?(checksum.attributes['type']) && checksum.text&.match?(/\A[0-9a-f]{40}\z/)
+        raise Failure, 'sdk_platform_invalid_archive_record'
+      end
+      { 'url' => REPOSITORY + filename, 'bytes' => size.to_i, 'catalog_sha1' => checksum.text,
+        'channel' => channel, 'revision' => major.to_i }
+    rescue REXML::ParseException, NoMethodError
+      raise Failure, 'sdk_platform_invalid_catalog'
+    end
+
+    def element(parent, path)
+      elements = parent.get_elements(path)
+      raise Failure, 'sdk_platform_catalog_field_missing_or_ambiguous' unless elements.one?
+
+      elements.first
+    end
+
+    def archive_members(body)
+      helper = File.expand_path('../assessment_sdk_platform_archive.py', __dir__)
+      stdout, _stderr, status = Open3.capture3('/usr/bin/python3', '-I', helper, ARCHIVE_LIMIT.to_s,
+        JAR_LIMIT.to_s, PROPERTIES_LIMIT.to_s, stdin_data: body, binmode: true)
+      raise Failure, 'sdk_platform_archive_inspection_failed' unless status.success? && stdout.bytesize <= 4096
+
+      result = JSON.parse(stdout)
+      raise Failure, result.fetch('reason') unless result['state'] == 'collected'
+
+      result.fetch('members')
+    end
+  end
+end
