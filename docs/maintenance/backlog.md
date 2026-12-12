@@ -25,11 +25,11 @@ history below; completed implementation slices do not establish complete workflo
 coverage or a meaningful completion percentage.
 
 1. MNT-01: complete official catalog/publication and interval identity coverage.
-   The [retained Kotlin dev artifact replay](evidence/2026-12-11-retained-kotlin-artifact-replay.md)
-   reproduces exact prior byte proofs offline. Continue with missing artifact
-   evidence, wider exporter coverage, the compiler companion, canonical
-   publications, unreadable records and unknown tags. Toolchain still needs
-   canonical publications and archive binding.
+   The [Kotlin dev compiler artifact check](evidence/2026-12-11-kotlin-dev-compiler-artifact.md)
+   matches and replays all three JARs for one sampled checkout. Continue
+   with canonical publications, unreadable records, unknown tags and remaining
+   artifact evidence. Toolchain still needs canonical publications and archive
+   binding.
 2. MNT-02/03: complete selected-input/byte provenance and paired security/provider
    coverage through cohesive, bounded implementation increments.
 3. MNT-04: implement and prove exact-packet human approval, drift-safe application

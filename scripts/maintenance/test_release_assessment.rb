@@ -1109,7 +1109,7 @@ module ReleaseAssessmentTest
       assert(http.get(f[:registry], json: false, max_bytes: limit) == f[:body])
       [f[:metadata_url], f[:ci] + '?extra=true', f[:ci].split('!/').first, f[:ci].sub('.jar','-sources.jar'),
         f[:registry].sub('/dev/', '/bootstrap/'), f[:registry].sub('.jar', '.pom'), f[:registry] + '?extra=true',
-        f[:registry].sub(mod::SWIFT_EXPORT, 'kotlin-compiler-embeddable'),
+        f[:registry].sub(mod::SWIFT_EXPORT, 'kotlin-compiler'),
         "https://#{host}#{path}", native[:registry], native[:ci], 'https://api.github.com/repos/example/owner'].each do |url|
         reject('invalid_provider_response_limit') { http.get(url, max_bytes: limit) }
       end
@@ -1120,14 +1120,94 @@ module ReleaseAssessmentTest
     end
   end
 
-  def self.retained_kotlin_packet(root)
+  test('compiler dev sampling follows the priority checkout and requires both companion byte matches') do
+    mod = Maintenance::AssessmentKotlinBuildArtifactBinding
+    compiler = ci_artifact_fixture(artifact: mod::COMPILER, padding: mod::SWIFT_EXPORT_BYTES)
+    native = ci_artifact_fixture
+    swift = ci_artifact_fixture(artifact: mod::SWIFT_EXPORT)
+    fixtures = [compiler, native, swift]
+    version = compiler.fetch(:version)
+    versions = [version, *%w[2.6.0-dev-9 2.6.0-dev-8 2.6.0-dev-7]]
+    listings = fixtures.map { |fixture| fixture.fetch(:listing) }.reduce(:merge)
+    responses = fixtures.map { |fixture| ci_artifact_responses(fixture) }.reduce(:merge)
+    records = { 'count' => 1, 'build' => [public_kotlin_build(version)] }
+
+    http, requests = build_channel_fixture(versions, listing_overrides: listings, descriptor: { 'tag' => 'HEAD' },
+      build_record: records, artifact_responses: responses)
+    attempts = build_channel_evidence(http, versions).fetch('descriptor_attempts')
+    proof = attempts.first.fetch(mod::COMPILER_PROOF)
+    assert(proof['state'] == mod::MATCHED && proof['coordinate'] == 'org.jetbrains.kotlin:kotlin-compiler-embeddable')
+    assert(proof['ci_artifact'] == proof['registry_artifact'] && proof['build_id'] == 42)
+    assert(attempts.drop(1).none? { |attempt| attempt.key?(mod::COMPILER_PROOF) })
+    assert(requests.last(3).map(&:first) == compiler.values_at(:metadata_url, :ci, :registry))
+    assert(requests[-3][1] == { json: false, max_bytes: mod::METADATA_BYTES, seconds: mod::SECONDS_PER_READ })
+    assert(requests.last(2).all? { |_, options| options == { json: false, max_bytes: compiler[:body].bytesize, seconds: 20 } })
+
+    http, requests = build_channel_fixture(versions, listing_overrides: listings, descriptor: { 'tag' => 'HEAD' },
+      build_record: records, artifact_responses: responses.merge(swift[:registry] => nil))
+    attempt = build_channel_evidence(http, versions).fetch('descriptor_attempts').first
+    assert(attempt.dig(mod::COMPILER_PROOF, 'reason') == 'kotlin_ci_compiler_companions_unproven' &&
+      requests.none? { |url, _| compiler.values_at(:metadata_url, :ci, :registry).include?(url) })
+    assert(attempt.dig('artifact_binding', 'state') == mod::MATCHED)
+
+    http, requests = build_channel_fixture(versions, listing_overrides: listings.merge(['dev', mod::COMPILER] => ['1.0.0']),
+      descriptor: { 'tag' => 'HEAD' }, build_record: records, artifact_responses: responses)
+    attempt = build_channel_evidence(http, versions).fetch('descriptor_attempts').first
+    assert(attempt.dig(mod::COMPILER_PROOF, 'reason') == 'kotlin_ci_compiler_dev_listing_unavailable')
+    assert(requests.none? { |url, _| compiler.values_at(:metadata_url, :ci, :registry).include?(url) })
+
+    http, requests = build_channel_fixture(versions, listing_overrides: listings, descriptor: { 'tag' => 'HEAD' },
+      build_record: records, artifact_responses: responses.merge(
+        compiler[:metadata_url] => JSON.generate(compiler[:metadata].merge('size' => mod::COMPILER_BYTES + 1))))
+    attempt = build_channel_evidence(http, versions).fetch('descriptor_attempts').first
+    assert(attempt.dig(mod::COMPILER_PROOF, 'reason') == 'kotlin_ci_artifact_size_unavailable_or_out_of_scope' &&
+      requests.last.first == compiler[:metadata_url])
+  end
+
+  test('the compiler response ceiling covers only exact read-only content and signed delivery') do
+    mod = Maintenance::AssessmentKotlinBuildArtifactBinding
+    channels = Maintenance::AssessmentKotlinBuildChannels
+    compiler = ci_artifact_fixture(artifact: mod::COMPILER)
+    path = channels.redirect_path(compiler[:registry])
+    host = Maintenance::AssessmentJetBrainsDelivery::HOST
+    location = "https://#{host}#{path}?Expires=1&Key-Pair-Id=fixture&Signature=test-signed-value&v=1"
+    check_jetbrains_redirect_accounting(compiler[:registry], location, mod::COMPILER_BYTES)
+    reject('kotlin_build_descriptor_redirect_scope') do
+      channels.redirect_target(compiler[:registry], "Location: #{location.sub('.jar?', '-sources.jar?')}\r\n")
+    end
+
+    Dir.mktmpdir do |dir|
+      http = Maintenance::AssessmentHTTP.new(dir, transport: ->(_url) { compiler[:body] })
+      limit = mod::COMPILER_BYTES
+      assert(http.get(compiler[:ci], json: false, max_bytes: limit) == compiler[:body])
+      assert(http.get(compiler[:registry], json: false, max_bytes: limit) == compiler[:body])
+      [compiler[:metadata_url], compiler[:ci].split('!/').first, compiler[:ci].sub('.jar','-sources.jar'),
+        compiler[:registry].sub('/dev/', '/bootstrap/'), compiler[:registry] + '?extra=true',
+        compiler[:registry].sub(compiler[:version], '2.6.0-dev-9'), "https://#{host}#{path}"].each do |url|
+        reject('invalid_provider_response_limit') { http.get(url, max_bytes: limit) }
+      end
+      reject('invalid_provider_response_limit') { http.get(compiler[:ci], max_bytes: limit + 1) }
+      reject('invalid_provider_response_limit') { http.fetch(compiler[:registry], { 'post' => true }, max_bytes: limit) }
+      assert(http.requests == 2)
+    end
+  end
+
+  def self.retained_kotlin_packet(root, compiler: false)
     channels = Maintenance::AssessmentKotlinBuildChannels
     fixture = ci_artifact_fixture
     version = fixture.fetch(:version)
-    refs = "#{'b' * 40}\trefs/tags/build-#{version}\n"
-    provider, = build_channel_fixture([], listing_overrides: fixture.fetch(:listing),
-      descriptor: { 'tag' => 'HEAD' }, build_record: { 'count' => 1, 'build' => [public_kotlin_build(version)] },
-      artifact_responses: ci_artifact_responses(fixture))
+    binding = Maintenance::AssessmentKotlinBuildArtifactBinding
+    fixtures = [fixture]
+    versions = [version]
+    if compiler
+      fixtures += [ci_artifact_fixture(artifact: binding::SWIFT_EXPORT), ci_artifact_fixture(artifact: binding::COMPILER)]
+      versions += %w[2.6.0-dev-9 2.6.0-dev-8 2.6.0-dev-7]
+    end
+    refs = versions.map { |v| "#{'b' * 40}\trefs/tags/build-#{v}\n" }.join
+    listings = fixtures.map { |entry| entry.fetch(:listing) }.reduce(:merge)
+    responses = fixtures.map { |entry| ci_artifact_responses(entry) }.reduce(:merge)
+    provider, = build_channel_fixture(versions.drop(1), listing_overrides: listings, descriptor: { 'tag' => 'HEAD' },
+      build_record: { 'count' => 1, 'build' => [public_kotlin_build(version)] }, artifact_responses: responses)
     run_id = 'e' * 32
     directory = File.join(root, '.maintenance', 'release-assessments', run_id)
     evidence = File.join(directory, 'evidence')
@@ -1214,6 +1294,28 @@ module ReleaseAssessmentTest
       File.binwrite(raw, body)
       File.symlink(raw, body_path)
       reject('artifact proof did not reproduce') { mod.verify(root, path) }
+    end
+  end
+
+  test('retained compiler replay rechecks all three coordinates and refuses a changed priority or companion scope') do
+    mod = Maintenance::AssessmentKotlinArtifactReplay
+    Dir.mktmpdir do |temp|
+      root = File.realpath(temp)
+      path, report, attempt = retained_kotlin_packet(root, compiler: true)
+      write_retained_kotlin_packet(path, report)
+      verified = mod.verify(root, path).fetch('verified')
+      assert(verified.map { |entry| entry['coordinate'] } == %w[org.jetbrains.kotlin:kotlin-native-utils
+        org.jetbrains.kotlin:swift-export-embeddable org.jetbrains.kotlin:kotlin-compiler-embeddable])
+      assert(verified.map { |entry| entry['build_id'] }.uniq == [42])
+
+      selection = report.dig('catalogs', 'kotlin', 'tag_inventory', 'blocked_build_group', 'build_channel_coverage', 'descriptor_selection')
+      priority_version = selection.delete('priority_version')
+      write_retained_kotlin_packet(path, report)
+      reject('compiler proof scope changed') { mod.verify(root, path) }
+      selection['priority_version'] = priority_version
+      attempt.fetch('artifact_binding')['state'] = 'incomplete'
+      write_retained_kotlin_packet(path, report)
+      reject('compiler proof scope changed') { mod.verify(root, path) }
     end
   end
 

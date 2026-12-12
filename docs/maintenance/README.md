@@ -1,5 +1,9 @@
 # Quality and dependency maintenance
 
+The [Kotlin dev compiler artifact check](evidence/2026-12-11-kotlin-dev-compiler-artifact.md)
+matched the compiler, utility and Swift exporter JARs for the same
+sampled dev checkout. The historical verifier reproduced all three proofs.
+
 The [retained Kotlin dev artifact replay](evidence/2026-12-11-retained-kotlin-artifact-replay.md)
 reproduced two exact byte proofs from a prior packet offline. The original
 capture and authority limits remain visible from a later checkout.
