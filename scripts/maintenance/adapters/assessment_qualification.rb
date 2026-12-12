@@ -196,7 +196,8 @@ module Maintenance
           owners = owners.merge('provider_method_observations' => trace)
         end
         authority = AssessmentCompilerPlugins.authority(http, owners['toolchain_version']) if owners['effective_settings']
-        inputs = AssessmentSecurity.queries(graphs, provenance, plugin_authority: authority)
+        traces = read.call('compiler-traces') if evidence.key?('compiler-traces')
+        inputs = AssessmentSecurity.queries(graphs, provenance, plugin_authority: authority, compiler_traces: traces)
         inputs['provider_method_observations'] = owners['provider_method_observations'] if owners['provider_method_observations']
         trace = inputs['provider_method_observations']
         inputs['gaps'] = (inputs.fetch('gaps') + trace.fetch('gaps')).uniq if trace && trace['state'] == 'incomplete'

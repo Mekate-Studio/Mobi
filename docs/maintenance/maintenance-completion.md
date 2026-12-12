@@ -67,6 +67,10 @@ The selected Emoji2 repackaged JAR matched its exact published AAR member
 against both retained Kotlin captures using one fresh request. The wider
 selected-input coverage remains open. See the [AAR member evidence](evidence/2026-12-12-selected-repackaged-aar-member.md).
 
+The retained Kotlin replay identified seven local KLib producers in each phase.
+The observations bind the post-build fingerprint and retain invocation-time
+byte uncertainty. See the [local KLib evidence](evidence/2026-12-12-local-klib-producers.md).
+
 ## MNT-03
 
 **Security and provider coverage.** Complete fresh advisory collection for both

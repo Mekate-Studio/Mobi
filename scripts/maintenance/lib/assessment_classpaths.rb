@@ -220,7 +220,75 @@ module Maintenance
       result
     end
 
-    def analyze(owners, archives)
+    def local_klib_path?(path)
+      path.start_with?('{work}/build/tasks/') && path.end_with?('.klib')
+    end
+
+    def native_option_values(args, names)
+      args.each_with_index.filter_map do |argument, index|
+        key, value = argument.split('=', 2)
+        (value || args.fetch(index + 1, '')) if names.include?(key)
+      end
+    end
+
+    def timed_native_call?(call)
+      call['producer'] == 'konanc' && call['trace_id'].to_s.match?(/\A(?!0{32}\z)[0-9a-f]{32}\z/) &&
+        call['span_id'].to_s.match?(/\A(?!0{16}\z)[0-9a-f]{16}\z/) &&
+        %w[span_start_ns span_end_ns].all? { |key| call[key].to_s.match?(/\A[1-9]\d{0,19}\z/) } &&
+        call['span_start_ns'].to_i < call['span_end_ns'].to_i
+    end
+
+    def local_klib_producers(owners, capture, traces)
+      settings = owners.fetch('effective_settings')
+      version = owners.fetch('compiler_version')
+      unless capture['traces_sha256'] == Maintenance.digest(traces) && capture['settings_sha256'] == Maintenance.digest(settings) &&
+             capture['timing'] == 'post_build_not_compile_time_read_trace' &&
+             capture['invocations'] == extract(traces, settings, compiler_version: version)
+        raise Failure, 'local_klib_trace_binding_mismatch'
+      end
+      calls = BuildInputs.invocations(traces, compiler_version: version, include_arguments: true, include_timing: true)
+      by_span = calls.group_by { |call| call.fetch('span_id') }
+      normalized = capture.fetch('invocations').group_by { |call| call.fetch('span_id') }
+      outputs = Hash.new { |hash, key| hash[key] = [] }
+      calls.select { |call| call['producer'] == 'konanc' }.each do |call|
+        args = call.fetch('arguments')
+        paths = native_option_values(args, %w[-o -output])
+        produces_library = native_option_values(args, %w[-p -produce]) == ['library']
+        # Retain competing declarations even if that invocation cannot qualify
+        # as a library producer on its own.
+        paths.uniq.select { |path| local_klib_path?(path) }.each do |path|
+          outputs[path] << [call, produces_library && paths.size == 1 && args.none? { |arg| arg.start_with?('@') }]
+        end
+      end
+      consumers = Hash.new { |hash, key| hash[key] = [] }
+      capture.fetch('invocations').each do |call|
+        call.fetch('library_inputs').each do |input|
+          path = input.fetch('path')
+          consumers[path] << [call, input['role']] if local_klib_path?(path)
+        end
+      end
+      consumers.each_with_object({}) do |(path, selections), observed|
+        declarations = outputs[path]
+        next unless declarations.size == 1
+        producer, library = declarations.first
+        span = producer.fetch('span_id')
+        producer_rows = normalized.fetch(span)
+        next unless library && timed_native_call?(producer) && by_span[span].size == 1 && producer_rows.size == 1 &&
+          producer_rows.first['platform'] == producer['platform'] && producer_rows.first.fetch('input_gaps').empty?
+        next unless selections.all? do |selected, role|
+          raw = by_span.fetch(selected.fetch('span_id'))
+          raw.size == 1 && timed_native_call?(raw.first) && raw.first['trace_id'] == producer['trace_id'] &&
+            selected['platform'] == producer['platform'] && selected.fetch('input_gaps').empty? &&
+            %w[library friend include refines].include?(role) &&
+            raw.first['span_start_ns'].to_i >= producer['span_end_ns'].to_i
+        end
+
+        observed[path] = producer.slice('module', 'platform', 'version', 'trace_id', 'span_id', 'arguments_sha256', 'span_end_ns').merge(
+          'consumer_span_ids' => selections.map { |call, _role| call.fetch('span_id') }.uniq.sort)
+      end
+    end
+
+    def analyze(owners, archives, traces: nil)
       capture = owners.fetch('compiler_classpaths')
       raise Failure, 'compiler_classpath_text_limit' if JSON.generate(capture).bytesize > MAX_TEXT
       calls = capture.fetch('invocations'); inputs = capture.fetch('inputs')
@@ -230,6 +298,7 @@ module Maintenance
       raise Failure, 'compiler_classpath_input_coverage_mismatch' unless paths == inputs.keys.sort && paths.size <= MAX_INPUTS && calls.size <= MAX_CALLS
       raise Failure, 'compiler_classpath_text_limit' if JSON.generate(owners).bytesize > MAX_TEXT
       _scopes, index = AssessmentOwnership.references(owners)
+      local = traces ? local_klib_producers(owners, capture, traces) : {}
       gaps = calls.flat_map { |call| call.fetch('input_gaps') } + Array(capture['gaps'])
       bytes = 0
       charge = lambda do |row|
@@ -247,9 +316,14 @@ module Maintenance
           raise Failure, 'invalid_compiler_input_identity'
         end
         if id['kind'] == 'file' && id['bytes'].is_a?(Integer) && id['bytes'].positive?
-          binding = AssessmentOwnership.binding(id, index)
-          gaps << binding['state'] unless binding['state'] == 'selected_maven_owner_observed'
-          charge.call({ 'path' => path, 'identity' => id }.merge(binding))
+          if local.key?(path)
+            gaps << 'local_klib_compile_time_bytes_unproven'
+            charge.call({ 'path' => path, 'identity' => id, 'state' => 'selected_local_klib_producer_observed', 'producer' => local.fetch(path) })
+          else
+            binding = AssessmentOwnership.binding(id, index)
+            gaps << binding['state'] unless binding['state'] == 'selected_maven_owner_observed'
+            charge.call({ 'path' => path, 'identity' => id }.merge(binding))
+          end
         else
           gaps << 'compiler_directory_or_empty_input_owner_unproven'
           charge.call({ 'path' => path, 'identity' => id, 'state' => 'owner_unproven' })
@@ -270,6 +344,7 @@ module Maintenance
           'explicit_inputs' => inputs.size, 'fingerprinted_inputs' => bindings.count { |row| row['identity'] },
           'unbound_argument_paths' => calls.sum { |call| Array(call['input_errors']).size },
           'inputs_with_observed_owner' => bindings.count { |row| row['state'] == 'selected_maven_owner_observed' },
+          'local_klib_producer_observations' => bindings.count { |row| row['state'] == 'selected_local_klib_producer_observed' },
           'archives_with_explicit_input_match' => observations.size,
           'unassigned_archives_with_explicit_input_match' => observations.count { |row| row['observed_resolver_owner_state'] != 'selected_maven_owner_observed' } },
         'gaps' => gaps.uniq.sort, 'selected_classpath_proven' => false, 'adoption_authorized' => false, 'retirement_authorized' => false }

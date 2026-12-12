@@ -412,6 +412,13 @@ do not establish exploitability or runtime reachability. A partial provider pair
 retains observations on each side but cannot label absent findings as resolved
 or introduced.
 
+Selected private task KLibs can carry an observed local Kotlin/Native producer.
+The assessor re-derives invocation selections from the bound trace and checks
+the exact output path, a single library producer, same trace and target, and
+producer completion before every selected consumer. It attaches the post-build
+fingerprint and retains the invocation-time byte gap. Publication leads come
+from Maven inputs. See the [local KLib evidence](evidence/2026-12-12-local-klib-producers.md).
+
 Compiler library publication verification reuses those captured inputs. The
 supported normalized Kotlin Maven-cache layout supplies unverified standard
 JAR/AAR/KLib coordinate leads following the
