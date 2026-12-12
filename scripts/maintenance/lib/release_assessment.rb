@@ -288,7 +288,7 @@ module Maintenance
         valid = tags.all? { |tag| tag.is_a?(String) && !tag.empty? && tag.bytesize <= 1024 }
         listing = { 'complete' => complete && valid, 'tags' => tags.grep(String).uniq.sort }
         if listing['complete']
-          historical_publications = AssessmentHistoricalPublications.inputs(rows, names, unreadable_count, now: now)
+          historical_publications = AssessmentHistoricalPublications.inputs(rows, names, unreadable_count, baseline_publication: baseline_publication, now: now)
         end
       end
       build_publications = complete ? AssessmentBuildPublications.publications(rows, repository, baseline, now, ambiguous) : {}
@@ -367,7 +367,8 @@ module Maintenance
       gaps.concat(families['summary']['gaps'])
       historical_publications = {}
       if historical_publication_input
-        proof = AssessmentHistoricalPublications.collect(rows, names, historical_publication_input, inventory['sha256'])
+        proof = AssessmentHistoricalPublications.collect(rows, names, historical_publication_input, inventory['sha256'],
+          resolve_commit: ->(tag) { commit(http, repository, tag) })
         historical_publications = proof.fetch('by_tag')
         inventory['historical_publications'] = proof.fetch('summary')
         gaps.delete('unreadable_release_record') if inventory['historical_publications']['unreadable_records_remaining'].zero?

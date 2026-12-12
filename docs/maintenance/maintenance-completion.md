@@ -40,11 +40,11 @@ interpret candidate evidence manually while the prerequisite is open.
 
 The [Kotlin dev compiler artifact check](evidence/2026-12-11-kotlin-dev-compiler-artifact.md)
 matched and replayed all three companion byte proofs for one sampled
-checkout. Wider artifact coverage remains open. Canonical publication
-binding remains open for 4,034 build tags.
-The inventory retains 273 unknown tags and
-2 unreadable publications. Toolchain still needs canonical
-publications and archive/source binding.
+checkout. Wider artifact coverage remains open. The latest Kotlin catalog
+accounted for both early publications, with zero unreadable records. Its
+inventory retains 271 unknown tags and 4,037 build tags without canonical
+publication binding. Toolchain still needs canonical publications and
+archive/source binding. See the [early publication evidence](evidence/2026-12-12-early-kotlin-publications.md).
 
 ## MNT-02
 
