@@ -179,6 +179,80 @@ module CompilerClasspathsTest
     assert(MOD.analyze(owners, archives)['gaps'] == ['compiler_classpath_scope_binding_mismatch'])
   end
 
+  LOCAL_KLIB = '{work}/build/tasks/_native_compileIosSimulatorArm64Debug/native.klib'
+
+  def self.local_trace(args, name:, span:, start_ns:, end_ns:, trace: 'c' * 32)
+    data = traces(args, native: true, name: name)
+    data.first.dig('payloads', 0, 'resourceSpans', 0, 'scopeSpans', 0, 'spans', 0).merge!(
+      'traceId' => trace, 'spanId' => span, 'startTimeUnixNano' => start_ns, 'endTimeUnixNano' => end_ns)
+    data
+  end
+
+  def self.local_capture(raw, roots)
+    config = settings('shared-core').merge(settings('consumer'))
+    capture = MOD.capture(raw, config, roots, compiler_version: '2.4.10')
+    { 'state' => 'collected', 'compiler_version' => '2.4.10', 'invocations' => capture['invocations'],
+      'effective_settings' => config, 'compiler_classpaths' => capture, 'compiler_traces_sha256' => Maintenance.digest(raw),
+      'effective_settings_sha256' => Maintenance.digest(config), 'selected_plugin_artifacts' => {},
+      'delegated_graphs' => [{ 'data' => BuildInputsTest.delegated }] }
+  end
+
+  test('local selected KLib binds to an earlier same-trace library producer without Maven or compile-time credit') do
+    fixture do |roots|
+      file = File.join(roots['{work}'], LOCAL_KLIB.delete_prefix('{work}/'))
+      FileUtils.mkdir_p(File.dirname(file))
+      File.binwrite(file, 'local compiler output')
+      producer = local_trace(['-p', 'library', '-o', LOCAL_KLIB], name: 'shared-core', span: 'a' * 16, start_ns: '10', end_ns: '20')
+      consumer = local_trace(['-library=' + LOCAL_KLIB, '-Xinclude=' + LOCAL_KLIB], name: 'consumer',
+        span: 'b' * 16, start_ns: '21', end_ns: '30')
+      raw = producer + consumer
+      owners = local_capture(raw, roots)
+      analysis = MOD.analyze(owners, [], traces: raw)
+      row = analysis.fetch('bindings').first
+      assert(analysis.dig('coverage', 'local_klib_producer_observations') == 1 && analysis.dig('coverage', 'inputs_with_observed_owner').zero?)
+      assert(row['path'] == LOCAL_KLIB && row.dig('identity', 'sha256') == Maintenance.file_sha(file))
+      assert(row.dig('producer', 'span_id') == 'a' * 16 && row.dig('producer', 'consumer_span_ids') == ['b' * 16])
+      assert(analysis['gaps'].include?('local_klib_compile_time_bytes_unproven') && !analysis['selected_classpath_proven'])
+
+      graph = { 'format' => 'toolchain-pretty-graph-v1', 'graphs' => [{ 'nodes' => [] }] }
+      inputs = Maintenance::AssessmentSecurity.queries(graph, { 'owner_inputs' => owners, 'archives' => [] }, compiler_traces: raw)
+      library = inputs.dig('library_requirements', 'inputs').first
+      assert(library['state'] == 'selected_local_klib_producer_observed' && !library['lead'] && library['producer'] == row['producer'])
+      assert(!inputs['gaps'].include?('unsupported_library_cache_layout') && inputs['gaps'].include?('local_klib_compile_time_bytes_unproven'))
+      assert(MOD.analyze(owners, [], traces: consumer)['gaps'] == ['local_klib_trace_binding_mismatch'])
+      assert(MOD.analyze(owners, [])['coverage']['local_klib_producer_observations'].zero?)
+    end
+  end
+
+  test('local KLib producers refuse competing output claims, wrong trace or target, and missing or overlapping evidence') do
+    fixture do |roots|
+      file = File.join(roots['{work}'], LOCAL_KLIB.delete_prefix('{work}/'))
+      FileUtils.mkdir_p(File.dirname(file))
+      File.write(file, 'local compiler output')
+      producer = local_trace(['-produce=library', '-output=' + LOCAL_KLIB], name: 'shared-core',
+        span: 'a' * 16, start_ns: '10', end_ns: '20')
+      consume = ->(**changes) do
+        settings = { name: 'consumer', span: 'b' * 16, start_ns: '21', end_ns: '30' }.merge(changes)
+        local_trace(['-library=' + LOCAL_KLIB], **settings)
+      end
+      alternate = local_trace(['-produce=program', '-output=' + LOCAL_KLIB], name: 'shared-core',
+        span: 'd' * 16, start_ns: '11', end_ns: '16')
+      wrong_target = consume.call
+      wrong_target.first.dig('payloads', 0, 'resourceSpans', 0, 'scopeSpans', 0, 'spans', 0)
+        .fetch('attributes').find { |attribute| attribute['key'] == 'args' }
+        .dig('value', 'arrayValue', 'values').first['stringValue'] = '-target=ios_arm64'
+      [consume.call, producer + alternate + consume.call, producer + consume.call(trace: 'd' * 32),
+       producer + consume.call(start_ns: '19'), producer + consume.call(start_ns: nil), producer + wrong_target].each do |raw|
+        result = MOD.analyze(local_capture(raw, roots), [], traces: raw)
+        assert(result.dig('coverage', 'local_klib_producer_observations').zero? && result['gaps'].include?('selected_maven_owner_unassigned'))
+      end
+      File.unlink(file)
+      raw = producer + consume.call
+      result = MOD.analyze(local_capture(raw, roots), [], traces: raw)
+      assert(result.dig('coverage', 'local_klib_producer_observations').zero? && result['gaps'].include?('compiler_input_missing_or_unreadable'))
+    end
+  end
+
   test('a later input hash cannot hide mutation of an earlier captured input') do
     fixture do |roots|
       original = MOD.method(:fingerprint)

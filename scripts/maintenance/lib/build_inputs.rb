@@ -70,7 +70,7 @@ module Maintenance
       raise Failure, 'Unsupported compiler telemetry attribute'
     end
 
-    def self.invocations(traces, compiler_version: '2.4.10', include_arguments: false)
+    def self.invocations(traces, compiler_version: '2.4.10', include_arguments: false, include_timing: false)
       rows = []
       traces.each do |file|
         raise Failure, 'Missing compiler trace identity' unless file['raw_sha256'].to_s.match?(/\A[0-9a-f]{64}\z/) && file['source'].is_a?(String) && file['payloads'].is_a?(Array)
@@ -97,6 +97,9 @@ module Maintenance
                           'producer' => span['name'], 'version' => attrs['version'] || attrs['compiler-version'],
                           'span_id' => span.fetch('spanId'), 'plugins' => plugins, 'arguments_sha256' => Maintenance.digest(args) }
                 row['arguments'] = args if include_arguments
+                if include_timing
+                  row.merge!('trace_id' => span['traceId'], 'span_start_ns' => span['startTimeUnixNano'], 'span_end_ns' => span['endTimeUnixNano'])
+                end
                 rows << row
               end
             end

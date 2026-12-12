@@ -12,14 +12,14 @@ module Maintenance
   module AssessmentSecurity
     module_function
 
-    def queries(graphs, provenance, plugin_authority: nil)
+    def queries(graphs, provenance, plugin_authority: nil, compiler_traces: nil)
       queries = UpgradeGraph.toolchain_queries(graphs).fetch('queries')
       origins = queries.to_h { |query| [Maintenance.digest(query), ['module_resolution']] }
       gaps = provenance.fetch('gaps', []).dup
       # Re-derive from bound producers, never trust a stored coverage/true flag.
       ownership = AssessmentOwnership.derive(provenance)
       gaps.concat(ownership.fetch('gaps'))
-      classpaths = AssessmentClasspaths.analyze(provenance.fetch('owner_inputs', {}), provenance.fetch('archives', []))
+      classpaths = AssessmentClasspaths.analyze(provenance.fetch('owner_inputs', {}), provenance.fetch('archives', []), traces: compiler_traces)
       gaps.concat(classpaths.fetch('gaps'))
       gaps << 'non_jar_downloaded_artifact_owner_provenance_unassigned' unless provenance.fetch('uninspected_downloaded_artifact_kinds', {}).empty?
       owners = provenance.fetch('owner_inputs', {})
@@ -30,7 +30,7 @@ module Maintenance
         queries << query
         (origins[Maintenance.digest(query)] ||= []) << 'configured_compiler_plugin_reference_lead'
       end
-      library_requirements = AssessmentCompilerLibraries.requirements(provenance)
+      library_requirements = AssessmentCompilerLibraries.requirements(provenance, classpaths: classpaths)
       library_requirements.fetch('inputs').filter_map { |input| input.dig('lead', 'component') }.uniq.each do |component|
         query = AssessmentCompilerLibraries.query(component)
         queries << query

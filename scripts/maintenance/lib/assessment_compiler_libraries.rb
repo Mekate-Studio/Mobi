@@ -48,12 +48,12 @@ module Maintenance
       raise Failure, error.message.sub('plugin_reference', 'library_reference')
     end
 
-    def requirements(provenance)
+    def requirements(provenance, classpaths: nil)
       result = { 'state' => 'incomplete', 'inputs' => [], 'archives' => [], 'gaps' => [] }
       raise Failure, 'compiler_library_provenance_text_limit' if JSON.generate(provenance).bytesize > AssessmentClasspaths::MAX_TEXT
       raise Failure, 'compiler_library_archive_limit' if provenance.fetch('archives').size > AssessmentOwnership::MAX_ARCHIVES
       owners = provenance.fetch('owner_inputs')
-      analysis = AssessmentClasspaths.analyze(owners, provenance.fetch('archives'))
+      analysis = classpaths || AssessmentClasspaths.analyze(owners, provenance.fetch('archives'))
       capture = owners.fetch('compiler_classpaths')
       raise Failure, 'compiler_library_capture_binding_failed' unless analysis['capture_sha256'] == Maintenance.digest(capture) && analysis['coverage']
       observations = analysis.fetch('archive_observations')
@@ -61,6 +61,9 @@ module Maintenance
       gaps = analysis.fetch('gaps').dup
       inputs = analysis.fetch('bindings').map do |binding|
         row = binding.slice('path', 'identity').merge('priority' => priority.include?(binding['path']) ? 0 : 1)
+        if binding['state'] == 'selected_local_klib_producer_observed'
+          next row.merge('state' => binding['state'], 'producer' => binding.fetch('producer'))
+        end
         begin
           raise Failure, 'compiler_library_input_fingerprint_unavailable' unless row.dig('identity', 'kind') == 'file' && row['identity']['bytes'].positive?
           row.merge('lead' => lead(row['path']), 'state' => 'reference_lead')
@@ -235,6 +238,7 @@ module Maintenance
         'invocations' => spec.fetch('invocations'), 'bindings' => bindings, 'archives' => archives,
         'references' => relevant,
         'gaps' => gaps.uniq.sort, 'coverage' => { 'inputs' => bindings.size, 'publication_leads' => bindings.count { |row| row['lead'] },
+          'local_klib_producer_observations' => bindings.count { |row| row['state'] == 'selected_local_klib_producer_observed' },
           'verified_inputs' => bindings.count { |row| row['verified'] }, 'verified_archive_matches' => archives.count { |row| row['publication_state'] == 'published_library_archive_bytes_match' } },
         'selected_classpath_proven' => false, 'adoption_authorized' => false, 'retirement_authorized' => false }
       raise Failure, 'compiler_library_output_limit' if JSON.generate(result).bytesize > AssessmentClasspaths::MAX_TEXT
