@@ -426,6 +426,16 @@ path, SHA-256 and size. Skipped and ambiguous observations stay unresolved.
 This captures local producer correspondence and retains the invocation-time
 byte gap. See the [selected Android R.jar evidence](evidence/2026-12-12-selected-android-r-jar.md).
 
+In a passing paired native assessment, the security stage checks the selected
+Android 37.0 SDK platform from the same classpath capture used for graph analysis.
+Both advisory phases and compiler plugin references run first. The SDK check
+then shares one catalog and archive across the phases using the existing
+assessment request, byte and deadline limits before the library publication
+queue starts. The sealed packet records phase matches, publisher receipts and
+the requests and bytes charged to this check. Provider budget refusals and
+missing or different captures stay visible. A match leaves exact compiler
+invocation-time reads unproven.
+
 For a retained report with one passing native baseline/candidate pair, the
 targeted Android SDK verifier matches the Android 37.0 platform's selected
 classpath JAR and package properties to the stable publisher archive.

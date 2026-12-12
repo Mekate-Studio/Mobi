@@ -5,6 +5,7 @@ require_relative '../lib/recovery'
 require_relative '../lib/upgrade_graph'
 require_relative '../lib/advisory_review'
 require_relative '../lib/assessment_security'
+require_relative '../lib/assessment_android_sdk_platform'
 require_relative '../lib/assessment_publication_queue'
 require_relative '../lib/assessment_provider_trace'
 require_relative '../lib/assessment_kotlin_tuple'
@@ -164,6 +165,7 @@ module Maintenance
       return { 'state' => 'incomplete', 'gaps' => ['passing_resolution_pair_unavailable'] } unless result['state'] == 'checks_passed'
       id = result.fetch('run_id')
       phase_evidence = {}
+      sdk_captures = {}
       phase_inputs = %w[baseline candidate].to_h do |phase|
         control = File.join(store.path(id), 'steps', phase + '-toolchain-mobile')
         check = JSON.parse(File.read(File.join(control, 'check.json')))
@@ -182,6 +184,7 @@ module Maintenance
         phase_evidence[phase] = { 'file' => File.join(control, evidence.fetch('assessment-provenance').fetch('file')).delete_prefix(root + '/'),
           'sha256' => evidence.fetch('assessment-provenance').fetch('sha256') }
         owners = provenance.fetch('owner_inputs', {})
+        sdk_captures[phase] = AssessmentAndroidSDKPlatform.native_capture(control, evidence, owners['compiler_classpaths'])
         if evidence['provider-method-capture']
           capture = read.call('provider-method-capture')
           # The runtime path is bound in the native resource receipt. Its
@@ -210,7 +213,11 @@ module Maintenance
         'phase_provenance' => phase_evidence, 'phase_inputs_sha256' => Maintenance.digest(phase_inputs))
       queue = AssessmentPublicationQueue.new(path: File.join(http.output, 'publication-queue.json'), binding: context,
         max_age_seconds: policy.fetch('release_evidence_max_age_hours') * 3600)
-      receipts = AssessmentSecurity.collect_pair(http, phase_inputs, publication_queue: queue)
+      sdk_platform = nil
+      receipts = AssessmentSecurity.collect_pair(http, phase_inputs, publication_queue: queue) do
+        sdk_platform = AssessmentAndroidSDKPlatform.collect_pair(http, sdk_captures)
+      end
+      sdk_platform['qualification_run_id'] = id
       summaries = %w[baseline candidate].to_h do |phase|
         receipt = receipts.fetch(phase)
         trace = phase_inputs.fetch(phase)['provider_method_observations']
@@ -228,13 +235,21 @@ module Maintenance
           'provider_method_observations' => AssessmentProviderTrace.summary(receipt['provider_method_observations']),
           'compiler_library_ownership' => libraries.slice('state', 'coverage', 'gaps', 'selected_classpath_proven').merge('sha256' => Maintenance.digest(libraries)))]
       end
-      gaps = phase_inputs.values.flat_map { |inputs| inputs['gaps'] }
+      provenance = phase_inputs.to_h do |phase, inputs|
+        sdk_phase = sdk_platform.fetch('phases').fetch(phase)
+        sdk_gap = sdk_phase['state'] == 'matched' ? 'android_sdk_platform_compile_time_bytes_unproven' : 'android_sdk_platform_publisher_binding_unproven'
+        row = inputs.slice('provenance_sha256', 'downloaded_archive_count', 'swift_locked_package_count', 'observed_owner_inputs')
+        [phase, row.merge('gaps' => (inputs.fetch('gaps') + [sdk_gap]).uniq.sort)]
+      end
+      gaps = provenance.values.flat_map { |inputs| inputs['gaps'] }
       gaps += summaries.values.flat_map { |summary| summary['reasons'] }
+      provider_reason = sdk_platform['reason']
+      gaps << provider_reason if provider_reason&.start_with?('provider_')
       candidate_findings = summaries.fetch('candidate').fetch('findings')
       blocked = candidate_findings.select { |finding| policy.fetch('blocking_severities').include?(finding['severity']) || finding['severity'] == 'unknown' }
       { 'state' => gaps.empty? ? 'complete' : 'incomplete',
         'module_graphs' => phase_inputs.transform_values { |inputs| inputs['graph_sha256'] },
-        'provenance' => phase_inputs.transform_values { |inputs| inputs.slice('provenance_sha256', 'downloaded_archive_count', 'swift_locked_package_count', 'observed_owner_inputs', 'gaps') },
+        'provenance' => provenance, 'android_sdk_platform' => sdk_platform,
         'advisories' => summaries, 'gaps' => gaps.uniq.sort, 'blocking_findings' => blocked,
         'finding_delta' => AssessmentSecurity.finding_delta(summaries),
         'scope' => 'named_module_graphs_embedded_archive_claims_and_locked_swift_commits',

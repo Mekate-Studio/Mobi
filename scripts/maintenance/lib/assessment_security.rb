@@ -169,10 +169,10 @@ module Maintenance
       collect_phases(http, { 'single' => inputs }, now: now).fetch('single')
     end
 
-    def collect_pair(http, inputs, now: nil, publication_queue: nil)
+    def collect_pair(http, inputs, now: nil, publication_queue: nil, &after_advisories)
       raise Failure, 'Expected baseline and candidate security phases' unless
         inputs.is_a?(Hash) && inputs.size == 2 && %w[baseline candidate].all? { |phase| inputs.key?(phase) }
-      collect_phases(http, %w[baseline candidate].to_h { |phase| [phase, inputs.fetch(phase)] }, now: now, publication_queue: publication_queue)
+      collect_phases(http, %w[baseline candidate].to_h { |phase| [phase, inputs.fetch(phase)] }, now: now, publication_queue: publication_queue, &after_advisories)
     end
 
     def collect_phases(http, inputs, now:, publication_queue: nil)
@@ -193,6 +193,9 @@ module Maintenance
         receipt['advisory_state'] = receipt['reasons'].empty? ? 'complete' : 'incomplete'
       end
       plugin_owners = AssessmentCompilerPlugins.collect_pair(http, inputs.transform_values { |input| input['plugin_requirements'] })
+      # Shared single-publication evidence can use the remaining budget before
+      # the routine library queue consumes it. Advisory receipts are already fixed.
+      yield if block_given?
       library_owners = AssessmentCompilerLibraries.collect_pair(http, inputs.transform_values { |input| input['library_requirements'] }, queue: publication_queue)
       # Every phase now has an advisory result, even if a checksum budget or
       # provider failure leaves the broader provenance assessment incomplete.
