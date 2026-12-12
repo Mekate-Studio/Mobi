@@ -519,11 +519,19 @@ Raw advertisements stay in ignored digest-bound evidence. Packets expose counts
 for unique tags, annotated tags, recognized historical/newer versions and unknown
 names. Annotated tag objects and peeled targets remain separate; candidate commit
 identity still comes from the official commit resolver. Inventory completeness
-establishes acquisition coverage, while unknown tag names remain interpretation
-gaps. Recognized releases at/below baseline are filtered before interval date and
-notes checks; unknown published release tags and malformed newer records still
-block coverage. Publication dates, notes and adoption readiness are never inferred
-from advertisement order or retrieval time.
+establishes acquisition coverage. Publication dates and notes come from
+official release evidence.
+
+Kotlin discovers published stable and prerelease versions from the bounded
+GitHub release pages and exact versions in the three selected Maven listings.
+The advertisement corroborates source. Standalone tags and optional dev builds
+remain visible with diagnostic counts. A missing, conflicting or unreadable
+publication inside the selected version interval blocks upstream assessment.
+A newer unresolved version can still affect selection unless its exact
+publication date places it below the policy age floor. Incomplete primary
+listings, unreadable records that cannot be ordered and baseline identity
+gaps remain blocking. The started Kotlin candidate records this evidence
+under its upstream publication coverage.
 
 Protocol references: [Git ls-remote](https://git-scm.com/docs/git-ls-remote) and
 [GitHub releases API](https://docs.github.com/en/rest/releases/releases#list-releases).
@@ -549,13 +557,12 @@ unresolved; arbitrary milestone/codename/source tag families are not waived.
 
 Only strictly older numeric cores receive inferred historical classification.
 Same-core prereleases stay blocked even if the existing comparator orders their
-labels before RC. Same/newer inferred build names are one blocked group with
-counts and complete membership bound to the retained advertisement digest.
-`per_version_assessment_complete` stays false: grouping records unresolved
-coverage, without claiming full individual-version assessment. Inferred names
-cannot borrow another tag's notes/date/commit or enter candidate qualification.
-Every tag is counted as historical, newer canonical, unknown or blocked inferred
-lead; a partition mismatch fails closed before Maven acquisition.
+labels before RC. Same/newer inferred build names remain in the diagnostic
+`blocked_build_group` with membership bound to the retained advertisement.
+Its `per_version_assessment_complete` flag describes individual build-tag
+coverage. Candidate qualification requires an official publication and its
+own source evidence. Each tag is assigned exactly once in the inventory,
+and the accounting must balance before Maven acquisition.
 
 A separate historical-namespace rule reuses that bound Kotlin naming model and
 the same complete advertisement. Supported bounded numeric-root variants under
