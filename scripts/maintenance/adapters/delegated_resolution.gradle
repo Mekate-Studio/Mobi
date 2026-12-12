@@ -226,6 +226,54 @@ def optionsFor = { project ->
     } catch (Exception error) { row.reason = error.class.simpleName; row.stage = stage }
     row
 }
+// Capture only the resource-class JAR selected from the owned prepare build.
+def resourceBuild = '_android-app_prepareAndroidDebug'
+def resourceTask = ':android-app:generateDebugRFile'
+def resourceOutput = 'build/_android-app/intermediates/compile_r_class_jar/debug/generateDebugRFile/R.jar'
+def resourceEvidence = [state: 'incomplete', reason: 'task_not_observed']
+gradle.taskGraph.afterTask { task, state ->
+    def root = gradle.rootProject.projectDir
+    if (ownedProjectRoot == null || root.parentFile.name != resourceBuild || task.path != resourceTask) { return }
+    if (state.failure != null || state.skipped || !state.executed || !state.didWork) {
+        resourceEvidence = [state: 'incomplete', reason: 'task_run_unproven']
+        return
+    }
+    try {
+        def base = root.toPath().toAbsolutePath().normalize()
+        def relativeProject = "build/tasks/${resourceBuild}/gradle-project"
+        def expected = new File(ownedProjectRoot, relativeProject).toPath().toAbsolutePath().normalize()
+        if (base != expected || base.toRealPath() != base) {
+            resourceEvidence = [state: 'incomplete', reason: 'output_project_unbound']
+            return
+        }
+        def file = base.resolve(resourceOutput)
+        def declared = task.outputs.files.files
+        if (declared.size() > 16 || !declared.any { output ->
+            def path = output.toPath().toAbsolutePath().normalize()
+            path == file || path == file.parent
+        }) {
+            resourceEvidence = [state: 'incomplete', reason: 'exact_output_undeclared']
+            return
+        }
+        def bytes = Files.size(file)
+        if (!Files.isRegularFile(file) || file.toRealPath() != file || bytes <= 0 || bytes > 8 * 1024 * 1024) {
+            resourceEvidence = [state: 'incomplete', reason: 'output_not_bounded_regular_file']
+            return
+        }
+        def stamp = Files.getLastModifiedTime(file)
+        def body = Files.newInputStream(file).withCloseable { input -> input.readNBytes((int) bytes + 1) }
+        if (body.length != bytes || Files.size(file) != bytes || Files.getLastModifiedTime(file) != stamp || file.toRealPath() != file) {
+            resourceEvidence = [state: 'incomplete', reason: 'output_changed_during_capture']
+            return
+        }
+        def sha = MessageDigest.getInstance('SHA-256').digest(body).encodeHex().toString()
+        resourceEvidence = [state: 'observed', task: resourceTask, path: "{work}/${relativeProject}/${base.relativize(file)}",
+                            identity: [kind: 'file', sha256: sha, bytes: bytes]]
+    } catch (Exception ignored) {
+        resourceEvidence = [state: 'incomplete', reason: 'output_capture_unavailable']
+    }
+}
+
 // Settings buildscript owns the integration plugin and its build-tool graph.
 gradle.settingsEvaluated { settings -> settingsObject = settings }
 gradle.taskGraph.whenReady { graph ->
@@ -256,9 +304,11 @@ gradle.buildFinished { result ->
                                    interval: 'init_script_to_build_finished', observer_api: 'planned_identify_action_v1',
                                    planned_count: plannedCount.get(), identified_count: identifiedCount.get(), action_count: actionCount.get(),
                                    events: transformEvents.collect { it }]]
-    file.text = JsonOutput.toJson([schema: 1, gradle: gradle.gradleVersion, generated_task: root.projectDir.parentFile.name,
-                                 build_outcome: result.failure == null ? 'passed' : 'failed', configurations: rows,
-                                 jetifier_conditions: conditions])
+    def evidence = [schema: 1, gradle: gradle.gradleVersion, generated_task: root.projectDir.parentFile.name,
+                    build_outcome: result.failure == null ? 'passed' : 'failed', configurations: rows,
+                    jetifier_conditions: conditions]
+    if (evidence.generated_task == resourceBuild) { evidence.generated_resource_jar = resourceEvidence }
+    file.text = JsonOutput.toJson(evidence)
     println('MOBI_DELEGATED_EVIDENCE=' + id)
     if (rows.any { it.state == 'incomplete' }) { throw new GradleException('Mobi delegated resolution is incomplete') }
 }

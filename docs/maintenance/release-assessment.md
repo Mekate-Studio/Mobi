@@ -419,6 +419,13 @@ producer completion before every selected consumer. It attaches the post-build
 fingerprint and retains the invocation-time byte gap. Publication leads come
 from Maven inputs. See the [local KLib evidence](evidence/2026-12-12-local-klib-producers.md).
 
+The delegated observer fingerprints the selected Android Debug resource JAR
+when the exact Gradle task executes and declares the output. The assessor
+requires a successful prepare receipt and a matching selected Android app
+path, SHA-256 and size. Skipped and ambiguous observations stay unresolved.
+This captures local producer correspondence and retains the invocation-time
+byte gap. See the [selected Android R.jar evidence](evidence/2026-12-12-selected-android-r-jar.md).
+
 Compiler library publication verification reuses those captured inputs. The
 supported normalized Kotlin Maven-cache layout supplies unverified standard
 JAR/AAR/KLib coordinate leads following the

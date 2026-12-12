@@ -253,6 +253,65 @@ module CompilerClasspathsTest
     end
   end
 
+  def self.android_resource_fixture(roots, name: 'android-app', option: '-classpath')
+    path = MOD::ANDROID_RESOURCE_JAR
+    file = File.join(roots['{work}'], path.delete_prefix('{work}/'))
+    FileUtils.mkdir_p(File.dirname(file))
+    File.write(file, 'resource classes')
+    trace = traces([option + '=' + path], name: name)
+    config = settings(name, 'android')
+    capture = MOD.capture(trace, config, roots, compiler_version: '2.4.10')
+    identity = capture.dig('inputs', path, 'identity')
+    receipt = BuildInputsTest.delegated.merge('generated_task' => MOD::ANDROID_RESOURCE_BUILD,
+      'generated_resource_jar' => { 'state' => 'observed', 'task' => MOD::ANDROID_RESOURCE_TASK, 'path' => path, 'identity' => identity })
+    owner = { 'state' => 'collected', 'compiler_version' => '2.4.10', 'effective_settings' => config,
+      'effective_settings_sha256' => Maintenance.digest(config), 'compiler_traces_sha256' => Maintenance.digest(trace),
+      'compiler_classpaths' => capture, 'invocations' => capture['invocations'], 'selected_plugin_artifacts' => {},
+      'delegated_graphs' => [{ 'raw_sha256' => 'b' * 64, 'data' => receipt }] }
+    [owner, trace]
+  end
+
+  test('the selected resource JAR binds exact task and bytes without a Maven publication lead') do
+    fixture do |roots|
+      owners, trace = android_resource_fixture(roots)
+      graphs = { 'format' => 'toolchain-pretty-graph-v1', 'graphs' => [{ 'nodes' => [] }] }
+      inputs = Maintenance::AssessmentSecurity.queries(graphs, { 'owner_inputs' => owners, 'archives' => [] }, compiler_traces: trace)
+      analysis = inputs.dig('observed_owner_inputs', 'compiler_classpaths')
+      assert(analysis.dig('coverage', 'android_resource_task_observations') == 1)
+      row = inputs.dig('library_requirements', 'inputs').first
+      receipt = owners['delegated_graphs'].first.fetch('data')
+      assert(row['state'] == 'selected_android_resource_task_output_observed' && row['path'] == MOD::ANDROID_RESOURCE_JAR)
+      assert(row['identity'] == receipt.dig('generated_resource_jar', 'identity') && !row['lead'] && !row['verified'])
+      assert(row.dig('producer', 'task') == MOD::ANDROID_RESOURCE_TASK && row.dig('producer', 'receipt_sha256') == Maintenance.digest(receipt))
+      assert(inputs['gaps'].include?('android_resource_jar_compile_time_bytes_unproven'))
+      assert(MOD.analyze(owners, [])['coverage']['android_resource_task_observations'].zero?)
+    end
+  end
+
+  test('resource JAR binding refuses missing or skipped evidence, wrong task or path, changed bytes and duplicate builds') do
+    fixture do |roots|
+      mutations = [
+        ->(receipt) { receipt.delete('generated_resource_jar') },
+        ->(receipt) { receipt['generated_resource_jar'] = { 'state' => 'incomplete', 'reason' => 'task_run_unproven' } },
+        ->(receipt) { receipt['generated_resource_jar']['task'] = ':other:generateDebugRFile' },
+        ->(receipt) { receipt['generated_resource_jar']['path'] = '{work}/another/R.jar' },
+        ->(receipt) { receipt['generated_resource_jar']['identity'] = receipt['generated_resource_jar']['identity'].merge('sha256' => 'f' * 64) }
+      ]
+      mutations.each do |mutate|
+        owners, trace = android_resource_fixture(roots)
+        mutate.call(owners['delegated_graphs'].first.fetch('data'))
+        assert(MOD.analyze(owners, [], traces: trace)['coverage']['android_resource_task_observations'].zero?)
+      end
+      owners, trace = android_resource_fixture(roots)
+      owners['delegated_graphs'] << owners['delegated_graphs'].first
+      assert(MOD.analyze(owners, [], traces: trace)['coverage']['android_resource_task_observations'].zero?)
+      owners, trace = android_resource_fixture(roots, name: 'shared-core')
+      assert(MOD.analyze(owners, [], traces: trace)['coverage']['android_resource_task_observations'].zero?)
+      owners, trace = android_resource_fixture(roots, option: '-Xfriend-paths')
+      assert(MOD.analyze(owners, [], traces: trace)['coverage']['android_resource_task_observations'].zero?)
+    end
+  end
+
   test('a later input hash cannot hide mutation of an earlier captured input') do
     fixture do |roots|
       original = MOD.method(:fingerprint)
