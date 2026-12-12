@@ -63,6 +63,10 @@ The index routes known provenance requirements here. New unclassified security
 gaps remain visible as `unmapped_gaps` and block this milestone until deliberately
 classified and addressed. It grants no broader coverage than the original packet.
 
+The selected Emoji2 repackaged JAR matched its exact published AAR member
+against both retained Kotlin captures using one fresh request. The wider
+selected-input coverage remains open. See the [AAR member evidence](evidence/2026-12-12-selected-repackaged-aar-member.md).
+
 ## MNT-03
 
 **Security and provider coverage.** Complete fresh advisory collection for both

@@ -11,13 +11,16 @@ module Maintenance
     MAX_CHECKSUM = 4096
     CLASSIFIER = '[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}'
     CACHE = '{home}/Library/Caches/JetBrains/Kotlin/.m2.cache/'
+    AAR_MEMBERS = %w[classes.jar libs/repackaged.jar].freeze
     module_function
 
     def lead(path)
       AssessmentClasspaths.token!(path)
       raise Failure, 'unsupported_library_cache_layout' unless path.start_with?(CACHE)
-      parts = path.delete_prefix(CACHE).split('/')
-      member = parts.last == 'classes.jar' ? parts.pop : nil
+      member = AAR_MEMBERS.find { |name| path.end_with?('/' + name) }
+      relative = path.delete_prefix(CACHE)
+      relative = relative.delete_suffix('/' + member) if member
+      parts = relative.split('/')
       filename = parts.pop; version = parts.pop; name = parts.pop
       raise Failure, 'unsupported_library_publication_layout' unless parts.any? && name && version && filename
       component = { 'group' => parts.join('.'), 'name' => name, 'version' => version }
@@ -80,9 +83,10 @@ module Maintenance
       { 'package' => { 'ecosystem' => 'Maven', 'name' => component.fetch('group') + ':' + component.fetch('name') }, 'version' => component.fetch('version') }
     end
 
-    def member(body)
+    def member(body, name = 'classes.jar')
+      raise Failure, 'unsupported_library_classifier_or_member' unless AAR_MEMBERS.include?(name)
       helper = File.expand_path('../assessment_library_member.py', __dir__)
-      out, _err, status = Open3.capture3({ 'PYTHONDONTWRITEBYTECODE' => '1', 'PATH' => '/usr/bin:/bin' }, '/usr/bin/python3', helper, stdin_data: body, binmode: true)
+      out, _err, status = Open3.capture3({ 'PYTHONDONTWRITEBYTECODE' => '1', 'PATH' => '/usr/bin:/bin' }, '/usr/bin/python3', helper, name, stdin_data: body, binmode: true)
       raise Failure, 'library_aar_inspection_failed_or_timed_out' unless status.success? && out.bytesize <= 4096
       data = JSON.parse(out)
       raise Failure, data.fetch('reason') unless data['state'] == 'collected'
@@ -104,7 +108,8 @@ module Maintenance
 
     def reference(http, url, rows, fetch:, artifact_fallback: false)
       root = rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url')
-      needs_member = rows.any? { |row| row.dig('lead', 'member') }
+      members = rows.filter_map { |row| row.dig('lead', 'member') }.uniq.sort
+      needs_member = !members.empty?
       full_body = needs_member
       request_url = needs_member ? url : url + '.sha256'
       begin
@@ -130,10 +135,12 @@ module Maintenance
       result = root.merge('state' => 'collected', 'authority' => full_body ? 'published_artifact_bytes' : 'published_sha256_sidecar',
         'request_url' => request_url, 'retrieved_at' => receipt.fetch('retrieved_at'), 'receipt_sha256' => Maintenance.digest(receipt), 'identity' => identity)
       if needs_member
-        begin
-          result['member_identity'] = member(body)
+        # Both selected member names and phases use the same published AAR body.
+        # Keep each member result separate so a sibling cannot satisfy the input.
+        result['members'] = members.to_h do |name|
+          [name, { 'identity' => member(body, name) }]
         rescue Failure => error
-          result['member_gap'] = error.message
+          [name, { 'gap' => error.message }]
         end
       end
       result
@@ -182,11 +189,14 @@ module Maintenance
         lead = input.fetch('lead'); reference = references.find { |ref| ref['url'] == lead['url'] }
         state = 'compiler_library_publication_unavailable'
         if reference && reference['state'] == 'collected'
-          published = lead['member'] ? reference['member_identity'] : reference['identity']
-          if published && published.all? { |key, value| input.fetch('identity')[key] == value }
-            state = lead['member'] ? 'published_aar_member_bytes_match' : 'published_library_bytes_match'
+          member_name = lead['member']
+          published = member_name ? reference.dig('members', member_name, 'identity') : reference['identity']
+          if member_name && !published
+            state = reference.dig('members', member_name, 'gap') || 'compiler_library_member_unavailable'
+          elsif published && published.all? { |key, value| input.fetch('identity')[key] == value }
+            state = member_name ? 'published_aar_member_bytes_match' : 'published_library_bytes_match'
           else
-            state = lead['member'] && !published ? reference.fetch('member_gap', 'compiler_library_member_unavailable') : 'compiler_library_published_bytes_differ'
+            state = 'compiler_library_published_bytes_differ'
           end
         else
           state = reference&.fetch('reason') || state
@@ -195,7 +205,8 @@ module Maintenance
         if verified
           candidates = relevant.select do |ref|
             next false unless ref['state'] == 'collected'
-            identities = [ref['identity'], ref['member_identity']].compact
+            members = ref.fetch('members', {}).values.filter_map { |member| member['identity'] }
+            identities = [ref.fetch('identity'), *members]
             identities.any? { |identity| identity.all? { |key, value| input['identity'][key] == value } }
           end.map { |ref| ref['component'] }.uniq
           if candidates.size > 1

@@ -158,11 +158,51 @@ module CompilerLibrariesTest
     collect({ 'baseline' => spec(data), 'candidate' => spec(data) }, transport: ->(_url) { body }) do |rows, http|
       assert(http.requests == 1 && rows['baseline']['coverage']['verified_inputs'] == 2)
       ref = rows['baseline']['references'].first
-      assert(ref['identity'] == identity(body) && ref['member_identity'] == identity)
+      assert(ref['identity'] == identity(body) && ref.dig('members', 'classes.jar', 'identity') == identity)
       assert(rows['candidate']['bindings'].any? { |row| row['state'] == 'published_aar_member_bytes_match' })
     end
     result = collect({ 'baseline' => spec(data) }, transport: ->(_url) { aar([['classes.jar', 'changed']]) })['baseline']
     assert(result['coverage']['verified_inputs'].zero?)
+  end
+
+  test('both selected AAR members share one publication across the phases') do
+    classes = path('example/library/1.0/library-1.0/classes.jar')
+    repackaged = path('example/library/1.0/library-1.0/libs/repackaged.jar')
+    embedded = BODY + ' embedded'
+    body = aar([['classes.jar', BODY], ['libs/repackaged.jar', embedded]])
+    specs = { 'baseline' => spec(provenance(classes => BODY)), 'candidate' => spec(provenance(repackaged => embedded)) }
+    lead = MOD.lead(repackaged)
+    assert(lead['extension'] == 'aar' && lead['member'] == 'libs/repackaged.jar')
+    assert(lead['url'] == MOD.lead(classes)['url'])
+    collect(specs, transport: ->(_url) { body }) do |rows, http|
+      assert(http.requests == 1)
+      rows.each_value do |row|
+        assert(row.dig('coverage', 'verified_inputs') == 1)
+        reference = row['references'].first
+        assert(reference['identity'] == identity(body))
+        assert(reference['members'] == { 'classes.jar' => { 'identity' => identity }, 'libs/repackaged.jar' => { 'identity' => identity(embedded) } })
+      end
+    end
+  end
+
+  test('missing or different repackaged bytes cannot borrow a matching sibling identity') do
+    classes = path('example/library/1.0/library-1.0/classes.jar')
+    repackaged = path('example/library/1.0/library-1.0/libs/repackaged.jar')
+    specification = spec(provenance(classes => BODY, repackaged => BODY))
+    [
+      [aar, 'library_aar_member_missing'],
+      [aar([['classes.jar', BODY], ['libs/repackaged.jar', BODY + ' changed']]), 'compiler_library_published_bytes_differ']
+    ].each do |body, state|
+      row = collect({ 'baseline' => specification }, transport: ->(_url) { body }).fetch('baseline')
+      assert(row.dig('coverage', 'verified_inputs') == 1)
+      bindings = row.fetch('bindings').to_h { |input| [input['path'], input] }
+      assert(bindings[classes]['verified'] && !bindings[repackaged]['verified'])
+      assert(bindings[repackaged]['state'] == state)
+    end
+    reject { MOD.lead(path('example/library/1.0/library-1.0-classified/libs/repackaged.jar')) }
+    reject { MOD.lead(path('example/library/1.0/library-1.0/libs/other.jar')) }
+    reject { MOD.member(aar([['libs/other.jar', BODY]]), 'libs/other.jar') }
+    reject { MOD.member(aar([['libs/repackaged.jar', BODY], ['libs/repackaged.jar', BODY]]), 'libs/repackaged.jar') }
   end
 
   test('ZIP safety rejects duplicate traversal symlink encrypted missing oversized and malformed members') do
