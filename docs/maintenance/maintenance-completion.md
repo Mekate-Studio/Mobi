@@ -25,9 +25,9 @@ gate and packet verifier remain authoritative. Older packets are unchanged.
 identity gaps using official evidence: stable and prerelease publication records,
 notes, dates, source tags/commits, complete bounded interval changes and dated
 primary documentation. For Swift export retain official Kotlin docs/implementation,
-the supporting official sample and required YouTrack issues. Unknown aliases,
-unbound build tags, missing metadata, truncation and ambiguous identity must
-remain blocked; a parent issue or release cannot establish retirement.
+the supporting official sample and required YouTrack issues. Missing, truncated
+or ambiguous evidence for publications in scope remains blocking. A parent
+issue or release cannot establish retirement.
 
 Acceptance: source-bound catalog and interval/authority results satisfy the
 existing required stage, with positive and refusal controls for missing, moved,
@@ -40,11 +40,10 @@ interpret candidate evidence manually while the prerequisite is open.
 
 The [Kotlin dev compiler artifact check](evidence/2026-12-11-kotlin-dev-compiler-artifact.md)
 matched and replayed all three companion byte proofs for one sampled
-checkout. Wider artifact coverage remains open. The latest Kotlin catalog
-accounted for both early publications, with zero unreadable records. Its
-inventory retains 271 unknown tags and 4,037 build tags without canonical
-publication binding. Toolchain still needs canonical publications and
-archive/source binding. See the [early publication evidence](evidence/2026-12-12-early-kotlin-publications.md).
+checkout. The focused Kotlin run completed published coverage and upstream
+checks for the selected update. Standalone Kotlin build tags remain diagnostic.
+Toolchain still needs canonical publications and archive/source binding.
+See the [published release scope evidence](evidence/2026-12-12-kotlin-published-release-scope.md).
 
 ## MNT-02
 

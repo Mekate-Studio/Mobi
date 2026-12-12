@@ -113,6 +113,7 @@ module Maintenance
         end
         checkpoint(report, http)
       end
+      age_cutoff = @now - policy.fetch('minimum_release_age_days') * 86_400
       qualified = 0
       store = nil
       # Newest eligible supported leads first; every other version stays visible
@@ -120,10 +121,14 @@ module Maintenance
       order.each do |name|
         catalog = report.fetch('catalogs').fetch(name)
         catalog.fetch('releases').reverse_each do |release|
-          age_eligible = release['published_at'] && @now - Time.iso8601(release['published_at']) >= policy.fetch('minimum_release_age_days') * 86_400
+          age_eligible = release['published_at'] && Time.iso8601(release['published_at']) <= age_cutoff
           row = { 'component' => name, 'baseline' => pins[name], 'release' => release.reject { |key, _| key == 'notes' },
             'age_eligible' => age_eligible, 'stages' => {}, 'adoption_authorized' => false }
           report['assessments'] << row
+          if name == 'kotlin' && AssessmentCatalog.kotlin_age_deferred?(release, age_cutoff)
+            row['decision'] = { 'recommendation' => 'defer', 'reason' => 'release_age_blocked', 'adoption_authorized' => false }
+            next
+          end
           unless Array(release['gaps']).empty?
             row['decision'] = { 'recommendation' => 'incomplete', 'reason' => 'official_release_metadata_missing', 'gaps' => release['gaps'], 'adoption_authorized' => false }
             next
@@ -147,10 +152,16 @@ module Maintenance
           RunStore.atomic(File.join(@output, authority_file), authorities)
           interval_file = 'interval-' + name + '-' + release['version'] + '.json'
           RunStore.atomic(File.join(@output, interval_file), interval)
-          row['stages']['upstream'] = { 'state' => interval['state'] == 'collected' && catalog['state'] == 'collected' && authorities['state'] == 'complete' ? 'complete' : 'incomplete',
+          publication_coverage = if name == 'kotlin'
+            AssessmentCatalog.kotlin_publication_coverage(catalog, release, age_cutoff: age_cutoff)
+          end
+          catalog_gaps = publication_coverage ? publication_coverage.fetch('gaps') : catalog.fetch('gaps')
+          row['stages']['upstream'] = { 'state' => interval['state'] == 'collected' && catalog['state'] == 'collected' &&
+              catalog_gaps.empty? && authorities['state'] == 'complete' ? 'complete' : 'incomplete',
             'interval_reference' => { 'file' => interval_file, 'sha256' => Maintenance.file_sha(File.join(@output, interval_file)) },
             'authorities_reference' => { 'file' => authority_file, 'sha256' => Maintenance.file_sha(File.join(@output, authority_file)) },
-            'baseline_commit' => interval['baseline_commit'], 'candidate_commit' => interval['candidate_commit'], 'gaps' => catalog['gaps'] + interval['gaps'] + authorities['gaps'], 'authorities' => authorities.reject { |key, _| %w[primary_document supporting_sample].include?(key) } }
+            'baseline_commit' => interval['baseline_commit'], 'candidate_commit' => interval['candidate_commit'], 'gaps' => catalog_gaps + interval['gaps'] + authorities['gaps'], 'authorities' => authorities.reject { |key, _| %w[primary_document supporting_sample].include?(key) } }
+          row['stages']['upstream']['publication_coverage'] = publication_coverage if publication_coverage
           row['stages']['impact'] = AssessmentImpact.analyze(@root, source, name, interval)
           row['stages']['constraints'] = AssessmentConstraints.evaluate(@root, name, pins[name], release['version'])
           begin
@@ -254,6 +265,11 @@ module Maintenance
         detail = checksum['version'] ? " for #{checksum['version']}" : ''
         lines << "Toolchain distribution declaration#{detail}: #{checksum.fetch('state')}. Archive bytes remain unverified."
 
+      end
+      inventory = report.dig('catalogs', 'kotlin', 'tag_inventory')
+      if inventory && inventory['state'] == 'collected' && inventory.key?('diagnostic_gaps')
+        lines += ['', "Wider Kotlin tag inventory (diagnostic): #{inventory.fetch('unrecognized_tags')} unrecognized tags, " +
+          "#{inventory.dig('blocked_build_group', 'count')} build tags without publication binding."]
       end
       historical = report.dig('catalogs', 'kotlin', 'tag_inventory', 'historical_publications')
       if historical

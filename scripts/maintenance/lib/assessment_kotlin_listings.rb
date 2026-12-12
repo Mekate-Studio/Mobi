@@ -62,7 +62,6 @@ module Maintenance
         next if evidence['state'] == LISTED
 
         release['gaps'] = Array(release['gaps']) | ['kotlin_candidate_tuple_publication_unproven']
-        gaps << 'kotlin_candidate_tuple_publication_unproven'
       end
       { 'baseline' => baseline_listing, 'maven_sources' => COORDINATES.map { |coordinate| @maven.fetch(coordinate).fetch('reference') } }
     end

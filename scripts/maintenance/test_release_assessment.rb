@@ -447,7 +447,8 @@ module ReleaseAssessmentTest
     http = Object.new; http.define_singleton_method(:tag_refs) { |_repo| raw }
     result = Maintenance::AssessmentCatalog.channels(http, 'JetBrains/kotlin', '2.5.0-RC', seed)
     assert(result['releases'].empty? && result.dig('tag_inventory', 'blocked_build_group', 'count') == 2000)
-    assert(result['gaps'].include?('build_tag_publication_binding_unproven') && JSON.generate(result).bytesize < 16 * 1024)
+    assert(result['state'] == 'incomplete' && result['gaps'].include?('published_source_tag_missing'))
+    assert(result.dig('tag_inventory', 'diagnostic_gaps') == ['build_tag_publication_binding_unproven'] && JSON.generate(result).bytesize < 16 * 1024)
   end
   test('provider HTTP budget, byte limit, allowlist and per-payload cache are enforced') do
     Dir.mktmpdir do |dir|
@@ -561,7 +562,7 @@ module ReleaseAssessmentTest
     bounded = Maintenance::AssessmentCatalog.channels(http, 'example/owner', '1.0.0', seed, maven: ['example:api'])
     assert(bounded['state'] == 'incomplete' && bounded['gaps'].include?('maven_version_count_limit') && bounded['releases'].size == 4000)
   end
-  def self.kotlin_listing_catalog(metadata: {}, builds: [], releases: [], full_page: false)
+  def self.kotlin_listing_catalog(metadata: {}, builds: [], tags: [], releases: [], full_page: false)
     catalog = Maintenance::AssessmentCatalog
     coordinates = Maintenance::AssessmentKotlinListings::COORDINATES
     baseline = '2.5.0-RC'
@@ -585,7 +586,7 @@ module ReleaseAssessmentTest
       '<metadata><groupId>org.jetbrains.kotlin</groupId><artifactId>' + artifact + '</artifactId><versioning><versions>' +
         values.map { |value| '<version>' + value + '</version>' }.join + '</versions></versioning></metadata>'
     end
-    raw = ([base['tag_name'], newer['tag_name']] + builds).map { |name| 'a' * 40 + "\trefs/tags/#{name}\n" }.join
+    raw = ([base['tag_name'], newer['tag_name']] + builds + tags).map { |name| 'a' * 40 + "\trefs/tags/#{name}\n" }.join
     http.define_singleton_method(:tag_refs) { |_repo| raw }
     seed = catalog.collect(http, 'JetBrains/kotlin', baseline, now: NOW, pages: 1)
     result = catalog.channels(http, 'JetBrains/kotlin', baseline, seed, kotlin_tuple: true)
@@ -628,7 +629,62 @@ module ReleaseAssessmentTest
     assert(!value['releases'].any? { |r| build_names.include?(r['tag']) })
     ref = value.dig('kotlin_tuple_publication','maven_sources').find { |r| r['coordinate'] == 'org.jetbrains.kotlin:kotlin-native-utils' }
     assert(ref['sha256'].match?(/\A[0-9a-f]{64}\z/) && ref['version_count'] == 3)
-    assert(value['gaps'].include?('build_tag_publication_binding_unproven') && !group['per_version_assessment_complete'])
+    assert(value.dig('tag_inventory', 'diagnostic_gaps').include?('build_tag_publication_binding_unproven'))
+    assert(!value['gaps'].include?('build_tag_publication_binding_unproven') && !group['per_version_assessment_complete'])
+  end
+
+  def self.kotlin_publication_coverage(catalog)
+    candidate = catalog.fetch('releases').find { |row| row['version'] == '2.6.0-RC' }
+    Maintenance::AssessmentCatalog.kotlin_publication_coverage(catalog, candidate, age_cutoff: NOW - 7 * 86_400)
+  end
+
+  test('Kotlin release coverage retains standalone tag diagnostics without creating update candidates') do
+    value, = kotlin_listing_catalog(builds: %w[build-2.6.0-RC build-2.7.0-dev-10], tags: %w[v3.0.0 arbitrary-tag])
+    assert(value['state'] == 'collected' && value['gaps'].empty?)
+    assert(value['releases'].map { |release| release['version'] } == ['2.6.0-RC'])
+    assert(value.dig('tag_inventory', 'diagnostic_gaps') == %w[build_tag_publication_binding_unproven unrecognized_tag_catalog_entry])
+    assert(value.dig('tag_inventory', 'newer_versions') == 2 && value.dig('tag_inventory', 'blocked_build_group', 'count') == 2)
+    assert(kotlin_publication_coverage(value)['state'] == 'complete')
+  end
+
+  test('Kotlin coverage blocks an intervening official prerelease with missing notes or source despite its age') do
+    prerelease = kotlin_record('v2.5.0-RC2', 'Kotlin 2.5.0 RC2', 97).merge(
+      'prerelease' => true, 'published_at' => (NOW - 86_400).iso8601, 'body' => '')
+    value, = kotlin_listing_catalog(releases: [prerelease])
+    coverage = kotlin_publication_coverage(value)
+    row = coverage.fetch('blocking_releases').first
+    assert(coverage['state'] == 'incomplete' && coverage['blocking_releases'].size == 1)
+    assert(row['scope'] == 'selected_interval' && row['version'] == '2.5.0-RC2')
+    assert(row['gaps'].include?('unreadable_release_record') && row['gaps'].include?('published_source_tag_missing'))
+  end
+
+  test('Kotlin coverage defers a reliably young newer release and blocks uncertain or eligible newer releases') do
+    mod = Maintenance::AssessmentCatalog
+    stable = kotlin_record('v2.7.0', 'Kotlin 2.7.0', 97).merge('body' => '')
+    cutoff = NOW - 7 * 86_400
+    [(NOW - 86_400).iso8601, cutoff.iso8601, nil].each_with_index do |date, index|
+      value, = kotlin_listing_catalog(releases: [stable.merge('published_at' => date)])
+      row = value.fetch('releases').find { |release| release['version'] == '2.7.0' }
+      assert(row['gaps'].include?('unreadable_release_record'))
+      coverage = kotlin_publication_coverage(value)
+      assert(mod.kotlin_age_deferred?(row, cutoff) == index.zero?)
+      if index.zero?
+        assert(coverage['state'] == 'complete' && coverage['blocking_releases'].empty?)
+      else
+        assert(coverage['state'] == 'incomplete' && coverage.dig('blocking_releases', 0, 'scope') == 'newer_release_eligibility')
+      end
+    end
+  end
+
+  test('Kotlin coverage blocks unbound exact Maven releases and incomplete authoritative pages') do
+    value, = kotlin_listing_catalog(metadata: { 'kotlin-compiler-embeddable' => %w[2.5.0-RC 2.6.0-RC 2.7.0-RC] })
+    coverage = kotlin_publication_coverage(value)
+    assert(coverage['state'] == 'incomplete' && coverage['gaps'].include?('maven_version_official_release_tag_notes_and_date_unavailable'))
+    assert(coverage.dig('blocking_releases', 0, 'scope') == 'newer_release_eligibility')
+    value, = kotlin_listing_catalog(full_page: true)
+    assert(kotlin_publication_coverage(value)['gaps'].include?('release_catalog_page_limit'))
+    value, = kotlin_listing_catalog(releases: [kotlin_record('unorderable', 'Unorderable release', 97)])
+    assert(kotlin_publication_coverage(value)['gaps'].include?('unreadable_release_record'))
   end
 
   test('missing, malformed and capped sources keep absence unavailable while preserving positive siblings') do
@@ -1945,6 +2001,7 @@ module ReleaseAssessmentTest
           repository = url[%r{/repos/(.+)/releases\?}, 1]
           if repository == 'JetBrains/kotlin'
             %w[2.3.0 2.4.0].each { |value| rows << release(value, tag_name: 'build-' + value, name: "Kotlin #{value}") }
+            rows << release('2.7.0-RC', body: '', prerelease: true, published_at: (NOW - 86_400).iso8601)
           end
           rows.each { |row| row['html_url'] = "https://github.com/#{repository}/releases/tag/#{row['tag_name']}" }
           JSON.generate(rows)
@@ -1992,6 +2049,10 @@ module ReleaseAssessmentTest
       assert(File.read(File.join(runner.output, 'summary.md')).include?('MNT-01'))
       kotlin_channels = ->(packet) { packet.dig('catalogs', 'kotlin', 'tag_inventory', 'blocked_build_group', 'build_channel_coverage') }
       assert(kotlin_channels.call(result)['descriptor_attempts'].map { |attempt| attempt['version_lead'] } == build_versions.last(3).reverse)
+      future_kotlin = result['assessments'].find { |entry| entry['component'] == 'kotlin' && entry.dig('release', 'version') == '2.7.0-RC' }
+      assert(future_kotlin.dig('decision', 'reason') == 'release_age_blocked')
+      assert(future_kotlin.dig('release', 'gaps').include?('unreadable_release_record'))
+      assert(result['gaps'].none? { |gap| gap.start_with?('kotlin:') })
       assert(File.read(File.join(runner.output, 'summary.md')).include?('Cursor advanced (start to 2.6.0-dev-4)'))
       next_http = Maintenance::AssessmentHTTP.new(File.join(root, 'evidence'), transport: transport, tag_transport: tags)
       second = Maintenance::ReleaseAssessment.new(root, http: next_http, qualifier: qualifier, now: NOW + 1).run
@@ -2868,7 +2929,7 @@ module ReleaseAssessmentTest
   test('historical target aliases refuse current newer conflicting unsupported and changed-target names') do
     %w[build-2.5-M2-eap-20 build-2.6-M2-eap-20 feature/1.2-M2-eap-20 arbitrary-codename 3.0.0_/1.2-M2-eap-20].each do |name|
       value, = target_alias_catalog([['build-1.2.0-dev-10', 'b'], [name, 'b']])
-      assert(value.dig('tag_inventory', 'historical_source_alias_tags').zero? && value['gaps'].include?('unrecognized_tag_catalog_entry'))
+      assert(value.dig('tag_inventory', 'historical_source_alias_tags').zero? && value.dig('tag_inventory', 'diagnostic_gaps').include?('unrecognized_tag_catalog_entry'))
     end
     value, = target_alias_catalog([['build-1.2.0-dev-10', 'b'], ['build-1.2-M2-eap-20', 'c']])
     assert(value.dig('tag_inventory', 'historical_source_alias_tags').zero?)

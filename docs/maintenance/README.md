@@ -1,8 +1,12 @@
 # Quality and dependency maintenance
 
-The latest catalog accounted for both early Kotlin prereleases and cleared
-the unreadable publication gap. Canonical build-tag and security gaps remain.
-See the [early publication evidence](evidence/2026-12-12-early-kotlin-publications.md).
+The focused Kotlin run completed upstream checks for the selected published
+update. The wider tag inventory remains available for diagnosis, and security
+coverage remains open. See the [published release scope evidence](evidence/2026-12-12-kotlin-published-release-scope.md).
+
+The historical catalog accounted for both early Kotlin prereleases and cleared
+the unreadable publication gap. See the
+[early publication evidence](evidence/2026-12-12-early-kotlin-publications.md).
 
 The [Kotlin dev compiler artifact check](evidence/2026-12-11-kotlin-dev-compiler-artifact.md)
 matched the compiler, utility and Swift exporter JARs for the same

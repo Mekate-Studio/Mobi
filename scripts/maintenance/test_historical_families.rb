@@ -81,7 +81,7 @@ module HistoricalFamiliesTest
   test('known target namespace conflicts veto a calibrated family') do
     [%w[v1.5.0], %w[v2.6.0], %w[v1.4.2 v1.5.0]].each do |versions|
       value, = catalog(seeds + versions.map { |name| [name, 'd'] } + [['build-1.4-M3-eap-3', 'd']])
-      assert(family(value)['classified_tags'].zero? && value['gaps'].include?('unrecognized_tag_catalog_entry'))
+      assert(family(value)['classified_tags'].zero? && value.dig('tag_inventory', 'diagnostic_gaps').include?('unrecognized_tag_catalog_entry'))
     end
   end
 
@@ -118,7 +118,7 @@ module HistoricalFamiliesTest
     end
     value, = catalog(rows); evidence = family(value)
     assert(evidence['state'] == 'incomplete' && evidence['eligible_model_count'] == 17 && evidence['model_count'].zero? && evidence['classified_tags'].zero?)
-    assert(value.dig('tag_inventory', 'historical_source_alias_tags') == 34 && value['gaps'].include?('historical_namespace_family_model_limit'))
+    assert(value.dig('tag_inventory', 'historical_source_alias_tags') == 34 && value.dig('tag_inventory', 'diagnostic_gaps').include?('historical_namespace_family_model_limit'))
   end
 
   test('dense families retain compact output and each tag is accounted exactly once') do

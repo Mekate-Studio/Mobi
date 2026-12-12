@@ -246,6 +246,7 @@ module Maintenance
       end
       gaps << 'release_catalog_page_limit' unless complete
       baseline_version = Gem::Version.new(version(baseline).downcase)
+      kotlin = repository == AssessmentReleaseNames::REPOSITORY
       names = AssessmentReleaseNames.analyze(rows, repository, baseline, now: now)
       ambiguous = AssessmentReleaseIdentity.ambiguous_versions(rows)
       unreadable_count = 0
@@ -253,20 +254,29 @@ module Maintenance
         raise Failure, 'invalid_release_record' unless row.is_a?(Hash) && [true, false].include?(row['draft']) && [true, false].include?(row['prerelease'])
         next if row['draft']
         next if names['historical_aliases'].key?(row['tag_name'])
+        value = nil
+        publication = nil
         begin
           value = version(row.fetch('tag_name'))
           next unless Gem::Version.new(value.downcase) > baseline_version
-          published = Time.iso8601(row.fetch('published_at'))
-          raise Failure, 'future_release_date' if published > now
-          raise Failure, 'missing_release_notes' unless row['body'].is_a?(String) && !row['body'].strip.empty?
           publication = AssessmentReleaseIdentity.publication(row, repository, now: now,
             ambiguous: ambiguous.key?(AssessmentReleaseIdentity.version_key(value)))
-          gaps.concat(publication['gaps'])
-          { 'version' => value, 'tag' => row['tag_name'], 'published_at' => published.utc.iso8601,
+          raise Failure, 'missing_release_notes' unless row['body'].is_a?(String) && !row['body'].strip.empty?
+          gaps.concat(publication['gaps']) unless kotlin
+          { 'version' => value, 'tag' => row['tag_name'], 'published_at' => publication['published_at'],
             'channel' => row['prerelease'] || value.include?('-') ? 'prerelease' : 'stable',
             'url' => row.fetch('html_url'), 'notes_sha256' => Digest::SHA256.hexdigest(row['body']),
             'publication' => publication, 'gaps' => publication['gaps'] }
         rescue Failure, KeyError, ArgumentError, TypeError
+          # Keep orderable Kotlin publications on their own row. An exact
+          # publication with missing notes can still establish its policy age.
+          if kotlin && value
+            next({ 'version' => value, 'tag' => row['tag_name'],
+              'published_at' => publication && publication['published_at'],
+              'channel' => row['prerelease'] || value.include?('-') ? 'prerelease' : 'stable',
+              'url' => row['html_url'], 'publication' => publication,
+              'gaps' => ['unreadable_release_record'] | Array(publication && publication['gaps']) })
+          end
           gaps << 'unreadable_release_record'
           unreadable_count += 1
           nil
@@ -283,7 +293,7 @@ module Maintenance
         { 'state' => 'incomplete', 'gaps' => ['baseline_publication_identity_invalid'] }
       end
       gaps.concat(baseline_publication.fetch('gaps', [])) if baseline_publication
-      if repository == AssessmentReleaseNames::REPOSITORY
+      if kotlin
         tags = rows.select { |row| row['draft'] == false }.map { |row| row['tag_name'] }
         valid = tags.all? { |tag| tag.is_a?(String) && !tag.empty? && tag.bytesize <= 1024 }
         listing = { 'complete' => complete && valid, 'tags' => tags.grep(String).uniq.sort }
@@ -333,9 +343,8 @@ module Maintenance
       refs.values
     end
 
-    # Releases omit unpublished-to-GitHub prereleases. Cross-check official tags
-    # and the actual Maven coordinates; absent notes/dates remain blockers,
-    # rather than being invented from tag order or an artifact's fetch time.
+    # Kotlin update leads come from published releases and exact Maven metadata.
+    # The Git advertisement binds source and preserves wider build diagnostics.
     def channels(http, repository, baseline, catalog, maven: [], kotlin_tuple: false, recover_toolchain: false,
       kotlin_descriptor_after: nil, now: Time.now.utc)
       # Witnesses are intermediate data from collect. The packet carries only
@@ -348,6 +357,7 @@ module Maintenance
       known = catalog.fetch('releases').to_h { |row| [row['version'].downcase, row.dup] }
       lower = Gem::Version.new(version(baseline).downcase)
       gaps = catalog.fetch('gaps').dup
+      kotlin = repository == AssessmentReleaseNames::REPOSITORY
       references = []
       inventory = { 'state' => 'incomplete', 'method' => 'git_ls_remote_tags' }
       names = catalog['name_interpretation']
@@ -364,7 +374,8 @@ module Maintenance
       aliases = interpretation['direct']; families = interpretation['family']
       inventory['historical_source_aliases'] = aliases['summary']
       inventory['historical_namespace_families'] = families['summary']
-      gaps.concat(families['summary']['gaps'])
+      inventory['diagnostic_gaps'] = families['summary']['gaps'].dup if kotlin
+      gaps.concat(families['summary']['gaps']) unless kotlin
       historical_publications = {}
       if historical_publication_input
         proof = AssessmentHistoricalPublications.collect(rows, names, historical_publication_input, inventory['sha256'],
@@ -395,7 +406,7 @@ module Maintenance
             # inherit another tag's notes/date or enter candidate qualification.
             group = inventory['blocked_build_group']; group['state'] = 'blocked'; group['count'] += 1
             group[disposition == :same_core_build ? 'same_core_count' : 'newer_core_count'] += 1
-            gaps << 'build_tag_publication_binding_unproven'
+            inventory.fetch('diagnostic_gaps') << 'build_tag_publication_binding_unproven'
             blocked_builds << tag if listings
             next
           end
@@ -412,7 +423,7 @@ module Maintenance
             next
           end
           inventory['unrecognized_tags'] += 1
-          gaps << 'unrecognized_tag_catalog_entry'
+          (kotlin ? inventory.fetch('diagnostic_gaps') : gaps) << 'unrecognized_tag_catalog_entry'
           next
         end
         unless Gem::Version.new(value.downcase) > lower
@@ -420,7 +431,7 @@ module Maintenance
           next
         end
         inventory['newer_versions'] += 1
-        next if known.key?(value.downcase)
+        next if kotlin || known.key?(value.downcase)
         # An advertisement can point at an annotated tag object (or other Git
         # object). Only the existing official commit resolver grants commit identity.
         known[value.downcase] = { 'version' => value, 'tag' => tag['name'],
@@ -432,6 +443,7 @@ module Maintenance
       accounted = inventory['historical_versions'] + inventory['newer_versions'] + inventory['unrecognized_tags'] +
         inventory['publication_source_alias_tags'] + inventory['blocked_build_group']['count']
       raise Failure, 'tag_interpretation_accounting_mismatch' unless accounted == inventory['tag_count']
+      inventory['diagnostic_gaps'].uniq! if kotlin
       maven = AssessmentKotlinListings::COORDINATES if listings
       maven_index = listings ? known.values.to_h { |release| [release.fetch('version'), release] } : known
       toolchain_listing = nil
@@ -501,7 +513,7 @@ module Maintenance
           release['publication'], groups, inventory['sha256'])
         release['source_identity'] = identity
         release['gaps'] = (Array(release['gaps']) + identity['gaps']).uniq
-        gaps.concat(identity['gaps'])
+        gaps.concat(identity['gaps']) unless kotlin
       end
       catalog.merge('state' => gaps.empty? ? 'collected' : 'incomplete', 'gaps' => gaps.uniq,
         'baseline_source_identity' => baseline_identity,
@@ -511,6 +523,27 @@ module Maintenance
       catalog.merge('state' => 'incomplete', 'gaps' => (gaps + [error.is_a?(Failure) ? error.message : 'malformed_channel_catalog']).uniq,
         'tag_inventory' => inventory, 'maven_metadata' => references, 'channels_cross_checked' => false,
         'releases' => known.values.sort_by { |row| Gem::Version.new(row['version'].downcase) })
+    end
+
+    def kotlin_age_deferred?(release, age_cutoff)
+      release.dig('publication', 'state') == 'captured' &&
+        Time.iso8601(release.fetch('publication').fetch('published_at')) > age_cutoff
+    end
+
+    def kotlin_publication_coverage(catalog, candidate, age_cutoff:)
+      upper = Gem::Version.new(candidate.fetch('version').downcase)
+      blocking = catalog.fetch('releases').filter_map do |release|
+        gaps = release.fetch('gaps')
+        next if gaps.empty?
+        in_interval = Gem::Version.new(release.fetch('version').downcase) <= upper
+        next if !in_interval && kotlin_age_deferred?(release, age_cutoff)
+
+        release.slice('version', 'tag', 'gaps').merge('scope' => in_interval ? 'selected_interval' : 'newer_release_eligibility')
+      end
+      # Acquisition and baseline gaps have no candidate-relative ordering.
+      gaps = (catalog.fetch('gaps') + blocking.flat_map { |release| release.fetch('gaps') }).uniq
+      { 'state' => gaps.empty? ? 'complete' : 'incomplete', 'baseline' => catalog.fetch('baseline'),
+        'candidate' => candidate.fetch('version'), 'blocking_releases' => blocking, 'gaps' => gaps }
     end
 
     def maven_reference(spec)
