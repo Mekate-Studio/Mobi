@@ -18,6 +18,10 @@ module Maintenance
       '-Xfriend-paths' => ['friend', 'single'], '-friend-modules' => ['friend', 'single'],
       '-Xinclude' => ['include', 'single'], '-Xrefines-paths' => ['refines', 'single'] }.freeze
     CONTROLS = %w[-jdk-home -Xauto-cache-from -Xauto-cache-dir -Xic-cache-dir].freeze
+    ANDROID_RESOURCE_BUILD = '_android-app_prepareAndroidDebug'
+    ANDROID_RESOURCE_TASK = ':android-app:generateDebugRFile'
+    ANDROID_RESOURCE_JAR = "{work}/build/tasks/#{ANDROID_RESOURCE_BUILD}/gradle-project/" \
+      'build/_android-app/intermediates/compile_r_class_jar/debug/generateDebugRFile/R.jar'
     module_function
 
     def token!(path)
@@ -288,6 +292,29 @@ module Maintenance
       end
     end
 
+    def android_resource_producer(owners, calls, identity)
+      prepare = owners.fetch('delegated_graphs').select { |packet| packet.dig('data', 'generated_task') == ANDROID_RESOURCE_BUILD }
+      return unless prepare.size == 1
+      packet = prepare.first
+      data = packet.fetch('data')
+      output = data['generated_resource_jar']
+      return unless packet['raw_sha256'].to_s.match?(/\A[0-9a-f]{64}\z/) && output.is_a?(Hash) &&
+        output.values_at('state', 'task', 'path', 'identity') == ['observed', ANDROID_RESOURCE_TASK, ANDROID_RESOURCE_JAR, identity] &&
+        identity.fetch('bytes') <= 8 * 1024 * 1024
+
+      selections = calls.filter_map do |call|
+        refs = call.fetch('library_inputs').select { |input| input['path'] == ANDROID_RESOURCE_JAR }
+        [call, refs] unless refs.empty?
+      end
+      return if selections.empty? || selections.any? do |call, refs|
+        call.values_at('producer', 'module', 'platform', 'input_gaps') != ['kotlin-compilation', 'android-app', 'android', []] ||
+          refs.any? { |input| input['role'] != 'classpath' }
+      end
+
+      data.slice('generated_task', 'gradle').merge('task' => ANDROID_RESOURCE_TASK, 'receipt_sha256' => Maintenance.digest(data),
+        'consumer_span_ids' => selections.map { |call, _refs| call.fetch('span_id') }.uniq.sort)
+    end
+
     def analyze(owners, archives, traces: nil)
       capture = owners.fetch('compiler_classpaths')
       raise Failure, 'compiler_classpath_text_limit' if JSON.generate(capture).bytesize > MAX_TEXT
@@ -316,7 +343,11 @@ module Maintenance
           raise Failure, 'invalid_compiler_input_identity'
         end
         if id['kind'] == 'file' && id['bytes'].is_a?(Integer) && id['bytes'].positive?
-          if local.key?(path)
+          resource = traces && path == ANDROID_RESOURCE_JAR && android_resource_producer(owners, calls, id)
+          if resource
+            gaps << 'android_resource_jar_compile_time_bytes_unproven'
+            charge.call({ 'path' => path, 'identity' => id, 'state' => 'selected_android_resource_task_output_observed', 'producer' => resource })
+          elsif local.key?(path)
             gaps << 'local_klib_compile_time_bytes_unproven'
             charge.call({ 'path' => path, 'identity' => id, 'state' => 'selected_local_klib_producer_observed', 'producer' => local.fetch(path) })
           else
@@ -345,6 +376,7 @@ module Maintenance
           'unbound_argument_paths' => calls.sum { |call| Array(call['input_errors']).size },
           'inputs_with_observed_owner' => bindings.count { |row| row['state'] == 'selected_maven_owner_observed' },
           'local_klib_producer_observations' => bindings.count { |row| row['state'] == 'selected_local_klib_producer_observed' },
+          'android_resource_task_observations' => bindings.count { |row| row['state'] == 'selected_android_resource_task_output_observed' },
           'archives_with_explicit_input_match' => observations.size,
           'unassigned_archives_with_explicit_input_match' => observations.count { |row| row['observed_resolver_owner_state'] != 'selected_maven_owner_observed' } },
         'gaps' => gaps.uniq.sort, 'selected_classpath_proven' => false, 'adoption_authorized' => false, 'retirement_authorized' => false }

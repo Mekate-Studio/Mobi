@@ -71,6 +71,10 @@ The retained Kotlin replay identified seven local KLib producers in each phase.
 The observations bind the post-build fingerprint and retain invocation-time
 byte uncertainty. See the [local KLib evidence](evidence/2026-12-12-local-klib-producers.md).
 
+The adopted Android Debug capture matched the selected resource JAR to its
+executed delegated task. The SDK artifact and invocation-time bytes still
+need evidence. See the [selected Android R.jar evidence](evidence/2026-12-12-selected-android-r-jar.md).
+
 ## MNT-03
 
 **Security and provider coverage.** Complete fresh advisory collection for both
