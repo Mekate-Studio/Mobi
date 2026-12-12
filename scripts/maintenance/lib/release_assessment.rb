@@ -11,6 +11,7 @@ require_relative 'assessment_build_publications'
 require_relative 'assessment_kotlin_listings'
 require_relative 'assessment_kotlin_build_channels'
 require_relative 'assessment_toolchain_publications'
+require_relative 'assessment_android_sdk_platform'
 require_relative '../adapters/kotlin_watch'
 require 'cgi'
 require 'rubygems/version'
@@ -151,9 +152,10 @@ module Maintenance
       uri = URI(url)
       if max_bytes > MAX_BYTES
         # The general provider limit still applies outside the exact read-only
-        # Kotlin content routes. The shared byte budget is reserved below.
+        # artifact routes. The shared byte budget is reserved below.
         scoped_limit = if payload.nil? && !git_tags
-                         AssessmentKotlinBuildArtifactBinding.ci_request_bytes(uri) || AssessmentKotlinBuildChannels.redirect_bytes(url)
+                         AssessmentKotlinBuildArtifactBinding.ci_request_bytes(uri) || AssessmentKotlinBuildChannels.redirect_bytes(url) ||
+                           AssessmentAndroidSDKPlatform.archive_request_limit(uri)
                        end
         raise Failure, 'invalid_provider_response_limit' unless scoped_limit && max_bytes <= scoped_limit
       end
