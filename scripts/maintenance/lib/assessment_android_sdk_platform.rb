@@ -11,6 +11,7 @@ module Maintenance
     PACKAGE = 'platforms;android-37.0'
     PLATFORM = 'platforms/android-37.0'
     SELECTED_JAR = "{sdk}/#{PLATFORM}/android.jar"
+    REQUEST_LIMIT = 2
     CATALOG_LIMIT = 4 * 1024 * 1024
     ARCHIVE_LIMIT = 72 * 1024 * 1024
     JAR_LIMIT = 64 * 1024 * 1024
@@ -43,32 +44,74 @@ module Maintenance
         [phase, captured_phase(File.dirname(path), row.fetch('files'), prefix)]
       end
       Dir.mktmpdir('android-sdk-platform-', File.join(root, '.maintenance')) do |temp|
-        http = AssessmentHTTP.new(temp, max_requests: 2, seconds: 75,
+        http = AssessmentHTTP.new(temp, max_requests: REQUEST_LIMIT, seconds: 75,
           max_total_bytes: CATALOG_LIMIT + ARCHIVE_LIMIT, transport: transport)
-        result['provider_evidence'] = http.receipts
-        result['provider_failures'] = http.failures
-        archive = catalog_archive(http.get(CATALOG, json: false, max_bytes: CATALOG_LIMIT))
-        result['archive'] = archive
+        result.merge(collect_pair(http, result.fetch('phases')))
+      end
+    rescue Failure => error
+      result.merge('reason' => error.message)
+    rescue SystemCallError, KeyError, TypeError, NoMethodError, ArgumentError, JSON::ParserError
+      result.merge('reason' => 'malformed_or_missing_sdk_platform_evidence')
+    end
+
+    def collect_pair(http, captures)
+      requests = http.requests
+      charged = http.charged_bytes
+      receipt_index = http.receipts.size
+      fetched_urls = []
+      failure_index = http.failures.size
+      phases = captures.transform_values(&:dup)
+      proof = { 'state' => 'incomplete', 'package' => PACKAGE, 'selected_path' => SELECTED_JAR, 'phases' => phases }
+      begin
+        unless phases.keys.sort == PHASES.sort && phases.values.all? { |phase| phase['state'] == 'captured' }
+          raise Failure, 'sdk_platform_paired_captures_incomplete'
+        end
+        catalog = http.get(CATALOG, json: false, max_bytes: CATALOG_LIMIT)
+        fetched_urls << CATALOG
+        archive = catalog_archive(catalog)
+        proof['archive'] = archive
         body = http.get(archive.fetch('url'), json: false, max_bytes: archive.fetch('bytes'))
+        fetched_urls << archive.fetch('url')
         unless body.bytesize == archive['bytes'] && Digest::SHA1.hexdigest(body) == archive['catalog_sha1']
           raise Failure, 'sdk_platform_archive_catalog_integrity_mismatch'
         end
         members = archive_members(body)
-        result['archive_members'] = members
-        result['phases'].each_value do |phase|
+        proof['archive_members'] = members
+        phases.each_value do |phase|
           differences = []
           differences << 'android.jar' unless phase['jar'] == members['android.jar']
           differences << 'source.properties' unless phase['source_properties_sha256'] == members['source.properties']['sha256']
           phase['mismatches'] = differences
           phase['state'] = differences.empty? ? 'matched' : 'mismatch'
         end
-        result['state'] = MATCHED if result['phases'].values.all? { |phase| phase['state'] == 'matched' }
+        proof['state'] = MATCHED if phases.values.all? { |phase| phase['state'] == 'matched' }
+      rescue Failure => error
+        proof['reason'] = error.message
       end
-      result
+      # Cache hits still carry their original receipts. Costs below count only
+      # acquisitions charged by this collection.
+      proof['provider_evidence'] = http.receipts.select { |receipt| fetched_urls.include?(receipt['url']) && receipt['request_sha256'] == Maintenance.digest(nil) }
+      proof['provider_failures'] = http.failures.drop(failure_index)
+      proof['provider_cost'] = { 'requests' => http.requests - requests, 'charged_bytes' => http.charged_bytes - charged,
+        'response_bytes' => http.receipts.drop(receipt_index).sum { |receipt| receipt.fetch('bytes') } }
+      proof
+    end
+
+    def native_capture(control, evidence, expected_classpaths)
+      refs = %w[compiler-classpaths sdk-inputs].to_h do |name|
+        filename = name + '.json'
+        reference = evidence.fetch(name)
+        raise Failure, 'sdk_platform_invalid_capture_reference' unless reference.fetch('file') == filename
+
+        [filename, reference.fetch('sha256')]
+      end
+      raise Failure, 'sdk_platform_classpath_binding_mismatch' unless expected_classpaths.is_a?(Hash)
+
+      captured_phase(control, refs, '', expected_classpaths: expected_classpaths)
     rescue Failure => error
-      result.merge('reason' => error.message)
-    rescue Errno::ENOENT, KeyError, TypeError, NoMethodError, ArgumentError, JSON::ParserError
-      result.merge('reason' => 'malformed_or_missing_sdk_platform_evidence')
+      { 'state' => 'incomplete', 'reason' => error.message }
+    rescue SystemCallError, KeyError, TypeError, NoMethodError, ArgumentError, JSON::ParserError
+      { 'state' => 'incomplete', 'reason' => 'malformed_or_missing_sdk_platform_evidence' }
     end
 
     def paired_run(report)
@@ -88,16 +131,24 @@ module Maintenance
       [evidence, run]
     end
 
-    def captured_phase(directory, refs, prefix)
+    def captured_phase(directory, refs, prefix, expected_classpaths: nil)
       classpaths, inventory = %w[compiler-classpaths.json sdk-inputs.json].map do |filename|
         reference = prefix + filename
         path = File.join(directory, reference)
-        unless File.realpath(File.dirname(path)) == File.dirname(path) && File.file?(path) &&
-            !File.symlink?(path) && File.size(path) <= EVIDENCE_LIMIT
-          raise Failure, 'invalid_sdk_platform_capture_path'
+        raise Failure, 'invalid_sdk_platform_capture_path' unless File.realpath(File.dirname(path)) == File.dirname(path)
+        body = File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |stream|
+          stat = stream.stat
+          raise Failure, 'invalid_sdk_platform_capture_path' unless stat.file? && stat.size <= EVIDENCE_LIMIT
+
+          stream.read(EVIDENCE_LIMIT + 1).to_s
         end
-        AssessmentPacket.reference!(path, refs.fetch(reference))
-        JSON.parse(File.read(path))
+        unless body.bytesize <= EVIDENCE_LIMIT && Digest::SHA256.hexdigest(body) == refs.fetch(reference)
+          raise Failure, 'sdk_platform_capture_digest_mismatch'
+        end
+        JSON.parse(body)
+      end
+      if expected_classpaths && classpaths != expected_classpaths
+        raise Failure, 'sdk_platform_classpath_binding_mismatch'
       end
       selected = classpaths.fetch('invocations').any? do |invocation|
         invocation['platform'] == 'android' && invocation.fetch('library_inputs', []).any? do |library|
@@ -164,6 +215,8 @@ module Maintenance
       raise Failure, result.fetch('reason') unless result['state'] == 'collected'
 
       result.fetch('members')
+    rescue SystemCallError, JSON::ParserError, KeyError
+      raise Failure, 'sdk_platform_archive_inspection_failed'
     end
   end
 end

@@ -71,6 +71,9 @@ module Maintenance
           'release_pages_per_provider' => 4, 'release_name_records' => AssessmentReleaseNames::MAX_RECORDS, 'release_name_proofs' => AssessmentReleaseNames::MAX_PROOFS, 'source_aliases_per_version' => AssessmentReleaseIdentity::MAX_ALIASES, 'tag_inventory_seconds' => 30, 'tag_inventory_records' => AssessmentCatalog::MAX_TAG_RECORDS, 'tag_inventory_bytes' => AssessmentHTTP::MAX_BYTES, 'tag_inventory_acquisitions_per_repository' => 1, 'qualified_candidates' => 1, 'concurrency' => 1, 'source_git_seconds' => 120, 'source_git_storage_bytes' => AssessmentGit::MAX_STORAGE, 'source_git_changed_file_limit' => AssessmentGit::MAX_FILES, 'cache' => 'fresh_per_run_with_bound_publication_recovery' },
         'adoption_authorized' => false, 'retirement_authorized' => false, 'pr_creation_authorized' => false,
         'assessment_prerequisite_complete' => false, 'catalogs' => {}, 'assessments' => [], 'gaps' => [] }
+      report['bounds']['android_sdk_platform'] = {
+        'requests' => AssessmentAndroidSDKPlatform::REQUEST_LIMIT, 'catalog_bytes' => AssessmentAndroidSDKPlatform::CATALOG_LIMIT,
+        'archive_bytes' => AssessmentAndroidSDKPlatform::ARCHIVE_LIMIT }
       report['bounds']['authority_documents'] = AssessmentAuthorityDocuments.limits
       report['bounds']['historical_namespace_families'] = AssessmentHistoricalFamilies.limits
       report['bounds']['kotlin_build_channels'] = AssessmentKotlinBuildChannels::LIMITS
@@ -337,6 +340,13 @@ module Maintenance
             ', retained history snapshots ' + primary.fetch('retained_history_snapshots').to_s + '; acquisition alone grants no applicability or retirement credit.'
         end
         lines << '- Native comparison: baseline ' + checks.fetch('baseline', 'unavailable') + ', candidate ' + checks.fetch('candidate', 'unavailable') + '.' if checks
+        sdk_platform = row.dig('stages', 'security', 'android_sdk_platform')
+        if sdk_platform
+          phases = sdk_platform.fetch('phases').map { |phase, capture| phase + ' ' + capture.fetch('state') }
+          cost = sdk_platform.fetch('provider_cost')
+          detail = sdk_platform['reason'] ? " (#{sdk_platform['reason']})" : ''
+          lines << "- Android SDK platform publication: #{phases.join(', ')}#{detail}; #{cost.fetch('requests')} requests, #{cost.fetch('charged_bytes')} charged bytes."
+        end
         membership = row.dig('stages', 'impact', 'selected_service_membership')
         if membership
           phases = membership.fetch('phases').map { |phase, value| phase + ' ' + value.fetch('state') }

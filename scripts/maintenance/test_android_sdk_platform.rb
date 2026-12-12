@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'lib/release_assessment'
+require_relative 'lib/assessment_security'
 
 module AndroidSDKPlatformTest
   VERIFY = Maintenance::AssessmentAndroidSDKPlatform
@@ -85,10 +86,85 @@ module AndroidSDKPlatformTest
     [result, requests]
   end
 
+  def native_captures(root, refs)
+    VERIFY::PHASES.to_h do |phase|
+      prefix = "native/#{RUN}/steps/#{phase}-toolchain-mobile/"
+      directory = File.join(root, File.dirname(PATH), prefix)
+      evidence = %w[compiler-classpaths sdk-inputs].to_h do |name|
+        filename = name + '.json'
+        [name, { 'file' => filename, 'sha256' => refs.fetch(prefix + filename) }]
+      end
+      classpaths = JSON.parse(File.read(File.join(directory, 'compiler-classpaths.json')))
+      yield phase, evidence, classpaths if block_given?
+      [phase, VERIFY.native_capture(directory, evidence, classpaths)]
+    end
+  end
+
+  def paired_security(root, body)
+    advisory = Maintenance::AdvisoryReview::API + 'querybatch'
+    inputs = VERIFY::PHASES.to_h do |phase|
+      [phase, { 'queries' => [{ 'commit' => Digest::SHA1.hexdigest(phase) }], 'origins' => {},
+        'archive_claims' => [{ 'component' => { 'group' => 'example', 'name' => phase, 'version' => '1.0' },
+          'identity' => { 'sha256' => 'c' * 64, 'bytes' => 100 } }] }]
+    end
+    [
+      { requests: 6, bytes: 32 * 1024 * 1024, xml: catalog(body), reason: nil },
+      { requests: 3, bytes: 32 * 1024 * 1024, xml: catalog(body), reason: 'provider_request_budget' },
+      { requests: 6, bytes: 8 * 1024 * 1024 + 4096,
+        xml: catalog(body).sub("<size>#{body.bytesize}</size>", '<size>9437184</size>'), reason: 'provider_total_byte_budget' }
+    ].each do |limits|
+      calls = []
+      http = Maintenance::AssessmentHTTP.new(root, max_requests: limits.fetch(:requests), max_total_bytes: limits.fetch(:bytes),
+        transport: lambda do |url, payload = nil|
+          calls << url
+          next JSON.generate('results' => payload.fetch('queries').map { {} }) if url == advisory
+
+          { VERIFY::CATALOG => limits.fetch(:xml), URL => body }.fetch(url) { 'c' * 64 }
+        end)
+      captures = native_captures(root, fixture(root, candidate_properties: 'other properties'))
+      proof = nil
+      receipts = Maintenance::AssessmentSecurity.collect_pair(http, inputs) do
+        proof = VERIFY.collect_pair(http, captures)
+      end
+      assert(calls.first(3) == [advisory, advisory, VERIFY::CATALOG], 'SDK acquisition ran before the advisory pair')
+      assert(receipts.values.all? { |receipt| receipt['advisory_state'] == 'complete' }, 'SDK refusal changed advisory coverage')
+      assert(proof['reason'] == limits.fetch(:reason), 'SDK budget refusal lost its cause')
+      if limits[:reason]
+        assert(!calls.include?(URL) && proof.dig('provider_cost', 'requests') == 1, 'archive escaped shared budget')
+        assert(proof['provider_failures'].size == 1 && proof['state'] == 'incomplete', 'budget failure lost its provider receipt')
+      else
+        assert(calls[3] == URL && calls.drop(4).size == 2, 'archive was not shared or ran after routine checksums')
+        assert(proof.dig('phases', 'baseline', 'state') == 'matched' &&
+          proof.dig('phases', 'candidate', 'mismatches') == ['source.properties'], 'shared archive mismatch was not attributed')
+        bytes = limits.fetch(:xml).bytesize + body.bytesize
+        assert(proof['provider_cost'] == { 'requests' => 2, 'charged_bytes' => bytes, 'response_bytes' => bytes }, 'SDK cost included unrelated requests')
+        assert(proof['provider_evidence'].all? { |receipt| File.file?(File.join(root, receipt.fetch('sha256') + '.body')) },
+          'shared provider body unavailable to packet verification')
+        reused = VERIFY.collect_pair(http, captures)
+        assert(reused['provider_evidence'] == proof['provider_evidence'] && reused['provider_cost'].values.all?(&:zero?), 'cache reuse lost evidence or double charged')
+      end
+    end
+
+    refs = fixture(root)
+    bad = native_captures(root, refs) do |phase, _evidence, classpaths|
+      classpaths['timing'] = 'different trace' if phase == 'candidate'
+    end
+    http = Maintenance::AssessmentHTTP.new(root, transport: ->(_url) { raise 'unexpected SDK acquisition' })
+    proof = VERIFY.collect_pair(http, bad)
+    assert(proof.dig('phases', 'baseline', 'state') == 'captured' &&
+      proof.dig('phases', 'candidate', 'reason') == 'sdk_platform_classpath_binding_mismatch' &&
+      http.requests.zero?, 'mismatched graph capture reached the provider')
+    altered = native_captures(root, refs) do |phase, evidence, _classpaths|
+      evidence.fetch('sdk-inputs')['sha256'] = '0' * 64 if phase == 'baseline'
+    end
+    assert(altered.dig('baseline', 'reason') == 'sdk_platform_capture_digest_mismatch', 'changed SDK digest was accepted')
+  end
+
   def run
     body = zip
     Dir.mktmpdir do |directory|
       root = File.realpath(directory)
+      paired_security(root, body)
       refs = fixture(root)
       result, requests = verify(root, body)
       assert(result['state'] == VERIFY::MATCHED && requests == [VERIFY::CATALOG, URL], 'bounded publisher match failed')
