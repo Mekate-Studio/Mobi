@@ -195,7 +195,7 @@ module Maintenance
       plugin_owners = AssessmentCompilerPlugins.collect_pair(http, inputs.transform_values { |input| input['plugin_requirements'] })
       # Shared single-publication evidence can use the remaining budget before
       # the routine library queue consumes it. Advisory receipts are already fixed.
-      yield if block_given?
+      sdk_proof = yield if block_given?
       library_owners = AssessmentCompilerLibraries.collect_pair(http, inputs.transform_values { |input| input['library_requirements'] }, queue: publication_queue)
       # Every phase now has an advisory result, even if a checksum budget or
       # provider failure leaves the broader provenance assessment incomplete.
@@ -203,7 +203,7 @@ module Maintenance
       pending.to_h do |phase, (receipt, _ids)|
         receipt['compiler_plugin_ownership'] = plugin_owners.fetch(phase)
         receipt['reasons'].concat(receipt['compiler_plugin_ownership'].fetch('gaps'))
-        libraries = library_owners.fetch(phase)
+        libraries = AssessmentCompilerLibraries.with_android_sdk_proof(library_owners.fetch(phase), sdk_proof, phase: phase)
         receipt['compiler_library_ownership'] = libraries
         receipt['reasons'].concat(libraries.fetch('gaps'))
         receipt['verified_compiler_library_queries'] = Array(libraries['bindings']).filter_map do |binding|

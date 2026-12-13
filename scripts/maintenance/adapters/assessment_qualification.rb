@@ -222,9 +222,8 @@ module Maintenance
         max_age_seconds: policy.fetch('release_evidence_max_age_hours') * 3600)
       sdk_platform = nil
       receipts = AssessmentSecurity.collect_pair(http, phase_inputs, publication_queue: queue) do
-        sdk_platform = AssessmentAndroidSDKPlatform.collect_pair(http, sdk_captures)
+        sdk_platform = AssessmentAndroidSDKPlatform.collect_pair(http, sdk_captures).merge('qualification_run_id' => id)
       end
-      sdk_platform['qualification_run_id'] = id
       summaries = %w[baseline candidate].to_h do |phase|
         receipt = receipts.fetch(phase)
         trace = phase_inputs.fetch(phase)['provider_method_observations']
@@ -243,8 +242,8 @@ module Maintenance
           'compiler_library_ownership' => libraries.slice('state', 'coverage', 'gaps', 'selected_classpath_proven', 'publication_queue').merge('sha256' => Maintenance.digest(libraries)))]
       end
       provenance = phase_inputs.to_h do |phase, inputs|
-        sdk_phase = sdk_platform.fetch('phases').fetch(phase)
-        sdk_gap = sdk_phase['state'] == 'matched' ? 'android_sdk_platform_compile_time_bytes_unproven' : 'android_sdk_platform_publisher_binding_unproven'
+        sdk_matches = summaries.fetch(phase).dig('compiler_library_ownership', 'coverage', 'android_sdk_platform_publisher_matches')
+        sdk_gap = sdk_matches == 1 ? AssessmentAndroidSDKPlatform::TIMING_GAP : AssessmentAndroidSDKPlatform::PUBLISHER_GAP
         row = inputs.slice('provenance_sha256', 'downloaded_archive_count', 'swift_locked_package_count', 'observed_owner_inputs')
         [phase, row.merge('gaps' => (inputs.fetch('gaps') + [sdk_gap]).uniq.sort)]
       end

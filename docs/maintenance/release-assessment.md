@@ -442,8 +442,10 @@ then shares one catalog and archive across the phases using the existing
 assessment request, byte and deadline limits before the library publication
 queue starts. The sealed packet records phase matches, publisher receipts and
 the requests and bytes charged to this check. Provider budget refusals and
-missing or different captures stay visible. A match leaves exact compiler
-invocation-time reads unproven.
+missing or different captures stay visible. The compiler library report binds
+the archive member to the exact selected SDK path, phase capture, SHA-256 and
+length. It reports a separate SDK publisher match alongside Maven coverage.
+A match leaves exact compiler invocation-time reads unproven.
 
 For a retained report with one passing native baseline/candidate pair, the
 targeted Android SDK verifier matches the Android 37.0 platform's selected

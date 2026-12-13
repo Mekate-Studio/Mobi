@@ -2,6 +2,7 @@
 
 require_relative 'assessment_ownership'
 require_relative 'assessment_android_outputs'
+require_relative 'assessment_android_sdk_platform'
 
 module Maintenance
   module AssessmentClasspaths
@@ -352,6 +353,8 @@ module Maintenance
           elsif local.key?(path)
             gaps << 'local_klib_compile_time_bytes_unproven'
             charge.call({ 'path' => path, 'identity' => id, 'state' => 'selected_local_klib_producer_observed', 'producer' => local.fetch(path) })
+          elsif AssessmentAndroidSDKPlatform.selected_compiler_input?(path, calls)
+            charge.call({ 'path' => path, 'identity' => id, 'state' => AssessmentAndroidSDKPlatform::SELECTED_INPUT })
           else
             binding = AssessmentOwnership.binding(id, index)
             gaps << binding['state'] unless binding['state'] == 'selected_maven_owner_observed'
