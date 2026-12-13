@@ -9,8 +9,9 @@ module Maintenance
     ASSESSMENT_BYTES = 256 * 1024 * 1024
     LIMITS = { 'batches' => 8, 'publications_per_batch' => 32, 'batch_bytes' => 32 * 1024 * 1024,
       'requests' => 256, 'bytes' => 128 * 1024 * 1024, 'seconds' => 600 }.freeze
+    TOTAL_BYTE_PAUSE = 'publication_total_byte_budget'
     PAUSES = %w[provider_request_budget provider_total_byte_budget provider_deadline provider_retry_after_active provider_http_429
-      publication_request_budget publication_total_byte_budget publication_batch_byte_budget publication_deadline].freeze
+      publication_request_budget publication_batch_byte_budget publication_deadline].push(TOTAL_BYTE_PAUSE).freeze
     attr_reader :pending_count, :path
 
     def initialize(path:, binding:, now: nil, max_age_seconds: 86_400, batches: LIMITS['batches'])
@@ -157,7 +158,7 @@ module Maintenance
       raise Failure, 'provider_retry_after_active' if until_time && Time.iso8601(until_time) > @clock.call
       ledger = @state.fetch('ledger')
       raise Failure, 'publication_request_budget' if ledger.size >= LIMITS['requests'] || @state['base_requests'] + ledger.size >= ASSESSMENT_REQUESTS
-      raise Failure, 'publication_total_byte_budget' if charged + limit > LIMITS['bytes'] || @state['base_bytes'] + charged + limit > ASSESSMENT_BYTES
+      raise Failure, TOTAL_BYTE_PAUSE if charged + limit > LIMITS['bytes'] || @state['base_bytes'] + charged + limit > ASSESSMENT_BYTES
       raise Failure, 'publication_batch_byte_budget' if charged - @batch_start_bytes + limit > LIMITS['batch_bytes']
       # Persist the worst-case cost before transport. A crash cannot erase an
       # issued request or give a fresh process a new quota.
@@ -210,16 +211,24 @@ module Maintenance
         validate
         references = @groups.filter_map { |url, rows| interpret(http, url, rows, cached_only: true) if @state['finished'].include?(url) }
         stop_reason = nil
+        byte_deferred = {}
         @batch_count.times do
-          break if @state['finished'].size == @groups.size
+          pending = @groups.reject { |url, _| @state['finished'].include?(url) || byte_deferred.key?(url) }
+          break if pending.empty?
           if @state['batches'].size >= LIMITS['batches']
             stop_reason = 'publication_batch_count_budget'; break
           end
           @batch_start_bytes = charged
           batch = { 'started_at' => @clock.call.iso8601, 'attempted' => [] }; @state['batches'] << batch; save
-          @groups.reject { |url, _| @state['finished'].include?(url) }.take(LIMITS['publications_per_batch']).each do |url, rows|
+          pending.take(LIMITS['publications_per_batch']).each do |url, rows|
             batch['attempted'] << url; save
             reference = interpret(http, url, rows)
+            if reference['reason'] == TOTAL_BYTE_PAUSE
+              # This queue refused the reservation before transport. Remaining
+              # aggregate headroom can only shrink, but smaller requests may fit.
+              byte_deferred[url] = reference
+              next
+            end
             if PAUSES.include?(reference['reason'])
               stop_reason = reference['reason']; break
             end
@@ -229,13 +238,17 @@ module Maintenance
           stop_reason = nil if stop_reason == 'publication_batch_byte_budget'
         end
         @pending_count = @groups.size - @state['finished'].size
-        stop_reason ||= 'publication_batch_yield' if @pending_count.positive?
-        references += @groups.reject { |url, _| @state['finished'].include?(url) }.map do |url, rows|
-          rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url').merge('state' => 'incomplete', 'reason' => stop_reason)
+        if @pending_count.positive?
+          stop_reason ||= @pending_count == byte_deferred.size ? TOTAL_BYTE_PAUSE : 'publication_batch_yield'
+          references += @groups.reject { |url, _| @state['finished'].include?(url) }.map do |url, rows|
+            byte_deferred.fetch(url) do
+              rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url').merge('state' => 'incomplete', 'reason' => stop_reason)
+            end
+          end
         end
         validate
         cost = { 'state' => @pending_count.zero? ? 'exhausted' : 'paused', 'pending_publications' => @pending_count,
-          'finished_publications' => @state['finished'].size, 'batches' => @state['batches'].size, 'charged_requests' => @state['ledger'].size,
+          'finished_publications' => @state['finished'].size, 'byte_deferred_publications' => byte_deferred.size, 'batches' => @state['batches'].size, 'charged_requests' => @state['ledger'].size,
           'charged_bytes' => charged, 'base_requests' => @state['base_requests'], 'base_bytes' => @state['base_bytes'],
           'created_at' => @state['created_at'], 'limits' => LIMITS, 'checkpoint_sha256' => @state['sha256'], 'reason' => stop_reason }
         specifications.to_h do |phase, spec|

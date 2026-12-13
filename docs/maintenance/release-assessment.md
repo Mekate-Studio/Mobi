@@ -503,8 +503,11 @@ limits and is discarded after collection. Non-404 failures are not cached;
 successful sidecars still compare each phase's own artifact bytes. Later
 collections retry missing URLs. This does not renew prior advisory evidence.
 The publication queue can replace a missing/invalid sidecar with artifact bytes
-from the same configured registry. Throttling, deadlines and exhausted quotas pause work; they trigger no
-endpoint fallback or immediate retry. Retry-After state survives restart. AAR inspection has a 10-second
+from the same configured registry. When the queue's aggregate byte limit
+refuses a reservation, that publication stays pending and later requests can
+use the remaining bytes. The paired summary counts those deferrals. Throttling,
+deadlines and other quota pauses trigger no endpoint fallback or immediate retry.
+Retry-After state survives restart. AAR inspection has a 10-second
 process deadline, 4,096 entries and an 8-MiB member cap. Parsing and results retain
 the 32-MiB bound. Unsupported or deferred publications stay explicitly incomplete.
 Compact security summaries include verified input/archive coverage and receipt

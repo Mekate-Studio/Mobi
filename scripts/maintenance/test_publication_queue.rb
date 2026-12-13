@@ -118,6 +118,63 @@ module PublicationQueueTest
     end
   end
 
+  test('a large archive refusal leaves room for smaller checksums in later batches') do
+    paths = {
+      CompilerLibrariesTest.path('example/a-archive/1/a-archive-1/classes.jar') => 'nested classes',
+      CompilerLibrariesTest.path('example/b-library/1/b-library-1.jar') => 'first library',
+      CompilerLibrariesTest.path('example/c-library/1/c-library-1.jar') => 'second library'
+    }
+    specs = pair(CompilerLibrariesTest.spec(CompilerLibrariesTest.provenance(paths)))
+    groups = Maintenance::AssessmentCompilerLibraries.publications(specs)
+    archive, first, second = groups.map(&:first)
+    assert(archive.end_with?('a-archive-1.aar'))
+    bodies = groups.to_h { |url, rows| [url + '.sha256', rows.first.fetch('identity').fetch('sha256')] }
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      calls = []
+      client = http(directory, ->(url) { calls << url; bodies.fetch(url) })
+      with_limits('bytes' => 8192, 'publications_per_batch' => 1) do
+        runner = queue(directory)
+        phases = runner.collect(client, specs)
+        assert(calls == [first + '.sha256', second + '.sha256'] && runner.pending_count == 1)
+        data = MOD.read(File.join(directory, 'publication-queue.json'))
+        assert(data['ledger'].map { |entry| entry['url'] } == calls && data['finished'] == [first, second])
+        assert(data['batches'].map { |batch| batch['attempted'] } == [[archive], [first], [second]])
+        phases.each_value do |row|
+          cost = row.fetch('publication_queue')
+          assert(cost.values_at('reason', 'byte_deferred_publications', 'charged_requests', 'charged_bytes') ==
+            ['publication_total_byte_budget', 1, 2, 128])
+          assert(row['coverage']['verified_inputs'] == 2 && !row['adoption_authorized'])
+          assert(row['references'].find { |ref| ref['url'] == archive }['reason'] == 'publication_total_byte_budget')
+        end
+      end
+    end
+  end
+
+  test('a checksum fallback byte refusal preserves its charge and the later request stop') do
+    fixture(3) do |directory, specs, transport|
+      urls = Maintenance::AssessmentCompilerLibraries.publications(specs).map(&:first)
+      calls = []
+      client = http(directory, lambda do |url|
+        calls << url
+        raise Maintenance::Failure, 'provider_http_404' if url == urls.first + '.sha256'
+
+        transport.call(url)
+      end)
+      with_limits('bytes' => 8192, 'requests' => 2) do
+        phases = queue(directory).collect(client, specs)
+        assert(calls == urls.first(2).map { |url| url + '.sha256' })
+        phases.each_value do |row|
+          refs = row.fetch('references').to_h { |ref| [ref['url'], ref] }
+          assert(refs[urls[0]]['reason'] == 'publication_total_byte_budget')
+          assert(refs[urls[1]]['state'] == 'collected' && refs[urls[2]]['reason'] == 'publication_request_budget')
+          assert(row['publication_queue'].values_at('reason', 'byte_deferred_publications', 'charged_bytes') ==
+            ['publication_request_budget', 1, 4160])
+        end
+      end
+    end
+  end
+
   test('an interrupted request keeps its reservation and unfinished publication for recovery') do
     fixture(3) do |directory, specs, transport|
       calls = 0
