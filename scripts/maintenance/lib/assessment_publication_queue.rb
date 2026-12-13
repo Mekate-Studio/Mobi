@@ -10,6 +10,7 @@ module Maintenance
     LIMITS = { 'batches' => 8, 'publications_per_batch' => 32, 'batch_bytes' => 32 * 1024 * 1024,
       'requests' => 256, 'bytes' => 128 * 1024 * 1024, 'seconds' => 600 }.freeze
     TOTAL_BYTE_PAUSE = 'publication_total_byte_budget'
+    ARCHIVE_HINT_REFUSAL = 'publication_archive_size_hint_insufficient'
     PAUSES = %w[provider_request_budget provider_total_byte_budget provider_deadline provider_retry_after_active provider_http_429
       publication_request_budget publication_batch_byte_budget publication_deadline].push(TOTAL_BYTE_PAUSE).freeze
     attr_reader :pending_count, :path
@@ -73,9 +74,13 @@ module Maintenance
       request_limits = @groups.each_with_object({}) do |(url, rows), limits|
         # Historical full-body reservations keep their original charge.
         limits[url] = [AssessmentCompilerLibraries::MAX_BODY]
-        next if rows.any? { |row| row.dig('lead', 'member') }
+        if rows.any? { |row| row.dig('lead', 'member') }
+          hint = @archive_size_hints[url]
+          limits[url] << hint if hint
+          next
+        end
 
-        limits[url] << AssessmentCompilerLibraries.direct_fallback_limit(rows)
+        limits[url] << AssessmentCompilerLibraries.whole_file_limit(rows)
         limits[url + '.sha256'] = [AssessmentCompilerLibraries::MAX_CHECKSUM]
       end
       raise Failure, 'invalid_publication_request_ledger' unless ledger.is_a?(Array) && ledger.size <= LIMITS['requests'] && ledger.all? do |entry|
@@ -166,8 +171,16 @@ module Maintenance
       raise Failure, 'provider_retry_after_active' if until_time && Time.iso8601(until_time) > @clock.call
       ledger = @state.fetch('ledger')
       raise Failure, 'publication_request_budget' if ledger.size >= LIMITS['requests'] || @state['base_requests'] + ledger.size >= ASSESSMENT_REQUESTS
-      raise Failure, TOTAL_BYTE_PAUSE if charged + limit > LIMITS['bytes'] || @state['base_bytes'] + charged + limit > ASSESSMENT_BYTES
-      raise Failure, 'publication_batch_byte_budget' if charged - @batch_start_bytes + limit > LIMITS['batch_bytes']
+      used = charged
+      available = [LIMITS['bytes'], ASSESSMENT_BYTES - @state['base_bytes']].min - used
+      requested_limit = limit
+      if limit > available
+        # A captured whole AAR gives a smaller attempt only after the standard
+        # cap is refused. Its member can still match a differently sized archive.
+        limit = @archive_size_hints.fetch(url, limit)
+        raise Failure, TOTAL_BYTE_PAUSE if limit > available
+      end
+      raise Failure, 'publication_batch_byte_budget' if used - @batch_start_bytes + limit > LIMITS['batch_bytes']
       # Persist the worst-case cost before transport. A crash cannot erase an
       # issued request or give a fresh process a new quota.
       reservation = { 'url' => url, 'limit' => limit, 'charged_bytes' => limit, 'state' => 'reserved' }
@@ -181,12 +194,17 @@ module Maintenance
         save; body
       rescue Failure => error
         reservation['state'] = 'failure'
-        unless PAUSES.include?(error.message)
-          @state['responses'][url] = { 'state' => 'failure', 'retrieved_at' => @clock.call.iso8601, 'reason' => error.message }
+        reason = error.message
+        reason = ARCHIVE_HINT_REFUSAL if limit < requested_limit && reason == 'provider_response_size'
+        unless PAUSES.include?(reason)
+          @state['responses'][url] = { 'state' => 'failure', 'retrieved_at' => @clock.call.iso8601, 'reason' => reason }
         end
         backoff = http.failures.reverse.find { |row| row['url'] == url && row['retry_after'] }&.fetch('retry_after')
         @state['throttles'][host] = backoff if backoff
-        save; raise
+        save
+        raise if reason == error.message
+
+        raise Failure, reason
       end
     end
 
@@ -203,6 +221,12 @@ module Maintenance
       AssessmentCompilerPlugins.artifact_url('group' => 'example', 'name' => 'registry-validation', 'version' => '1')
       @specifications = specifications
       @groups = AssessmentCompilerLibraries.publications(specifications)
+      @archive_size_hints = @groups.filter_map do |url, rows|
+        whole_archives = rows.reject { |row| row.dig('lead', 'member') }
+        next if whole_archives.empty? || whole_archives.size == rows.size
+
+        [url, AssessmentCompilerLibraries.whole_file_limit(whole_archives)]
+      end.to_h
       @expected = @binding.merge('phase_specifications_sha256' => Maintenance.digest(specifications),
         'registry' => ENV.fetch('KOTLIN_DEFAULT_MAVEN_CENTRAL_URL', 'https://repo.maven.apache.org/maven2'))
       lock = @path + '.lock'
