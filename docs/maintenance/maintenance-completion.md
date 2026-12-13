@@ -87,6 +87,10 @@ provider budget. Wider SDK, invocation-time byte and security coverage remain
 open. The compiler report records the publisher match separately from Maven
 coverage. See the
 [SDK compiler input evidence](evidence/2026-12-13-sdk-compiler-input-binding.md).
+The owned Android jobs also sample the selected SDK JAR at their endpoints
+and check that every selected compiler span fits inside one command window.
+The report preserves the exact-read gap. See the
+[Android SDK command-window evidence](evidence/2026-12-13-sdk-command-windows.md).
 
 ## MNT-03
 

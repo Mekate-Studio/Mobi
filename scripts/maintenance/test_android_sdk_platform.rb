@@ -50,7 +50,7 @@ module AndroidSDKPlatformTest
     XML
   end
 
-  def fixture(root, candidate_jar: JAR, candidate_properties: PROPERTIES, candidate_role: 'classpath', candidate_status: 'passed', include_other_sdk: false)
+  def fixture(root, candidate_jar: JAR, candidate_properties: PROPERTIES, candidate_role: 'classpath', candidate_status: 'passed', include_other_sdk: false, baseline_stability: nil)
     directory = File.dirname(File.join(root, PATH))
     refs = {}
     VERIFY::PHASES.each do |phase|
@@ -65,6 +65,9 @@ module AndroidSDKPlatformTest
           'span_id' => phase == 'baseline' ? '1' * 16 : '2' * 16, 'library_inputs' => refs_for_call }],
         'inputs' => paths.to_h { |path| [path, { 'state' => 'fingerprinted', 'identity' => identity }] } },
         'sdk-inputs.json' => { "#{VERIFY::PLATFORM}/source.properties" => Digest::SHA256.hexdigest(properties) } }
+      if phase == 'baseline' && baseline_stability
+        files.fetch('compiler-classpaths.json')['android_sdk_command_stability'] = baseline_stability
+      end
       FileUtils.mkdir_p(File.join(directory, prefix))
       files.each do |name, payload|
         path = File.join(directory, prefix + name)
@@ -190,9 +193,59 @@ module AndroidSDKPlatformTest
     assert(altered.dig('baseline', 'reason') == 'sdk_platform_capture_digest_mismatch', 'changed SDK digest was accepted')
   end
 
-  def compiler_binding_refusals(root, body)
+  def command_windows(root)
+    sdk = File.join(root, 'sdk')
+    path = File.join(sdk, VERIFY::PLATFORM, 'android.jar')
+    FileUtils.mkdir_p(File.dirname(path))
+    assert(!VERIFY.command_sample(sdk), 'missing SDK JAR was sampled')
+    File.binwrite(path, JAR)
+    sample = VERIFY.command_sample(sdk)
+    assert(sample == VERIFY.command_sample(sdk), 'stable JAR identity changed between samples')
+    File.binwrite(path + '.new', JAR)
+    File.rename(path + '.new', path)
+    replacement = VERIFY.command_sample(sdk)
+    assert(replacement['identity'] == sample['identity'] && replacement['stat_sha256'] != sample['stat_sha256'],
+      'same-content replacement was invisible to the endpoint sample')
+    File.rename(path, path + '.new')
+    File.symlink(path + '.new', path)
+    assert(!VERIFY.command_sample(sdk), 'symlinked SDK JAR was sampled')
+    File.unlink(path)
+    File.rename(path + '.new', path)
+
+    span = BuildInputsTest.span('android-app', 'android').merge('spanId' => '1' * 16, 'traceId' => '3' * 32,
+      'startTimeUnixNano' => '150', 'endTimeUnixNano' => '175')
+    args = span.fetch('attributes').find { |attribute| attribute['key'] == 'compiler-args' }
+    args.dig('value', 'arrayValue', 'values').concat(%w[-classpath].push(VERIFY::SELECTED_JAR).map { |arg| { 'stringValue' => arg } })
+    traces = [{ 'source' => 'build/logs/telemetry/kotlin_cli_traces.jsonl', 'raw_sha256' => 'c' * 64,
+      'payloads' => [{ 'resourceSpans' => [{ 'scopeSpans' => [{ 'spans' => [span] }] }] }] }]
+    capture = Maintenance::AssessmentClasspaths.capture(traces, { 'android-app' => { 'settings@android' => {} } },
+      { '{sdk}' => sdk }, compiler_version: '2.4.10')
+    windows = { 'android-test' => { 'before' => replacement, 'after' => replacement, 'start_ns' => 100, 'end_ns' => 200 },
+      'android-build-debug' => { 'before' => replacement, 'after' => replacement, 'start_ns' => 300, 'end_ns' => 400 } }
+    binding = ->(compiled, raw, bounds) { VERIFY.command_stability(compiled, raw, bounds, compiler_version: '2.4.10') }
+    stable = binding.call(capture, traces, windows)
+    assert(stable['state'] == VERIFY::WINDOW_OBSERVED &&
+      stable.dig('windows', 'android-test', 'selected_spans') == ['1' * 16] &&
+      stable.dig('windows', 'android-build-debug', 'selected_spans') == [], 'did not bind the exact window to the selected span')
+
+    assert(binding.call(capture, traces, nil)['state'] == 'unproven', 'missing windows were accepted')
+    changed = windows.merge('android-test' => windows.fetch('android-test').merge('after' => sample))
+    assert(binding.call(capture, traces, changed)['state'] == 'unproven', 'changed endpoint was accepted')
+    overlap = windows.merge('android-test' => windows.fetch('android-test').merge('end_ns' => 325))
+    assert(binding.call(capture, traces, overlap)['state'] == 'unproven', 'overlapping command windows were accepted')
+    outside = windows.merge('android-test' => windows.fetch('android-test').merge('end_ns' => 160))
+    assert(binding.call(capture, traces, outside)['reason'] == 'sdk_platform_window_span_not_enclosed', 'span outside the window was accepted')
+    duplicate = traces + traces
+    duplicate_capture = capture.merge('traces_sha256' => Maintenance.digest(duplicate))
+    assert(binding.call(duplicate_capture, duplicate, windows)['reason'] == 'sdk_platform_window_span_binding_unavailable', 'duplicate span was accepted')
+    assert(binding.call(capture, duplicate, windows)['state'] == 'unproven', 'changed trace was accepted')
+    stable
+  end
+
+  def compiler_binding_refusals(root, body, baseline_stability)
+
     specs = {}
-    captures = native_captures(root, fixture(root)) do |phase, _evidence, classpaths|
+    captures = native_captures(root, fixture(root, baseline_stability: baseline_stability)) do |phase, _evidence, classpaths|
       specs[phase] = library_spec(classpaths)
     end
     client = Maintenance::AssessmentHTTP.new(root, transport: ->(url) { { VERIFY::CATALOG => catalog(body), URL => body }.fetch(url) })
@@ -200,8 +253,14 @@ module AndroidSDKPlatformTest
     unbound = LIBRARIES.bind(specs.fetch('baseline'), [])
     assert(unbound['gaps'].include?(VERIFY::PUBLISHER_GAP) && !unbound['gaps'].include?('unsupported_library_cache_layout'),
       'exact selected SDK input was classified as a Maven cache failure')
-    assert(LIBRARIES.with_android_sdk_proof(unbound, proof, phase: 'baseline').dig('coverage', 'android_sdk_platform_publisher_matches') == 1,
-      'exact SDK input did not bind')
+    bound = LIBRARIES.with_android_sdk_proof(unbound, proof, phase: 'baseline')
+    assert(bound.dig('coverage', 'android_sdk_platform_publisher_matches') == 1 &&
+      bound.dig('coverage', 'android_sdk_platform_window_spans') == 1 && bound['gaps'].include?(VERIFY::TIMING_GAP),
+      'command window coverage lost the SDK match or claimed exact reads')
+    candidate = LIBRARIES.with_android_sdk_proof(LIBRARIES.bind(specs.fetch('candidate'), []), proof, phase: 'candidate')
+    assert(candidate.dig('coverage', 'android_sdk_platform_publisher_matches') == 1 &&
+      candidate.dig('coverage', 'android_sdk_platform_window_spans') == 0,
+      'older packet lost its separate publisher match or gained window coverage')
     controls = [
       ->(data) { data['selected_path'] = OTHER_SDK },
       ->(data) { data['package'] = 'platforms;android-36.0' },
@@ -224,7 +283,7 @@ module AndroidSDKPlatformTest
     Dir.mktmpdir do |directory|
       root = File.realpath(directory)
       paired_security(root, body)
-      compiler_binding_refusals(root, body)
+      compiler_binding_refusals(root, body, command_windows(root))
       refs = fixture(root)
       result, requests = verify(root, body)
       assert(result['state'] == VERIFY::MATCHED && requests == [VERIFY::CATALOG, URL], 'bounded publisher match failed')

@@ -208,10 +208,17 @@ module Maintenance
       reference = AssessmentAndroidSDKPlatform.compiler_reference(input, result['capture_sha256'], proof, phase: phase)
       return result unless reference
 
+      stability = reference.fetch('command_stability')
+      span_count = if stability['state'] == AssessmentAndroidSDKPlatform::WINDOW_OBSERVED
+                     stability.fetch('windows').values.sum { |window| window.fetch('selected_spans').size }
+                   else
+                     0
+                   end
       match = input.reject { |key, _| key == 'reason' }.merge('state' => AssessmentAndroidSDKPlatform::BOUND_INPUT, 'publisher_reference' => reference)
       result.merge('bindings' => bindings.map { |binding| binding.equal?(input) ? match : binding },
         'gaps' => (result.fetch('gaps') - [AssessmentAndroidSDKPlatform::PUBLISHER_GAP] + [AssessmentAndroidSDKPlatform::TIMING_GAP]).uniq.sort,
-        'coverage' => result.fetch('coverage').merge('android_sdk_platform_publisher_matches' => 1))
+        'coverage' => result.fetch('coverage').merge('android_sdk_platform_publisher_matches' => 1,
+          'android_sdk_platform_window_spans' => span_count))
     end
 
     def bind(spec, references)
@@ -272,7 +279,7 @@ module Maintenance
           'local_klib_producer_observations' => bindings.count { |row| row['state'] == 'selected_local_klib_producer_observed' },
           'android_resource_task_observations' => bindings.count { |row| row['state'] == 'selected_android_resource_task_output_observed' },
           'android_output_directory_producer_observations' => bindings.count { |row| row['state'] == 'selected_android_output_directory_producer_observed' },
-          'android_sdk_platform_publisher_matches' => 0,
+          'android_sdk_platform_publisher_matches' => 0, 'android_sdk_platform_window_spans' => 0,
           'verified_inputs' => bindings.count { |row| row['verified'] }, 'verified_archive_matches' => archives.count { |row| row['publication_state'] == 'published_library_archive_bytes_match' } },
         'selected_classpath_proven' => false, 'adoption_authorized' => false, 'retirement_authorized' => false }
       raise Failure, 'compiler_library_output_limit' if JSON.generate(result).bytesize > AssessmentClasspaths::MAX_TEXT

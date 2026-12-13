@@ -146,7 +146,7 @@ module Maintenance
           Dir.each_child(file) { |name| visit.call(File.join(file, name), relative.empty? ? name : relative + '/' + name, depth + 1) }
         elsif File.file?(file)
           size = File.size(file)
-          raise Failure, 'compiler_input_file_size_limit' if size > MAX_FILE
+          raise Failure, 'compiler_input_file_size_limit' if size > budget.fetch('max_file', MAX_FILE)
           raise Failure, 'compiler_input_byte_limit' if budget['bytes'] + size > MAX_BYTES
           budget['bytes'] += size; bytes += size
           sha = Digest::SHA256.new

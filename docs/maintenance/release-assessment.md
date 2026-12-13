@@ -445,7 +445,13 @@ the requests and bytes charged to this check. Provider budget refusals and
 missing or different captures stay visible. The compiler library report binds
 the archive member to the exact selected SDK path, phase capture, SHA-256 and
 length. It reports a separate SDK publisher match alongside Maven coverage.
-A match leaves exact compiler invocation-time reads unproven.
+For new native assessments, the compiler-input report also shows whether the
+private SDK JAR matched at the endpoints of both Android validation jobs and
+how many selected Kotlin spans those windows enclosed. Each job takes at most
+two 64 MiB samples with a three-second fingerprint budget per sample. Missing
+or changed samples leave this coverage unproven. Retained publisher matches
+still apply to their separately validated captures. Exact invocation-time
+reads remain unproven.
 
 For a retained report with one passing native baseline/candidate pair, the
 targeted Android SDK verifier matches the Android 37.0 platform's selected

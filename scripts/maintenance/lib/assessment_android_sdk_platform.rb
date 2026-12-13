@@ -18,6 +18,9 @@ module Maintenance
     PROPERTIES_LIMIT = 16 * 1024
     EVIDENCE_LIMIT = 8 * 1024 * 1024
     PHASES = %w[baseline candidate].freeze
+    ANDROID_COMMANDS = %w[android-test android-build-debug].freeze
+    SAMPLE_SECONDS = 3
+    WINDOW_OBSERVED = 'sdk_jar_stable_at_android_command_endpoints'
     MATCHED = 'android_sdk_platform_artifact_verified'
     SELECTED_INPUT = 'selected_android_sdk_platform_input'
     BOUND_INPUT = 'android_sdk_platform_publisher_bytes_match'
@@ -101,6 +104,10 @@ module Maintenance
       proof
     end
 
+    def selected_calls(calls)
+      calls.select { |call| call.fetch('library_inputs').any? { |input| input['path'] == SELECTED_JAR } }
+    end
+
     def selected_compiler_input?(path, invocations)
       return false unless path == SELECTED_JAR
 
@@ -112,6 +119,91 @@ module Maintenance
         invocation.values_at('producer', 'platform', 'input_gaps') == ['kotlin-compilation', 'android', []] &&
           refs.all? { |input| input['role'] == 'classpath' }
       end
+    end
+
+    def command_sample(sdk)
+      roots = { '{sdk}' => sdk }
+      path = AssessmentClasspaths.safe_path(SELECTED_JAR, roots)
+      signature = AssessmentClasspaths.signature(path)
+      return unless File.file?(path)
+
+      budget = { 'deadline' => Process.clock_gettime(Process::CLOCK_MONOTONIC) + SAMPLE_SECONDS,
+        'bytes' => 0, 'entries' => 0, 'max_file' => JAR_LIMIT }
+      result = AssessmentClasspaths.fingerprint(SELECTED_JAR, roots, budget)
+      identity = result['identity']
+      return unless identity && identity['kind'] == 'file' && identity['bytes'].positive? &&
+        AssessmentClasspaths.safe_path(SELECTED_JAR, roots) == path && AssessmentClasspaths.signature(path) == signature
+
+      { 'identity' => identity, 'stat_sha256' => Maintenance.digest(signature.map(&:to_s)) }
+    rescue Failure, SystemCallError
+      nil
+    end
+
+    def command_stability(capture, traces, windows, compiler_version:)
+      incomplete = { 'state' => 'unproven' }
+      calls = capture.fetch('invocations')
+      identity = capture.dig('inputs', SELECTED_JAR, 'identity')
+      unless identity && selected_compiler_input?(SELECTED_JAR, calls) && capture['traces_sha256'] == Maintenance.digest(traces)
+        return incomplete.merge('reason' => 'sdk_platform_window_selection_unavailable')
+      end
+      stable_endpoints = windows&.keys&.sort == ANDROID_COMMANDS.sort && windows.values.all? do |window|
+        window['before'] && window['before'] == window['after'] && window.dig('before', 'identity') == identity &&
+          window.fetch('start_ns') < window.fetch('end_ns')
+      end
+      return incomplete.merge('reason' => 'sdk_platform_window_endpoint_missing_or_changed') unless stable_endpoints
+      test, build = ANDROID_COMMANDS.map { |name| windows.fetch(name) }
+      unless test.fetch('end_ns') <= build.fetch('start_ns') && test.fetch('before') == build.fetch('before')
+        return incomplete.merge('reason' => 'sdk_platform_window_overlap_or_replacement')
+      end
+
+      timed_calls = BuildInputs.invocations(traces, compiler_version: compiler_version, include_timing: true).group_by { |call| call.fetch('span_id') }
+      observations = ANDROID_COMMANDS.to_h { |name| [name, []] }
+      selected_calls(calls).each do |call|
+        candidates = timed_calls.fetch(call.fetch('span_id'), [])
+        timed = candidates.first
+        unless candidates.one? && call['span_id'].to_s.match?(/\A(?!0{16}\z)[a-f0-9]{16}\z/) &&
+          timed['trace_id'].to_s.match?(/\A(?!0{32}\z)[a-f0-9]{32}\z/) &&
+          timed.values_at('producer', 'module', 'arguments_sha256') == call.values_at('producer', 'module', 'arguments_sha256')
+          return incomplete.merge('reason' => 'sdk_platform_window_span_binding_unavailable')
+        end
+        times = timed.values_at('span_start_ns', 'span_end_ns').map(&:to_s)
+        unless times.all? { |time| time.match?(/\A[1-9]\d{0,19}\z/) }
+          return incomplete.merge('reason' => 'sdk_platform_window_span_timing_unavailable')
+        end
+        start_ns, end_ns = times.map(&:to_i)
+        matches = windows.select { |_name, window| window.fetch('start_ns') <= start_ns && start_ns < end_ns && end_ns <= window.fetch('end_ns') }
+        return incomplete.merge('reason' => 'sdk_platform_window_span_not_enclosed') unless matches.one?
+
+        observations.fetch(matches.keys.first) << call.fetch('span_id')
+      end
+      { 'state' => WINDOW_OBSERVED, 'sample' => test.fetch('before'),
+        'windows' => windows.to_h do |name, window|
+          [name, window.slice('start_ns', 'end_ns').merge('selected_spans' => observations.fetch(name).sort)]
+        end }
+    rescue Failure, KeyError, TypeError, NoMethodError
+      incomplete.merge('reason' => 'sdk_platform_window_capture_unavailable')
+    end
+
+    def retained_command_stability(classpaths, jar)
+      stability = classpaths['android_sdk_command_stability']
+      return { 'state' => 'unproven', 'reason' => 'sdk_platform_windows_not_retained' } unless stability
+      if stability['state'] == 'unproven' && stability['reason'].to_s.match?(/\Asdk_platform_window_[a-z_]{1,60}\z/)
+        return stability.slice('state', 'reason')
+      end
+
+      windows = stability.fetch('windows')
+      spans = selected_calls(classpaths.fetch('invocations')).map { |call| call.fetch('span_id') }.sort
+      if stability['state'] == WINDOW_OBSERVED && stability.dig('sample', 'identity') == jar &&
+        AssessmentPacket::SHA.match?(stability.dig('sample', 'stat_sha256').to_s) && windows.keys.sort == ANDROID_COMMANDS.sort &&
+        windows.values.all? { |window| window.values_at('start_ns', 'end_ns').all?(Integer) && window['start_ns'].positive? && window['start_ns'] < window['end_ns'] } &&
+        windows.dig('android-test', 'end_ns') <= windows.dig('android-build-debug', 'start_ns') &&
+        windows.values.flat_map { |window| window.fetch('selected_spans') }.sort == spans && !spans.empty? && spans.uniq == spans
+        return stability
+      end
+
+      { 'state' => 'unproven', 'reason' => 'sdk_platform_window_receipt_invalid' }
+    rescue KeyError, TypeError, NoMethodError, ArgumentError
+      { 'state' => 'unproven', 'reason' => 'sdk_platform_window_receipt_invalid' }
     end
 
     def compiler_reference(input, capture_sha256, proof, phase:)
@@ -136,7 +228,8 @@ module Maintenance
         AssessmentPacket::SHA.match?(receipts.first['sha256'].to_s)
 
       { 'authority' => 'android_sdk_platform_archive_member', 'archive_url' => archive['url'],
-        'archive_sha256' => receipts.first['sha256'], 'proof_sha256' => Maintenance.digest(proof), 'classpath_sha256' => capture_sha256 }
+        'archive_sha256' => receipts.first['sha256'], 'proof_sha256' => Maintenance.digest(proof), 'classpath_sha256' => capture_sha256,
+        'command_stability' => selected.fetch('command_stability', { 'state' => 'unproven', 'reason' => 'sdk_platform_windows_not_retained' }) }
     rescue KeyError, TypeError, NoMethodError, ArgumentError, URI::InvalidURIError
       nil
     end
@@ -210,6 +303,7 @@ module Maintenance
 
       { 'state' => 'captured', 'jar' => jar.slice('sha256', 'bytes'), 'source_properties_sha256' => properties,
         'timing' => classpaths['timing'], 'classpath_sha256' => Maintenance.digest(classpaths),
+        'command_stability' => retained_command_stability(classpaths, jar),
         'capture_sha256' => refs.slice(prefix + 'compiler-classpaths.json', prefix + 'sdk-inputs.json') }
     end
 

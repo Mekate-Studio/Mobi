@@ -29,6 +29,19 @@ module Maintenance
       end
     end
 
+    def command(name, argv)
+      sdk = @env['ANDROID_SDK_ROOT']
+      return super unless @native && sdk && AssessmentAndroidSDKPlatform::ANDROID_COMMANDS.include?(name)
+
+      before = AssessmentAndroidSDKPlatform.command_sample(sdk)
+      start_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
+      text = super
+      end_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
+      after = AssessmentAndroidSDKPlatform.command_sample(sdk)
+      (@sdk_command_windows ||= {})[name] = { 'before' => before, 'after' => after, 'start_ns' => start_ns, 'end_ns' => end_ns }
+      text
+    end
+
     def classify_command(name, text, code)
       # These qualify the harness and its historical fixtures, not the changed
       # library's runtime behavior. A broken prerequisite is inconclusive.
@@ -130,6 +143,8 @@ module Maintenance
         write_evidence(name, JSON.parse(File.read(File.join(@control, name + '.json'))))
       end
       classpaths = AssessmentClasspaths.capture(traces, settings, { '{work}' => @work, '{cache}' => @cache, '{home}' => @env.fetch('HOME') }.merge(extra), compiler_version: versions.first)
+      classpaths['android_sdk_command_stability'] = AssessmentAndroidSDKPlatform.command_stability(classpaths, traces,
+        @sdk_command_windows, compiler_version: versions.first)
       write_evidence('compiler-classpaths', classpaths)
       { 'state' => 'collected', 'compiler_version' => versions.first, 'toolchain_version' => @version,
         'effective_settings' => settings, 'effective_settings_sha256' => Maintenance.digest(settings),
