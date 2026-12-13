@@ -347,6 +347,11 @@ module Maintenance
           detail = sdk_platform['reason'] ? " (#{sdk_platform['reason']})" : ''
           lines << "- Android SDK platform publication: #{phases.join(', ')}#{detail}; #{cost.fetch('requests')} requests, #{cost.fetch('charged_bytes')} charged bytes."
         end
+        queue = row.dig('stages', 'security', 'advisories', 'baseline', 'compiler_library_ownership', 'publication_queue')
+        if queue
+          lines << "- Library publications: #{queue.fetch('finished_publications')} processed, #{queue.fetch('pending_publications')} pending, " +
+            "with #{queue.fetch('byte_deferred_publications')} explicitly deferred by the aggregate byte limit."
+        end
         membership = row.dig('stages', 'impact', 'selected_service_membership')
         if membership
           phases = membership.fetch('phases').map { |phase, value| phase + ' ' + value.fetch('state') }

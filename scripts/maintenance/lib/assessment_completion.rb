@@ -13,7 +13,7 @@ module Maintenance
       non_jar_downloaded_artifact_owner_provenance_unassigned
       selected_build_owner_classpaths_unproven selected_maven_owner_unassigned unassigned_archive_metadata
       unsupported_library_cache_layout unsupported_library_classifier_or_member unverified_maven_reference_bytes].freeze
-    PROVIDER_GAPS = %w[maven_reference_budget archive_references_deferred_for_publications pagination_incomplete].freeze
+    PROVIDER_GAPS = %w[maven_reference_budget archive_references_deferred_for_publications pagination_incomplete publication_total_byte_budget].freeze
     PHASES = %w[baseline candidate].freeze
     module_function
 

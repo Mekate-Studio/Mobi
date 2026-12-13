@@ -101,6 +101,12 @@ Next cohesive increment: combine selected ownership coverage and provider
 completion into a source-bound paired result, showing actual request/time/storage
 cost. Do not silently raise limits or discard unresolved inputs to claim success.
 
+An aggregate byte refusal now leaves that publication pending while smaller
+ones continue within the existing queue bounds. The offline replay recovered
+43 additional checksum matches per phase. Fresh provider and selected-input
+coverage remain open. See the
+[queue replay evidence](evidence/2026-12-13-publication-queue-byte-deferrals.md).
+
 ## MNT-04
 
 **Approval-to-adoption handoff.** The generic assessment-to-approved-patch handoff
