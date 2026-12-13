@@ -120,6 +120,15 @@ module Maintenance
       [largest, MAX_BODY].min
     end
 
+    def checksum(body, url)
+      match = body.strip.match(/\A([0-9a-fA-F]{64})(?:[ \t]+(\*?[A-Za-z0-9_.+\-]+))?\z/)
+      unless match && (!match[2] || match[2].delete_prefix('*') == url.split('/').last)
+        raise Failure, 'compiler_library_sha256_unavailable'
+      end
+
+      match[1].downcase
+    end
+
     def reference(http, url, rows, fetch:, artifact_fallback: false)
       root = rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url')
       members = rows.filter_map { |row| row.dig('lead', 'member') }.uniq.sort
@@ -128,12 +137,7 @@ module Maintenance
       request_url = needs_member ? url : url + '.sha256'
       begin
         body = fetch.call(request_url, needs_member ? MAX_BODY : MAX_CHECKSUM)
-        unless needs_member
-          checksum = body.strip.match(/\A([0-9a-fA-F]{64})(?:[ \t]+(\*?[A-Za-z0-9_.+\-]+))?\z/)
-          unless checksum && (!checksum[2] || checksum[2].delete_prefix('*') == url.split('/').last)
-            raise Failure, 'compiler_library_sha256_unavailable'
-          end
-        end
+        checksum = checksum(body, url) unless needs_member
       rescue Failure => error
         # A missing checksum can be replaced by the artifact at this exact
         # registry. Throttling/deadline/budget failures never trigger a retry.
@@ -147,7 +151,7 @@ module Maintenance
       sha = Digest::SHA256.hexdigest(body)
       receipt = http.receipts.find { |row| row['url'] == request_url && row['sha256'] == sha && row['bytes'] == body.bytesize && row['request_sha256'] == Maintenance.digest(nil) }
       raise Failure, 'compiler_library_reference_receipt_missing' unless receipt
-      identity = full_body ? { 'sha256' => sha, 'bytes' => body.bytesize } : { 'sha256' => checksum[1].downcase }
+      identity = full_body ? { 'sha256' => sha, 'bytes' => body.bytesize } : { 'sha256' => checksum }
       result = root.merge('state' => 'collected', 'authority' => full_body ? 'published_artifact_bytes' : 'published_sha256_sidecar',
         'request_url' => request_url, 'retrieved_at' => receipt.fetch('retrieved_at'), 'receipt_sha256' => Maintenance.digest(receipt), 'identity' => identity)
       if needs_member

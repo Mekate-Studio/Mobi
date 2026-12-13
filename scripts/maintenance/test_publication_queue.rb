@@ -48,6 +48,125 @@ module PublicationQueueTest
     data['sha256'] = Maintenance.digest(data.reject { |key, _| key == 'sha256' }); Maintenance::RunStore.atomic(path, data)
   end
 
+  def self.checksum_packet(root, specs, transport)
+    run = 'a' * 32
+    output = File.join(root, '.maintenance', 'release-assessments', run)
+    evidence = File.join(output, 'evidence')
+    FileUtils.mkdir_p(evidence)
+    publisher = http(evidence, transport)
+    Maintenance::AssessmentCompilerLibraries.publications(specs).each do |url, _rows|
+      publisher.get(url + '.sha256', json: false)
+    end
+    policy = 'b' * 64
+    report = { 'schema' => 1, 'kind' => 'local_release_assessment', 'run_id' => run, 'policy_sha256' => policy,
+      'operation_state' => 'assessment_packet_recorded', 'provider_evidence' => publisher.receipts,
+      'adoption_authorized' => false, 'retirement_authorized' => false, 'pr_creation_authorized' => false }
+    yield report, evidence if block_given?
+    report['packet_sha256'] = Maintenance.digest(report)
+    file = File.join(output, 'report.json')
+    Maintenance::RunStore.atomic(file, report)
+    cache = Maintenance::AssessmentPublicationChecksumCache.new(root, policy_sha256: policy)
+    cache.remember(output, report)
+    [cache, report, file]
+  end
+
+  test('fresh checksums verify both phases before request limits and recover with their original packet') do
+    fixture(2) do |directory, specs, transport|
+      cache, report, report_path = checksum_packet(directory, specs, transport)
+      result = nil
+      with_limits('requests' => 0) do
+        runner = queue(directory, checksum_cache: cache)
+        client = http(directory, ->(_url) { raise 'unexpected provider request' })
+        result = runner.collect(client, specs)
+        assert(client.requests.zero? && client.charged_bytes.zero? && client.receipts.size == 2)
+        assert(result.values.all? { |row| row.dig('coverage', 'verified_inputs') == 2 &&
+          row.dig('publication_queue', 'retained_checksum_publications') == 2 &&
+          row.dig('publication_queue', 'batches').zero? && !row['adoption_authorized'] })
+        original_times = report.fetch('provider_evidence').map { |receipt| receipt.fetch('retrieved_at') }.sort
+        assert(client.receipts.map { |receipt| receipt['retrieved_at'] }.sort == original_times)
+        assert(client.receipts.all? { |receipt| receipt['retained_from_packet_sha256'] == report['packet_sha256'] })
+        checkpoint = MOD.read(runner.path)
+        assert(checkpoint['ledger'].empty? && checkpoint.dig('retained_checksum_origin', 'packet_sha256') == report['packet_sha256'])
+        bodies = client.receipts.map { |receipt| File.join(directory, receipt.fetch('sha256') + '.body') }
+        assert(bodies.all? { |body| File.file?(body) })
+
+        File.unlink(File.join(directory, '.maintenance', Maintenance::AssessmentPublicationChecksumCache::POINTER))
+        resumed = queue(directory, checksum_cache: cache)
+        offline = http(directory, ->(_url) { raise 'unexpected provider request' })
+        assert(resumed.collect(offline, specs) == result && offline.requests.zero?)
+        body = File.binread(bodies.first)
+        File.binwrite(bodies.first, 'tampered current copy')
+        reject('publication_body_changed') { resumed.collect(offline, specs) }
+        File.binwrite(bodies.first, body)
+        File.binwrite(report_path, '{}')
+        reject('publication_retained_checksum_source_changed') { resumed.collect(offline, specs) }
+      end
+    end
+  end
+
+  test('invalid retained checksums use the ordinary acquisition path') do
+    %w[stale future body_conflict selected_mismatch bad_body bad_policy origin_changed].each do |control|
+      fixture(1) do |directory, specs, transport|
+        clock = Time.now.utc
+        cache, _report, report_path = checksum_packet(directory, specs, transport) do |report, evidence|
+          receipt = report.fetch('provider_evidence').first
+          case control
+          when 'stale' then receipt['retrieved_at'] = (clock - 86_401).iso8601
+          when 'future' then receipt['retrieved_at'] = (clock + 60).iso8601
+          when 'body_conflict' then report['provider_evidence'] << receipt.dup
+          when 'selected_mismatch'
+            checksum = Digest::SHA256.hexdigest('different compiled input')
+            receipt['sha256'] = Digest::SHA256.hexdigest(checksum)
+            File.binwrite(File.join(evidence, receipt.fetch('sha256') + '.body'), checksum)
+          when 'bad_body' then File.binwrite(File.join(evidence, receipt.fetch('sha256') + '.body'), 'tampered')
+          end
+        end
+        if control == 'bad_policy'
+          cache = Maintenance::AssessmentPublicationChecksumCache.new(directory, policy_sha256: 'c' * 64)
+        elsif control == 'origin_changed'
+          File.binwrite(report_path, '{}')
+        end
+        client = http(directory, transport)
+        result = queue(directory, checksum_cache: cache).collect(client, specs)
+        assert(client.requests == 1 && result['baseline'].dig('coverage', 'verified_inputs') == 1)
+        assert(result['baseline'].dig('publication_queue', 'retained_checksum_publications').zero? &&
+          client.receipts.none? { |receipt| receipt['retained_from_packet_sha256'] })
+      end
+    end
+  end
+
+  test('retained checksum admission is bounded independently of network reservations') do
+    cap = Maintenance::AssessmentPublicationChecksumCache::MAX_SIDECARS
+    fixture(cap + 1) do |directory, specs, transport|
+      cache, = checksum_packet(directory, specs, transport)
+      client = http(directory, ->(_url) { raise 'unexpected provider request' })
+      with_limits('requests' => 0) do
+        result = queue(directory, checksum_cache: cache).collect(client, specs)['baseline']
+        assert(client.requests.zero? && client.receipts.size == cap)
+        assert(result['publication_queue'].values_at('retained_checksum_publications', 'pending_publications') == [cap, 1])
+      end
+    end
+  end
+
+  test('a retained whole AAR checksum cannot satisfy a selected archive member') do
+    whole_path = CompilerLibrariesTest.path('example/mixed/1/mixed-1.aar')
+    member_path = CompilerLibrariesTest.path('example/mixed/1/mixed-1/classes.jar')
+    member = 'classes'
+    archive = CompilerLibrariesTest.aar([['classes.jar', member]])
+    whole = pair(CompilerLibrariesTest.spec(CompilerLibrariesTest.provenance(whole_path => archive)))
+    mixed = pair(CompilerLibrariesTest.spec(CompilerLibrariesTest.provenance(whole_path => archive, member_path => member)))
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      cache, = checksum_packet(directory, whole, ->(_url) { Digest::SHA256.hexdigest(archive) })
+      calls = []
+      client = http(directory, ->(url) { calls << url; archive })
+      phases = queue(directory, checksum_cache: cache).collect(client, mixed)
+      assert(calls.size == 1 && calls.first.end_with?('mixed-1.aar'))
+      assert(phases.values.all? { |row| row.dig('coverage', 'verified_inputs') == 2 &&
+        row.dig('publication_queue', 'retained_checksum_publications').zero? })
+    end
+  end
+
   test('HTTP per-response aggregate and cached limits preserve bounded reservations') do
     Dir.mktmpdir do |directory|
       client = Maintenance::AssessmentHTTP.new(directory, transport: ->(_url) { 'hello' }, max_total_bytes: 10)

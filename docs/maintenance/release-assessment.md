@@ -93,6 +93,15 @@ same exact URL, checksum parser and receipt checks apply. An oversized
 compact response stays pending and retains its charged reservation. Other
 eligible publications continue within the original request and byte limits.
 
+The local queue can reuse up to 128 whole-file checksum responses from one
+prior sealed assessment in the same checkout. Reuse requires the exact
+selected publication URL, the current evidence policy, a matching body
+digest and selected fingerprints, and the original retrieval time within
+the freshness window. The queue retains the source packet reference, counts
+reuse separately, and uses the existing bounded acquisition for misses.
+Recovery rechecks the original packet. Maven archive members and advisory
+data retain their existing collection paths.
+
 The first command prints decision counts, the qualified candidate and the ignored report directory.
 Read `summary.md` for decisions and blockers. `report.json` binds source, policy,
 candidate patch, provider receipts, applicability, constraints, native results,

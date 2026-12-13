@@ -132,6 +132,11 @@ paired replay from 223 to 227 verified inputs per phase. It left 38 pending
 publications at the existing request ceiling. See the
 [compact checksum replay](evidence/2026-12-13-compact-publication-checksums.md).
 
+The local queue can also reuse fresh whole-file checksum receipts from one
+prior sealed assessment. The retained replay verified 77 inputs in each
+phase within the receipts' original validity window and refused them at the
+later checkpoint. See the [fresh checksum reuse evidence](evidence/2026-12-14-fresh-publication-checksums.md).
+
 ## MNT-04
 
 **Approval-to-adoption handoff.** The generic assessment-to-approved-patch handoff
