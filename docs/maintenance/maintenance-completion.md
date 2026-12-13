@@ -75,6 +75,11 @@ The adopted Android Debug capture matched the selected resource JAR to its
 executed delegated task. Its invocation-time bytes still need evidence. See the
 [selected Android R.jar evidence](evidence/2026-12-12-selected-android-r-jar.md).
 
+The retained Kotlin captures also bind all six selected Android compiler
+output directories per phase to their executed compile tasks. Post-build
+fingerprints and invocation-time byte limits remain explicit. See the
+[Android directory producer evidence](evidence/2026-12-13-android-output-directory-producers.md).
+
 The selected Android 37.0 SDK JAR and platform properties matched Google's
 published revision 2 archive in both retained Kotlin phases. New assessment
 packets collect the same proof with phase attribution under their existing

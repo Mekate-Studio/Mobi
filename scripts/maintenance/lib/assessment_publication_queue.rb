@@ -120,7 +120,7 @@ module Maintenance
       raise Failure, 'publication_resume_source_changed' unless current.all? { |key, value| binding[key] == value }
       verify_file = lambda do |reference|
         file = reference.fetch('file')
-        raise Failure, 'unsafe_publication_qualification_reference' unless file.match?(%r{\A\.maintenance/runs-release-assessment/[0-9a-f]{32}(?:\.result\.json|/steps/(?:baseline|candidate)-toolchain-mobile/assessment-provenance\.json)\z})
+        raise Failure, 'unsafe_publication_qualification_reference' unless file.match?(%r{\A\.maintenance/runs-release-assessment/[0-9a-f]{32}(?:\.result\.json|/steps/(?:baseline|candidate)-toolchain-mobile/(?:assessment-provenance|compiler-traces)\.json)\z})
         full = File.join(root, file)
         raise Failure, 'publication_qualification_changed' unless File.file?(full) && !File.symlink?(full) && File.realpath(full) == full && File.size(full) <= AssessmentClasspaths::MAX_TEXT && Maintenance.file_sha(full) == reference.fetch('sha256')
         JSON.parse(File.read(full))
@@ -130,12 +130,24 @@ module Maintenance
         raise Failure, 'publication_qualification_not_current_passed_pair'
       end
       prefix = binding.fetch('qualification_result').fetch('file').delete_suffix('.result.json')
-      binding.fetch('phase_provenance').each do |phase, reference|
-        raise Failure, 'publication_phase_path_mismatch' unless reference['file'] == prefix + '/steps/' + phase + '-toolchain-mobile/assessment-provenance.json'
-        spec = AssessmentCompilerLibraries.requirements(verify_file.call(reference))
+      phase_provenance = binding.fetch('phase_provenance')
+      phase_traces = binding.fetch('phase_compiler_traces', {})
+      unless phase_provenance.keys.sort == %w[baseline candidate] &&
+          (!binding.key?('phase_compiler_traces') || phase_traces.keys.sort == phase_provenance.keys.sort && phase_traces.values.all? { |ref| ref.is_a?(Hash) })
+        raise Failure, 'publication_resume_phase_coverage'
+      end
+      phase_provenance.each do |phase, reference|
+        control = prefix + '/steps/' + phase + '-toolchain-mobile/'
+        raise Failure, 'publication_phase_path_mismatch' unless reference['file'] == control + 'assessment-provenance.json'
+        provenance = verify_file.call(reference)
+        classpaths = nil
+        if (trace_ref = phase_traces[phase])
+          raise Failure, 'publication_phase_path_mismatch' unless trace_ref['file'] == control + 'compiler-traces.json'
+          classpaths = AssessmentClasspaths.analyze(provenance.fetch('owner_inputs'), provenance.fetch('archives'), traces: verify_file.call(trace_ref))
+        end
+        spec = AssessmentCompilerLibraries.requirements(provenance, classpaths: classpaths)
         raise Failure, 'publication_phase_specification_changed' unless spec == data.fetch('specifications').fetch(phase)
       end
-      raise Failure, 'publication_resume_phase_coverage' unless binding.fetch('phase_provenance').keys.sort == %w[baseline candidate]
       policy = JSON.parse(File.read(File.join(root, 'maintenance-policy.json')))
       queue = new(path: path, binding: binding.reject { |key, _| %w[phase_specifications_sha256 registry].include?(key) },
         max_age_seconds: policy.fetch('release_evidence_max_age_hours') * 3600)
