@@ -84,8 +84,9 @@ The selected Android 37.0 SDK JAR and platform properties matched Google's
 published revision 2 archive in both retained Kotlin phases. New assessment
 packets collect the same proof with phase attribution under their existing
 provider budget. Wider SDK, invocation-time byte and security coverage remain
-open. See the
-[paired Android SDK platform evidence](evidence/2026-12-12-paired-android-sdk-platform.md).
+open. The compiler report records the publisher match separately from Maven
+coverage. See the
+[SDK compiler input evidence](evidence/2026-12-13-sdk-compiler-input-binding.md).
 
 ## MNT-03
 

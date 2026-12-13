@@ -2,6 +2,7 @@
 
 require_relative 'lib/release_assessment'
 require_relative 'lib/assessment_security'
+require_relative 'test_build_inputs'
 
 module AndroidSDKPlatformTest
   VERIFY = Maintenance::AssessmentAndroidSDKPlatform
@@ -12,6 +13,8 @@ module AndroidSDKPlatformTest
   ZIP_JAR = 'android-17/android.jar'
   ZIP_PROPERTIES = 'android-17/source.properties'
   URL = VERIFY::REPOSITORY + 'platform-37.0_r02.zip'
+  LIBRARIES = Maintenance::AssessmentCompilerLibraries
+  OTHER_SDK = '{sdk}/platforms/android-36.0/android.jar'
   ENTRIES = [[ZIP_JAR, JAR], [ZIP_PROPERTIES, PROPERTIES]].freeze
   module_function
 
@@ -47,16 +50,20 @@ module AndroidSDKPlatformTest
     XML
   end
 
-  def fixture(root, candidate_jar: JAR, candidate_properties: PROPERTIES, candidate_role: 'classpath', candidate_status: 'passed')
+  def fixture(root, candidate_jar: JAR, candidate_properties: PROPERTIES, candidate_role: 'classpath', candidate_status: 'passed', include_other_sdk: false)
     directory = File.dirname(File.join(root, PATH))
     refs = {}
     VERIFY::PHASES.each do |phase|
       jar, properties, role = phase == 'candidate' ? [candidate_jar, candidate_properties, candidate_role] : [JAR, PROPERTIES, 'classpath']
       prefix = "native/#{RUN}/steps/#{phase}-toolchain-mobile/"
-      files = { 'compiler-classpaths.json' => { 'schema' => 1,
-        'invocations' => [{ 'platform' => 'android', 'library_inputs' => [{ 'role' => role, 'path' => VERIFY::SELECTED_JAR }] }],
-        'inputs' => { VERIFY::SELECTED_JAR => { 'state' => 'fingerprinted', 'identity' => {
-          'kind' => 'file', 'sha256' => Digest::SHA256.hexdigest(jar), 'bytes' => jar.bytesize } } } },
+      paths = [VERIFY::SELECTED_JAR]
+      paths << OTHER_SDK if include_other_sdk
+      identity = { 'kind' => 'file', 'sha256' => Digest::SHA256.hexdigest(jar), 'bytes' => jar.bytesize }
+      refs_for_call = paths.map { |path| { 'role' => role, 'path' => path } }
+      files = { 'compiler-classpaths.json' => { 'schema' => 1, 'settings_sha256' => 'a' * 64, 'traces_sha256' => 'b' * 64,
+        'invocations' => [{ 'platform' => 'android', 'producer' => 'kotlin-compilation', 'input_gaps' => [], 'module' => 'android-app',
+          'span_id' => phase == 'baseline' ? '1' * 16 : '2' * 16, 'library_inputs' => refs_for_call }],
+        'inputs' => paths.to_h { |path| [path, { 'state' => 'fingerprinted', 'identity' => identity }] } },
         'sdk-inputs.json' => { "#{VERIFY::PLATFORM}/source.properties" => Digest::SHA256.hexdigest(properties) } }
       FileUtils.mkdir_p(File.join(directory, prefix))
       files.each do |name, payload|
@@ -100,6 +107,13 @@ module AndroidSDKPlatformTest
     end
   end
 
+  def library_spec(classpaths)
+    owners = { 'state' => 'collected', 'invocations' => classpaths.fetch('invocations'),
+      'compiler_classpaths' => classpaths, 'effective_settings_sha256' => classpaths.fetch('settings_sha256'),
+      'compiler_traces_sha256' => classpaths.fetch('traces_sha256'), 'delegated_graphs' => [{ 'data' => BuildInputsTest.delegated }] }
+    LIBRARIES.requirements({ 'owner_inputs' => owners, 'archives' => [] })
+  end
+
   def paired_security(root, body)
     advisory = Maintenance::AdvisoryReview::API + 'querybatch'
     inputs = VERIFY::PHASES.to_h do |phase|
@@ -121,7 +135,9 @@ module AndroidSDKPlatformTest
 
           { VERIFY::CATALOG => limits.fetch(:xml), URL => body }.fetch(url) { 'c' * 64 }
         end)
-      captures = native_captures(root, fixture(root, candidate_properties: 'other properties'))
+      captures = native_captures(root, fixture(root, candidate_properties: 'other properties', include_other_sdk: true)) do |phase, _evidence, classpaths|
+        inputs.fetch(phase)['library_requirements'] = library_spec(classpaths)
+      end
       proof = nil
       receipts = Maintenance::AssessmentSecurity.collect_pair(http, inputs) do
         proof = VERIFY.collect_pair(http, captures)
@@ -129,11 +145,25 @@ module AndroidSDKPlatformTest
       assert(calls.first(3) == [advisory, advisory, VERIFY::CATALOG], 'SDK acquisition ran before the advisory pair')
       assert(receipts.values.all? { |receipt| receipt['advisory_state'] == 'complete' }, 'SDK refusal changed advisory coverage')
       assert(proof['reason'] == limits.fetch(:reason), 'SDK budget refusal lost its cause')
+      libraries = receipts.transform_values { |receipt| receipt.fetch('compiler_library_ownership') }
+      assert(libraries.values.all? { |row| row.dig('coverage', 'verified_inputs') == 0 &&
+        row.dig('coverage', 'publication_leads') == 0 && row['gaps'].include?('unsupported_library_cache_layout') },
+        'SDK evidence changed Maven coverage or discarded the unrelated SDK gap')
+      assert(libraries['candidate'].dig('coverage', 'android_sdk_platform_publisher_matches') == 0 &&
+        libraries['candidate']['gaps'].include?(VERIFY::PUBLISHER_GAP), 'candidate borrowed SDK publisher credit')
+      assert(receipts.values.all? { |receipt| receipt['verified_compiler_library_queries'].empty? }, 'SDK publisher proof produced a Maven advisory query')
       if limits[:reason]
         assert(!calls.include?(URL) && proof.dig('provider_cost', 'requests') == 1, 'archive escaped shared budget')
         assert(proof['provider_failures'].size == 1 && proof['state'] == 'incomplete', 'budget failure lost its provider receipt')
+        assert(libraries['baseline'].dig('coverage', 'android_sdk_platform_publisher_matches') == 0, 'missing archive earned SDK publisher credit')
       else
         assert(calls[3] == URL && calls.drop(4).size == 2, 'archive was not shared or ran after routine checksums')
+        bound = libraries['baseline']['bindings'].find { |row| row['path'] == VERIFY::SELECTED_JAR }
+        assert(bound['state'] == VERIFY::BOUND_INPUT && bound.dig('publisher_reference', 'archive_url') == URL &&
+          bound.dig('publisher_reference', 'archive_sha256') == Digest::SHA256.hexdigest(body) &&
+          bound.dig('publisher_reference', 'proof_sha256') == Maintenance.digest(proof), 'missing exact scoped SDK binding')
+        assert(libraries['baseline']['gaps'].include?(VERIFY::TIMING_GAP) && !libraries['baseline']['gaps'].include?(VERIFY::PUBLISHER_GAP),
+          'baseline SDK binding lost its evidence scope')
         assert(proof.dig('phases', 'baseline', 'state') == 'matched' &&
           proof.dig('phases', 'candidate', 'mismatches') == ['source.properties'], 'shared archive mismatch was not attributed')
         bytes = limits.fetch(:xml).bytesize + body.bytesize
@@ -160,11 +190,41 @@ module AndroidSDKPlatformTest
     assert(altered.dig('baseline', 'reason') == 'sdk_platform_capture_digest_mismatch', 'changed SDK digest was accepted')
   end
 
+  def compiler_binding_refusals(root, body)
+    specs = {}
+    captures = native_captures(root, fixture(root)) do |phase, _evidence, classpaths|
+      specs[phase] = library_spec(classpaths)
+    end
+    client = Maintenance::AssessmentHTTP.new(root, transport: ->(url) { { VERIFY::CATALOG => catalog(body), URL => body }.fetch(url) })
+    proof = VERIFY.collect_pair(client, captures)
+    unbound = LIBRARIES.bind(specs.fetch('baseline'), [])
+    assert(unbound['gaps'].include?(VERIFY::PUBLISHER_GAP) && !unbound['gaps'].include?('unsupported_library_cache_layout'),
+      'exact selected SDK input was classified as a Maven cache failure')
+    assert(LIBRARIES.with_android_sdk_proof(unbound, proof, phase: 'baseline').dig('coverage', 'android_sdk_platform_publisher_matches') == 1,
+      'exact SDK input did not bind')
+    controls = [
+      ->(data) { data['selected_path'] = OTHER_SDK },
+      ->(data) { data['package'] = 'platforms;android-36.0' },
+      ->(data) { data['phases']['baseline'] = data['phases']['candidate'] },
+      ->(data) { data['phases']['baseline']['classpath_sha256'] = 'f' * 64 },
+      ->(data) { data['phases']['baseline']['jar']['sha256'] = 'f' * 64 },
+      ->(data) { data['archive_members']['android.jar']['bytes'] += 1 },
+      ->(data) { data['provider_evidence'].reject! { |receipt| receipt['url'] == URL } }
+    ]
+    controls.each do |alter|
+      changed = Marshal.load(Marshal.dump(proof))
+      alter.call(changed)
+      assert(LIBRARIES.with_android_sdk_proof(unbound, changed, phase: 'baseline') == unbound, 'mismatched SDK proof earned credit')
+    end
+    assert(LIBRARIES.with_android_sdk_proof(unbound, nil, phase: 'baseline') == unbound, 'missing SDK proof earned credit')
+  end
+
   def run
     body = zip
     Dir.mktmpdir do |directory|
       root = File.realpath(directory)
       paired_security(root, body)
+      compiler_binding_refusals(root, body)
       refs = fixture(root)
       result, requests = verify(root, body)
       assert(result['state'] == VERIFY::MATCHED && requests == [VERIFY::CATALOG, URL], 'bounded publisher match failed')

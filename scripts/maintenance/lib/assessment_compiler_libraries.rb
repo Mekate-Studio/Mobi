@@ -64,6 +64,9 @@ module Maintenance
         if %w[selected_local_klib_producer_observed selected_android_resource_task_output_observed selected_android_output_directory_producer_observed].include?(binding['state'])
           next row.merge('state' => binding['state'], 'producer' => binding.fetch('producer'))
         end
+        if binding['state'] == AssessmentAndroidSDKPlatform::SELECTED_INPUT
+          next row.merge('state' => binding['state'], 'reason' => AssessmentAndroidSDKPlatform::PUBLISHER_GAP)
+        end
         begin
           raise Failure, 'compiler_library_input_fingerprint_unavailable' unless row.dig('identity', 'kind') == 'file' && row['identity']['bytes'].positive?
           row.merge('lead' => lead(row['path']), 'state' => 'reference_lead')
@@ -194,6 +197,23 @@ module Maintenance
       specifications.to_h { |phase, _| [phase, { 'state' => 'incomplete', 'gaps' => [error.is_a?(Failure) ? error.message : 'malformed_compiler_library_specification'] }] }
     end
 
+    # Enrich the paired phase result after the Maven queue has bound its own
+    # references. SDK evidence does not enter the publication checkpoint.
+    def with_android_sdk_proof(result, proof, phase:)
+      bindings = result.fetch('bindings', [])
+      inputs = bindings.select { |input| input['state'] == AssessmentAndroidSDKPlatform::SELECTED_INPUT }
+      return result unless inputs.one?
+
+      input = inputs.first
+      reference = AssessmentAndroidSDKPlatform.compiler_reference(input, result['capture_sha256'], proof, phase: phase)
+      return result unless reference
+
+      match = input.reject { |key, _| key == 'reason' }.merge('state' => AssessmentAndroidSDKPlatform::BOUND_INPUT, 'publisher_reference' => reference)
+      result.merge('bindings' => bindings.map { |binding| binding.equal?(input) ? match : binding },
+        'gaps' => (result.fetch('gaps') - [AssessmentAndroidSDKPlatform::PUBLISHER_GAP] + [AssessmentAndroidSDKPlatform::TIMING_GAP]).uniq.sort,
+        'coverage' => result.fetch('coverage').merge('android_sdk_platform_publisher_matches' => 1))
+    end
+
     def bind(spec, references)
       gaps = spec.fetch('gaps').dup
       relevant = references.select { |ref| spec['inputs'].any? { |input| input.dig('lead', 'url') == ref['url'] } }
@@ -229,6 +249,7 @@ module Maintenance
         gaps << state unless verified
         input.merge('state' => state, 'verified' => verified, 'reference_sha256' => reference && Maintenance.digest(reference))
       end
+      gaps << AssessmentAndroidSDKPlatform::PUBLISHER_GAP if bindings.any? { |input| input['state'] == AssessmentAndroidSDKPlatform::SELECTED_INPUT }
       archives = spec.fetch('archives').map do |archive|
         matches = bindings.select do |binding|
           binding['verified'] && archive['compiler_input_paths'].include?(binding['path']) &&
@@ -251,6 +272,7 @@ module Maintenance
           'local_klib_producer_observations' => bindings.count { |row| row['state'] == 'selected_local_klib_producer_observed' },
           'android_resource_task_observations' => bindings.count { |row| row['state'] == 'selected_android_resource_task_output_observed' },
           'android_output_directory_producer_observations' => bindings.count { |row| row['state'] == 'selected_android_output_directory_producer_observed' },
+          'android_sdk_platform_publisher_matches' => 0,
           'verified_inputs' => bindings.count { |row| row['verified'] }, 'verified_archive_matches' => archives.count { |row| row['publication_state'] == 'published_library_archive_bytes_match' } },
         'selected_classpath_proven' => false, 'adoption_authorized' => false, 'retirement_authorized' => false }
       raise Failure, 'compiler_library_output_limit' if JSON.generate(result).bytesize > AssessmentClasspaths::MAX_TEXT

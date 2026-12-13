@@ -346,6 +346,11 @@ module Maintenance
           cost = sdk_platform.fetch('provider_cost')
           detail = sdk_platform['reason'] ? " (#{sdk_platform['reason']})" : ''
           lines << "- Android SDK platform publication: #{phases.join(', ')}#{detail}; #{cost.fetch('requests')} requests, #{cost.fetch('charged_bytes')} charged bytes."
+          bindings = %w[baseline candidate].map do |phase|
+            count = row.dig('stages', 'security', 'advisories', phase, 'compiler_library_ownership', 'coverage', 'android_sdk_platform_publisher_matches')
+            "#{phase} #{count == 1 ? 'matched' : 'unproven'}"
+          end
+          lines << "- Android SDK compiler input binding: #{bindings.join(', ')}."
         end
         queue = row.dig('stages', 'security', 'advisories', 'baseline', 'compiler_library_ownership', 'publication_queue')
         if queue

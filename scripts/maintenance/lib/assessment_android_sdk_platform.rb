@@ -19,6 +19,10 @@ module Maintenance
     EVIDENCE_LIMIT = 8 * 1024 * 1024
     PHASES = %w[baseline candidate].freeze
     MATCHED = 'android_sdk_platform_artifact_verified'
+    SELECTED_INPUT = 'selected_android_sdk_platform_input'
+    BOUND_INPUT = 'android_sdk_platform_publisher_bytes_match'
+    PUBLISHER_GAP = 'android_sdk_platform_publisher_binding_unproven'
+    TIMING_GAP = 'android_sdk_platform_compile_time_bytes_unproven'
     module_function
 
     def archive_request_limit(uri)
@@ -60,7 +64,7 @@ module Maintenance
       receipt_index = http.receipts.size
       fetched_urls = []
       failure_index = http.failures.size
-      phases = captures.transform_values(&:dup)
+      phases = captures.to_h { |name, capture| [name, capture.merge('phase' => name)] }
       proof = { 'state' => 'incomplete', 'package' => PACKAGE, 'selected_path' => SELECTED_JAR, 'phases' => phases }
       begin
         unless phases.keys.sort == PHASES.sort && phases.values.all? { |phase| phase['state'] == 'captured' }
@@ -95,6 +99,46 @@ module Maintenance
       proof['provider_cost'] = { 'requests' => http.requests - requests, 'charged_bytes' => http.charged_bytes - charged,
         'response_bytes' => http.receipts.drop(receipt_index).sum { |receipt| receipt.fetch('bytes') } }
       proof
+    end
+
+    def selected_compiler_input?(path, invocations)
+      return false unless path == SELECTED_JAR
+
+      selections = invocations.filter_map do |invocation|
+        refs = invocation.fetch('library_inputs').select { |input| input['path'] == path }
+        [invocation, refs] unless refs.empty?
+      end
+      selections.any? && selections.all? do |invocation, refs|
+        invocation.values_at('producer', 'platform', 'input_gaps') == ['kotlin-compilation', 'android', []] &&
+          refs.all? { |input| input['role'] == 'classpath' }
+      end
+    end
+
+    def compiler_reference(input, capture_sha256, proof, phase:)
+      return unless input.values_at('path', 'state') == [SELECTED_JAR, SELECTED_INPUT] &&
+        proof.is_a?(Hash) && proof.values_at('package', 'selected_path') == [PACKAGE, SELECTED_JAR] &&
+        PHASES.include?(phase) && AssessmentPacket::SHA.match?(capture_sha256.to_s)
+
+      selected = proof.dig('phases', phase)
+      identity = input['identity']
+      return unless selected&.values_at('phase', 'state', 'classpath_sha256', 'mismatches') == [phase, 'matched', capture_sha256, []] &&
+        identity&.fetch('kind', nil) == 'file' && identity['bytes'].is_a?(Integer) && identity['bytes'].between?(1, JAR_LIMIT) &&
+        AssessmentPacket::SHA.match?(identity['sha256'].to_s) &&
+        selected['jar'] == identity.slice('sha256', 'bytes') && selected['jar'] == proof.dig('archive_members', 'android.jar') &&
+        AssessmentPacket::SHA.match?(selected['source_properties_sha256'].to_s) &&
+        selected['source_properties_sha256'] == proof.dig('archive_members', 'source.properties', 'sha256')
+
+      archive = proof.fetch('archive')
+      receipts = Array(proof['provider_evidence']).select do |receipt|
+        receipt.values_at('url', 'bytes', 'request_sha256') == [archive['url'], archive['bytes'], Maintenance.digest(nil)]
+      end
+      return unless receipts.one? && archive_request_limit(URI(archive.fetch('url'))) &&
+        AssessmentPacket::SHA.match?(receipts.first['sha256'].to_s)
+
+      { 'authority' => 'android_sdk_platform_archive_member', 'archive_url' => archive['url'],
+        'archive_sha256' => receipts.first['sha256'], 'proof_sha256' => Maintenance.digest(proof), 'classpath_sha256' => capture_sha256 }
+    rescue KeyError, TypeError, NoMethodError, ArgumentError, URI::InvalidURIError
+      nil
     end
 
     def native_capture(control, evidence, expected_classpaths)
@@ -165,7 +209,8 @@ module Maintenance
       end
 
       { 'state' => 'captured', 'jar' => jar.slice('sha256', 'bytes'), 'source_properties_sha256' => properties,
-        'timing' => classpaths['timing'], 'capture_sha256' => refs.slice(prefix + 'compiler-classpaths.json', prefix + 'sdk-inputs.json') }
+        'timing' => classpaths['timing'], 'classpath_sha256' => Maintenance.digest(classpaths),
+        'capture_sha256' => refs.slice(prefix + 'compiler-classpaths.json', prefix + 'sdk-inputs.json') }
     end
 
     def catalog_archive(body)
