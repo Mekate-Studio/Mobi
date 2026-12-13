@@ -70,17 +70,25 @@ module Maintenance
       urls = @groups.map(&:first)
       raise Failure, 'invalid_publication_checkpoint_progress' unless @state['finished'].is_a?(Array) && @state['finished'].uniq == @state['finished'] && (@state['finished'] - urls).empty? && @state['batches'].is_a?(Array) && @state['batches'].size <= LIMITS['batches']
       ledger = @state.fetch('ledger')
-      allowed = urls + urls.map { |url| url + '.sha256' }
+      request_limits = @groups.each_with_object({}) do |(url, rows), limits|
+        # Historical full-body reservations keep their original charge.
+        limits[url] = [AssessmentCompilerLibraries::MAX_BODY]
+        next if rows.any? { |row| row.dig('lead', 'member') }
+
+        limits[url] << AssessmentCompilerLibraries.direct_fallback_limit(rows)
+        limits[url + '.sha256'] = [AssessmentCompilerLibraries::MAX_CHECKSUM]
+      end
       raise Failure, 'invalid_publication_request_ledger' unless ledger.is_a?(Array) && ledger.size <= LIMITS['requests'] && ledger.all? do |entry|
-        allowed.include?(entry['url']) && [AssessmentCompilerLibraries::MAX_BODY, AssessmentCompilerLibraries::MAX_CHECKSUM].include?(entry['limit']) &&
-          entry['charged_bytes'].is_a?(Integer) && entry['charged_bytes'].between?(0, entry['limit']) && %w[reserved success failure].include?(entry['state'])
+        limit = entry['limit']; cost = entry['charged_bytes']; state = entry['state']
+        request_limits.fetch(entry['url'], []).include?(limit) && cost.is_a?(Integer) &&
+          (state == 'success' ? cost.between?(0, limit) : %w[reserved failure].include?(state) && cost == limit)
       end
       raise Failure, 'invalid_publication_aggregate_cost' unless @state['base_requests'].is_a?(Integer) && @state['base_requests'] >= 0 && @state['base_bytes'].is_a?(Integer) && @state['base_bytes'] >= 0 &&
         @state['base_requests'] + ledger.size <= ASSESSMENT_REQUESTS && @state['base_bytes'] + charged <= ASSESSMENT_BYTES && charged <= LIMITS['bytes']
       raise Failure, 'invalid_publication_response_set' unless @state['responses'].is_a?(Hash) && @state['responses'].size <= LIMITS['requests']
       raise Failure, 'invalid_publication_throttles' unless @state['throttles'].is_a?(Hash) && @state['throttles'].all? { |host, stamp| AssessmentHTTP::HOSTS.include?(host) && Time.iso8601(stamp) }
       @state['responses'].each do |url, response|
-        raise Failure, 'invalid_publication_response_url' unless allowed.include?(url) && ledger.any? { |entry| entry['url'] == url && entry['state'] == response['state'] }
+        raise Failure, 'invalid_publication_response_url' unless request_limits.key?(url) && ledger.any? { |entry| entry['url'] == url && entry['state'] == response['state'] }
         stamp = Time.iso8601(response.fetch('retrieved_at'))
         raise Failure, 'publication_response_stale_or_future' unless stamp <= now && now - stamp <= @max_age
         if response['state'] == 'success'

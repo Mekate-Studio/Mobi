@@ -109,6 +109,14 @@ module Maintenance
       leads.group_by { |input| input.fetch('lead').fetch('url') }.sort_by { |url, rows| [rows.map { |row| row.fetch('priority') }.min, url] }
     end
 
+    def direct_fallback_limit(rows)
+      largest = rows.map { |row| row.fetch('identity').fetch('bytes') }.max
+      raise Failure, 'compiler_library_input_fingerprint_unavailable' unless largest&.positive?
+
+      # A larger body cannot match any whole-file fingerprint in the group.
+      [largest, MAX_BODY].min
+    end
+
     def reference(http, url, rows, fetch:, artifact_fallback: false)
       root = rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url')
       members = rows.filter_map { |row| row.dig('lead', 'member') }.uniq.sort
@@ -128,7 +136,9 @@ module Maintenance
         # registry. Throttling/deadline/budget failures never trigger a retry.
         alternatives = %w[provider_http_404 provider_http_410 provider_response_size compiler_library_sha256_unavailable]
         raise unless artifact_fallback && !needs_member && alternatives.include?(error.message)
-        request_url = url; full_body = true; body = fetch.call(url, MAX_BODY)
+        request_url = url
+        full_body = true
+        body = fetch.call(url, direct_fallback_limit(rows))
       end
       raise Failure, 'compiler_library_reference_body_limit' unless body.is_a?(String) && body.bytesize.positive? && body.bytesize <= MAX_BODY
       sha = Digest::SHA256.hexdigest(body)

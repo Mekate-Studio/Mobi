@@ -503,7 +503,11 @@ limits and is discarded after collection. Non-404 failures are not cached;
 successful sidecars still compare each phase's own artifact bytes. Later
 collections retry missing URLs. This does not renew prior advisory evidence.
 The publication queue can replace a missing/invalid sidecar with artifact bytes
-from the same configured registry. When the queue's aggregate byte limit
+from the same configured registry. For this fallback it caps the response at
+the largest selected whole-file size for the exact publication across both phases,
+up to 8 MiB. Each phase still requires its own SHA-256 and size match. A body
+that exceeds the cap remains unverified. AAR member checks use the archive cap
+because the extracted file cannot bound the containing archive. When the queue's aggregate byte limit
 refuses a reservation, that publication stays pending and later requests can
 use the remaining bytes. The paired summary counts those deferrals. Throttling,
 deadlines and other quota pauses trigger no endpoint fallback or immediate retry.
