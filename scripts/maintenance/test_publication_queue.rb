@@ -14,18 +14,18 @@ module PublicationQueueTest
   rescue Maintenance::Failure => error
     assert(error.message == code) if code
   end
-  def self.spec(count = 40)
-    files = count.times.to_h { |i| [CompilerLibrariesTest.path("example/lib#{i}/1/lib#{i}-1.jar"), "unique body #{i}"] }
+  def self.spec(count = 40, overrides: {})
+    files = count.times.to_h { |i| [CompilerLibrariesTest.path("example/lib#{i}/1/lib#{i}-1.jar"), overrides.fetch(i) { "unique body #{i}" }] }
     CompilerLibrariesTest.spec(CompilerLibrariesTest.provenance(files))
   end
   def self.pair(specification = spec); { 'baseline' => specification, 'candidate' => Marshal.load(Marshal.dump(specification)) }; end
   def self.binding; { 'source_sha256' => 'a' * 64, 'qualification_result_sha256' => 'b' * 64 }; end
-  def self.fixture(count = 40)
+  def self.fixture(count = 40, overrides: {})
     Dir.mktmpdir do |directory|
-      directory = File.realpath(directory); specs = pair(spec(count))
+      directory = File.realpath(directory); specs = pair(spec(count, overrides: overrides))
       bodies = specs['baseline']['inputs'].to_h do |input|
         component = input.fetch('lead').fetch('component'); i = component['name'].delete_prefix('lib')
-        [input['lead']['url'], "unique body #{i}"]
+        [input['lead']['url'], overrides.fetch(i.to_i) { "unique body #{i}" }]
       end
       transport = ->(url) { url.end_with?('.sha256') ? Digest::SHA256.hexdigest(bodies.fetch(url.delete_suffix('.sha256'))) : bodies.fetch(url) }
       yield directory, specs, transport
@@ -118,6 +118,75 @@ module PublicationQueueTest
     end
   end
 
+  test('direct fallback uses the largest phase fingerprint and retains exact per-phase matches') do
+    path = CompilerLibrariesTest.path
+    candidate = 'candidate whole artifact'
+    bodies = { 'baseline' => 'smaller', 'candidate' => candidate }
+    specs = bodies.transform_values { |body| CompilerLibrariesTest.spec(CompilerLibrariesTest.provenance(path => body)) }
+    url = Maintenance::AssessmentCompilerLibraries.publications(specs).first.first
+    transport = lambda do |target|
+      raise Maintenance::Failure, 'provider_http_404' if target == url + '.sha256'
+
+      raise 'Unexpected artifact URL' unless target == url
+
+      candidate
+    end
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      with_limits('bytes' => 4096 + candidate.bytesize) do
+        runner = queue(directory)
+        phases = runner.collect(http(directory, transport), specs)
+        assert(phases['candidate']['coverage']['verified_inputs'] == 1)
+        assert(phases['baseline']['bindings'].first['state'] == 'compiler_library_published_bytes_differ')
+        ledger = MOD.read(runner.path).fetch('ledger')
+        assert(ledger.map { |entry| entry.values_at('limit', 'charged_bytes') } == [[4096, 4096], [candidate.bytesize, candidate.bytesize]])
+      end
+      runner = MOD.new(path: File.join(directory, 'resume.json'), binding: binding)
+      runner.collect(http(directory, transport), specs)
+      reseal(runner.path) { |data| data['ledger'].last['limit'] = 8 * 1024 * 1024 }
+      offline = http(directory, ->(_url) { raise 'Unexpected network request' })
+      assert(runner.collect(offline, specs)['candidate']['coverage']['verified_inputs'] == 1 && offline.requests.zero?)
+      reseal(runner.path) { |data| data['ledger'].last['limit'] = candidate.bytesize + 1 }
+      reject('invalid_publication_request_ledger') { runner.collect(offline, specs) }
+      assert(offline.requests.zero?)
+    end
+  end
+
+  test('an oversized direct fallback is charged at the reserved size and earns no byte match') do
+    fixture(1) do |directory, specs, _transport|
+      client = http(directory, lambda do |url|
+        raise Maintenance::Failure, 'provider_http_404' if url.end_with?('.sha256')
+
+        'longer than the selected whole artifact'
+      end)
+      runner = queue(directory)
+      phases = runner.collect(client, specs)
+      limit = specs['baseline']['inputs'].first.dig('identity', 'bytes')
+      ledger = MOD.read(runner.path).fetch('ledger')
+      assert(ledger.last.values_at('state', 'limit', 'charged_bytes') == ['failure', limit, limit])
+      assert(phases.values.all? { |row| row['coverage']['verified_inputs'].zero? && row['references'].first['reason'] == 'provider_response_size' })
+      reseal(runner.path) { |data| data['ledger'].last['charged_bytes'] -= 1 }
+      reject('invalid_publication_request_ledger') { runner.collect(http(directory, ->(_url) { raise 'Unexpected network request' }), specs) }
+    end
+  end
+
+  test('an AAR member can match even when a selected whole archive has a smaller size') do
+    archive = CompilerLibrariesTest.path('example/library/1.0/library-1.0.aar')
+    member = CompilerLibrariesTest.path('example/library/1.0/library-1.0/classes.jar')
+    bytes = CompilerLibrariesTest.aar([['classes.jar', 'selected classes']])
+    spec = CompilerLibrariesTest.spec(CompilerLibrariesTest.provenance(archive => 'different whole archive', member => 'selected classes'))
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      client = http(directory, ->(url) { raise 'Unexpected checksum' if url.end_with?('.sha256'); bytes })
+      runner = queue(directory)
+      phases = runner.collect(client, pair(spec))
+      ledger = MOD.read(runner.path).fetch('ledger')
+      assert(ledger.size == 1 && ledger.first['limit'] == 8 * 1024 * 1024)
+      assert(phases.values.all? { |row| row['bindings'].map { |input| input['state'] }.sort ==
+        %w[compiler_library_published_bytes_differ published_aar_member_bytes_match] })
+    end
+  end
+
   test('a large archive refusal leaves room for smaller checksums in later batches') do
     paths = {
       CompilerLibrariesTest.path('example/a-archive/1/a-archive-1/classes.jar') => 'nested classes',
@@ -152,7 +221,7 @@ module PublicationQueueTest
   end
 
   test('a checksum fallback byte refusal preserves its charge and the later request stop') do
-    fixture(3) do |directory, specs, transport|
+    fixture(3, overrides: { 0 => 'a' * 8192 }) do |directory, specs, transport|
       urls = Maintenance::AssessmentCompilerLibraries.publications(specs).map(&:first)
       calls = []
       client = http(directory, lambda do |url|

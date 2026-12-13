@@ -107,6 +107,11 @@ ones continue within the existing queue bounds. The offline replay recovered
 coverage remain open. See the
 [queue replay evidence](evidence/2026-12-13-publication-queue-byte-deferrals.md).
 
+Capture-sized direct downloads brought the same offline replay to 173 verified
+baseline inputs and 172 candidate inputs within the existing byte limit.
+AAR container work and fresh paired provider evidence remain open. See the
+[direct download replay](evidence/2026-12-13-direct-publication-size-bounds.md).
+
 ## MNT-04
 
 **Approval-to-adoption handoff.** The generic assessment-to-approved-patch handoff
