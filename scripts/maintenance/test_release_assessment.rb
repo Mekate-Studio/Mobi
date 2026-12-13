@@ -2833,12 +2833,12 @@ module ReleaseAssessmentTest
 
   test('completion reporting keeps provenance unknowns and provider gaps despite complete query subsets') do
     report = completion_report; security = report['assessments'][0]['stages']['security']
-    security.merge!('state' => 'incomplete', 'gaps' => %w[complete_selected_classpaths_unproven provider_network_failure publication_archive_size_hint_insufficient publication_total_byte_budget future_unknown_requirement])
+    security.merge!('state' => 'incomplete', 'gaps' => %w[complete_selected_classpaths_unproven provider_network_failure publication_archive_size_hint_insufficient publication_compact_checksum_response_limit publication_total_byte_budget future_unknown_requirement])
     result = completion(report); provenance = result['milestones'][1]; providers = result['milestones'][2]
     assert(provenance['state'] == 'incomplete' && providers['state'] == 'incomplete')
     assert(provenance['blockers'][0]['gaps'].include?('complete_selected_classpaths_unproven'))
     assert(provenance['blockers'][0]['unmapped_gaps'] == ['future_unknown_requirement'])
-    assert(providers['blockers'][0]['gaps'] == %w[provider_network_failure publication_archive_size_hint_insufficient publication_total_byte_budget])
+    assert(providers['blockers'][0]['gaps'] == %w[provider_network_failure publication_archive_size_hint_insufficient publication_compact_checksum_response_limit publication_total_byte_budget])
     assert(providers['blocked_by'] == ['MNT-02'])
     assert(result['candidates'][0]['advisory_phases'].values == %w[complete complete])
   end

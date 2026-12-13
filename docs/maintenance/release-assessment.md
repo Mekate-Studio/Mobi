@@ -87,6 +87,12 @@ symlinked, stale/future or expired evidence refuses. The queue's ten-minute wall
 deadline and original assessment deadline survive restart; after expiry run a
 fresh full assessment. No recovery result authorizes adoption.
 
+Under aggregate byte pressure, whole-file checksum sidecars can use a
+512-byte reservation when the standard 4 KiB reservation will not fit. The
+same exact URL, checksum parser and receipt checks apply. An oversized
+compact response stays pending and retains its charged reservation. Other
+eligible publications continue within the original request and byte limits.
+
 The first command prints decision counts, the qualified candidate and the ignored report directory.
 Read `summary.md` for decisions and blockers. `report.json` binds source, policy,
 candidate patch, provider receipts, applicability, constraints, native results,

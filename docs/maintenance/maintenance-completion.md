@@ -91,6 +91,9 @@ The owned Android jobs also sample the selected SDK JAR at their endpoints
 and check that every selected compiler span fits inside one command window.
 The report preserves the exact-read gap. See the
 [Android SDK command-window evidence](evidence/2026-12-13-sdk-command-windows.md).
+A bounded JFR probe observed SDK file reads, with no complete Kotlin caller
+stacks or payload digests. The exact-read gap remains open. See the
+[SDK file-read feasibility evidence](evidence/2026-12-13-sdk-file-read-feasibility.md).
 
 ## MNT-03
 
@@ -123,6 +126,11 @@ byte pressure raised coverage to 222 verified inputs in each phase. Broad
 selected-input and fresh paired provider coverage remain open. See the
 [direct download replay](evidence/2026-12-13-direct-publication-size-bounds.md)
 and [AAR size replay](evidence/2026-12-13-aar-publication-size-bounds.md).
+
+For a later retained checkpoint, compact checksum reservations raised the
+paired replay from 223 to 227 verified inputs per phase. It left 38 pending
+publications at the existing request ceiling. See the
+[compact checksum replay](evidence/2026-12-13-compact-publication-checksums.md).
 
 ## MNT-04
 

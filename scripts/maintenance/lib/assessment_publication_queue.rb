@@ -11,6 +11,8 @@ module Maintenance
       'requests' => 256, 'bytes' => 128 * 1024 * 1024, 'seconds' => 600 }.freeze
     TOTAL_BYTE_PAUSE = 'publication_total_byte_budget'
     ARCHIVE_HINT_REFUSAL = 'publication_archive_size_hint_insufficient'
+    COMPACT_CHECKSUM_BYTES = 512
+    COMPACT_CHECKSUM_REFUSAL = 'publication_compact_checksum_response_limit'
     PAUSES = %w[provider_request_budget provider_total_byte_budget provider_deadline provider_retry_after_active provider_http_429
       publication_request_budget publication_batch_byte_budget publication_deadline].push(TOTAL_BYTE_PAUSE).freeze
     attr_reader :pending_count, :path
@@ -81,7 +83,7 @@ module Maintenance
         end
 
         limits[url] << AssessmentCompilerLibraries.whole_file_limit(rows)
-        limits[url + '.sha256'] = [AssessmentCompilerLibraries::MAX_CHECKSUM]
+        limits[url + '.sha256'] = [AssessmentCompilerLibraries::MAX_CHECKSUM, COMPACT_CHECKSUM_BYTES]
       end
       raise Failure, 'invalid_publication_request_ledger' unless ledger.is_a?(Array) && ledger.size <= LIMITS['requests'] && ledger.all? do |entry|
         limit = entry['limit']; cost = entry['charged_bytes']; state = entry['state']
@@ -186,10 +188,11 @@ module Maintenance
       used = charged
       available = [LIMITS['bytes'], ASSESSMENT_BYTES - @state['base_bytes']].min - used
       requested_limit = limit
+      compact_checksum = limit > available && limit == AssessmentCompilerLibraries::MAX_CHECKSUM && url.end_with?('.sha256')
       if limit > available
-        # A captured whole AAR gives a smaller attempt only after the standard
-        # cap is refused. Its member can still match a differently sized archive.
-        limit = @archive_size_hints.fetch(url, limit)
+        # Use the standard cap when it fits. A compact checksum only changes
+        # the transport reservation; the exact checksum parser still applies.
+        limit = compact_checksum ? COMPACT_CHECKSUM_BYTES : @archive_size_hints.fetch(url, limit)
         raise Failure, TOTAL_BYTE_PAUSE if limit > available
       end
       raise Failure, 'publication_batch_byte_budget' if used - @batch_start_bytes + limit > LIMITS['batch_bytes']
@@ -207,7 +210,9 @@ module Maintenance
       rescue Failure => error
         reservation['state'] = 'failure'
         reason = error.message
-        reason = ARCHIVE_HINT_REFUSAL if limit < requested_limit && reason == 'provider_response_size'
+        if limit < requested_limit && reason == 'provider_response_size'
+          reason = compact_checksum ? COMPACT_CHECKSUM_REFUSAL : ARCHIVE_HINT_REFUSAL
+        end
         unless PAUSES.include?(reason)
           @state['responses'][url] = { 'state' => 'failure', 'retrieved_at' => @clock.call.iso8601, 'reason' => reason }
         end
@@ -267,9 +272,9 @@ module Maintenance
           pending.take(LIMITS['publications_per_batch']).each do |url, rows|
             batch['attempted'] << url; save
             reference = interpret(http, url, rows)
-            if reference['reason'] == TOTAL_BYTE_PAUSE
-              # This queue refused the reservation before transport. Remaining
-              # aggregate headroom can only shrink, but smaller requests may fit.
+            if [TOTAL_BYTE_PAUSE, COMPACT_CHECKSUM_REFUSAL].include?(reference['reason'])
+              # Aggregate headroom can only shrink. An oversized compact
+              # response is retained so resuming does not reissue it.
               byte_deferred[url] = reference
               next
             end

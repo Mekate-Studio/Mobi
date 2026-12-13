@@ -277,6 +277,58 @@ module PublicationQueueTest
     end
   end
 
+  test('compact checksum reservations advance both phases under aggregate byte pressure') do
+    fixture(3) do |directory, specs, transport|
+      with_limits('bytes' => MOD::COMPACT_CHECKSUM_BYTES + 2 * 64) do
+        runner = queue(directory)
+        client = http(directory, transport)
+        phases = runner.collect(client, specs)
+        assert(phases.values.all? { |row| row['coverage']['verified_inputs'] == 3 && !row['adoption_authorized'] })
+        ledger = MOD.read(runner.path).fetch('ledger')
+        assert(ledger.map { |entry| entry.values_at('limit', 'charged_bytes') } == [[MOD::COMPACT_CHECKSUM_BYTES, 64]] * 3)
+        assert(client.requests == 3)
+        offline = http(directory, ->(_url) { raise 'unexpected checksum request' })
+        replay = runner.collect(offline, specs)
+        assert(offline.requests.zero? && replay == phases)
+      end
+
+      with_limits('bytes' => MOD::COMPACT_CHECKSUM_BYTES - 1) do
+        runner = MOD.new(path: File.join(directory, 'small.json'), binding: binding)
+        client = http(directory, ->(_url) { raise 'unexpected checksum request' })
+        phases = runner.collect(client, specs)
+        assert(client.requests.zero? && phases['baseline'].dig('publication_queue', 'byte_deferred_publications') == 3)
+      end
+    end
+  end
+
+  test('an oversized compact checksum remains byte-deferred and does not retry on resume') do
+    fixture(2) do |directory, specs, transport|
+      urls = Maintenance::AssessmentCompilerLibraries.publications(specs).map(&:first)
+      calls = []
+      client = http(directory, lambda do |url|
+        calls << url
+        raise 'unexpected full artifact fallback' unless url.end_with?('.sha256')
+
+        url == urls.first + '.sha256' ? 'x' * (MOD::COMPACT_CHECKSUM_BYTES + 1) : transport.call(url)
+      end)
+      with_limits('bytes' => 3 * MOD::COMPACT_CHECKSUM_BYTES) do
+        runner = queue(directory)
+        phases = runner.collect(client, specs)
+        assert(calls == urls.map { |url| url + '.sha256' })
+        data = MOD.read(runner.path)
+        assert(data['ledger'].map { |entry| entry.values_at('state', 'charged_bytes') } ==
+          [['failure', MOD::COMPACT_CHECKSUM_BYTES], ['success', 64]])
+        assert(data['finished'] == [urls.last])
+        assert(phases.values.all? { |row| row.dig('coverage', 'verified_inputs') == 1 &&
+          row.dig('publication_queue', 'byte_deferred_publications') == 1 &&
+          row['references'].any? { |ref| ref['url'] == urls.first && ref['reason'] == MOD::COMPACT_CHECKSUM_REFUSAL } })
+        offline = http(directory, ->(_url) { raise 'unexpected compact checksum retry' })
+        replay = runner.collect(offline, specs)
+        assert(offline.requests.zero? && replay['baseline']['gaps'].include?(MOD::COMPACT_CHECKSUM_REFUSAL))
+      end
+    end
+  end
+
   test('a checksum fallback byte refusal preserves its charge and the later request stop') do
     fixture(3, overrides: { 0 => 'a' * 8192 }) do |directory, specs, transport|
       urls = Maintenance::AssessmentCompilerLibraries.publications(specs).map(&:first)
