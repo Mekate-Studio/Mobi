@@ -179,6 +179,96 @@ module CompilerClasspathsTest
     assert(MOD.analyze(owners, archives)['gaps'] == ['compiler_classpath_scope_binding_mismatch'])
   end
 
+  ANDROID_OUTPUT = '{work}/build/artifacts/CompiledJvmArtifact/shared-coreandroiddebug/kotlin-output'
+
+  def self.spans(files, index = 0)
+    files.fetch(index).dig('payloads', 0, 'resourceSpans', 0, 'scopeSpans', 0, 'spans')
+  end
+
+  def self.android_output_traces
+    producer = traces([], name: 'shared-core')
+    task = ':shared-core:compileAndroidDebug'
+    span = lambda do |name, id, parent_id, start_ns, end_ns|
+      { 'name' => name, 'traceId' => 'a' * 32, 'spanId' => id * 16, 'parentSpanId' => parent_id && parent_id * 16,
+        'startTimeUnixNano' => start_ns.to_s, 'endTimeUnixNano' => end_ns.to_s, 'status' => {}, 'attributes' => [] }
+    end
+    enclosing = span.call("task #{task}", '1', nil, 1, 21)
+    run = span.call("inc: run: #{task}", '2', '1', 2, 20)
+    run['attributes'] = [{ 'key' => 'status', 'value' => { 'stringValue' => 'NoPreviousState' } },
+      { 'key' => 'output-files', 'value' => { 'arrayValue' => { 'values' => [{ 'stringValue' => ANDROID_OUTPUT }] } } }]
+    execution = span.call('inc: execute', '3', '2', 4, 17)
+    compiler = spans(producer).first
+    compiler.merge!(span.call('kotlin-compilation', '4', '3', 5, 15).reject { |key, _| key == 'attributes' })
+    cached = span.call("inc: run: #{task}", '5', nil, 22, 24)
+    cached['attributes'] = Marshal.load(Marshal.dump(run['attributes']))
+    cached['attributes'].first['value']['stringValue'] = 'CacheHit'
+    cache_read = span.call('inc: read-state', '6', '5', 22, 23)
+    spans(producer).replace([enclosing, run, execution, compiler, cached, cache_read])
+
+    consumer = traces(['-classpath=' + ANDROID_OUTPUT, '-Xfriend-paths=' + ANDROID_OUTPUT], name: 'consumer')
+    consumer.first['source'] = 'build/logs/later/kotlin_cli_traces.jsonl'
+    spans(consumer).first.merge!('traceId' => 'b' * 32, 'spanId' => '7' * 16, 'startTimeUnixNano' => '25', 'endTimeUnixNano' => '30')
+    producer + consumer
+  end
+
+  def self.write_android_output(roots)
+    directory = File.join(roots.fetch('{work}'), ANDROID_OUTPUT.delete_prefix('{work}/'))
+    FileUtils.mkdir_p(directory)
+    File.write(File.join(directory, 'Core.class'), 'selected Android classes')
+  end
+
+  test('a completed exact Android task binds a selected directory across later traces with no publication lead') do
+    fixture do |roots|
+      write_android_output(roots)
+      raw = android_output_traces
+      owners = local_capture(raw, roots)
+      analysis = MOD.analyze(owners, [], traces: raw)
+      row = analysis.fetch('bindings').first
+      assert(analysis.dig('coverage', 'android_output_directory_producer_observations') == 1)
+      assert(row['path'] == ANDROID_OUTPUT && row.dig('identity', 'kind') == 'directory' && row.dig('identity', 'entries') == 1)
+      assert(row.dig('producer', 'task') == ':shared-core:compileAndroidDebug')
+      assert(row.dig('producer', 'task_run_span_id') == '2' * 16 && row.dig('producer', 'compiler_span_id') == '4' * 16)
+      assert(row.dig('producer', 'consumer_span_ids') == ['7' * 16])
+      assert(analysis['gaps'].include?('android_output_directory_compile_time_bytes_unproven') && !analysis['selected_classpath_proven'])
+      assert(!analysis['gaps'].include?('compiler_directory_or_empty_input_owner_unproven'))
+      spec = Maintenance::AssessmentCompilerLibraries.requirements({ 'owner_inputs' => owners, 'archives' => [] }, classpaths: analysis)
+      bound = Maintenance::AssessmentCompilerLibraries.bind(spec, [])
+      assert(bound.dig('coverage', 'android_output_directory_producer_observations') == 1)
+      assert(bound.dig('coverage', 'publication_leads').zero? && bound.dig('coverage', 'verified_inputs').zero?)
+
+      changed = Marshal.load(Marshal.dump(raw))
+      changed.first['raw_sha256'] = 'e' * 64
+      assert(MOD.analyze(owners, [], traces: changed)['gaps'] == ['local_klib_trace_binding_mismatch'])
+      assert(MOD.analyze(owners, [])['coverage']['android_output_directory_producer_observations'].zero?)
+    end
+  end
+
+  test('Android directory ownership refuses bad output declarations, execution and consumer timing') do
+    fixture do |roots|
+      write_android_output(roots)
+      controls = [
+        ->(rows, _consumer) { rows[1]['attributes'].pop },
+        ->(rows, _consumer) { rows[1]['attributes'].last['value']['arrayValue']['values'].first['stringValue'] += '-other' },
+        ->(rows, _consumer) { rows[1]['status'] = { 'code' => 'STATUS_CODE_ERROR' } },
+        ->(rows, _consumer) { rows[0]['name'] = 'task :wrong:compileAndroidDebug' },
+        ->(rows, _consumer) { rows[2]['name'] = 'inc: read-state' },
+        ->(rows, _consumer) { rows[3]['traceId'] = 'c' * 32 },
+        ->(rows, _consumer) { rows[5]['name'] = 'inc: execute' },
+        ->(rows, _consumer) { rows << Marshal.load(Marshal.dump(rows[1])).merge('spanId' => '9' * 16) },
+        ->(rows, _consumer) { rows << Marshal.load(Marshal.dump(rows[3])) },
+        ->(_rows, consumer) { consumer['startTimeUnixNano'] = '19' },
+        ->(_rows, consumer) { consumer['startTimeUnixNano'] = nil }
+      ]
+      controls.each do |alter|
+        raw = android_output_traces
+        alter.call(spans(raw), spans(raw, 1).first)
+        result = MOD.analyze(local_capture(raw, roots), [], traces: raw)
+        assert(result.dig('coverage', 'android_output_directory_producer_observations').zero?)
+        assert(result['gaps'].include?('compiler_directory_or_empty_input_owner_unproven'))
+      end
+    end
+  end
+
   LOCAL_KLIB = '{work}/build/tasks/_native_compileIosSimulatorArm64Debug/native.klib'
 
   def self.local_trace(args, name:, span:, start_ns:, end_ns:, trace: 'c' * 32)

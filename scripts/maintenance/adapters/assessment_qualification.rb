@@ -84,7 +84,7 @@ module Maintenance
       FileUtils.mkdir_p(parent)
       host_path = File.join(parent, Maintenance.digest(host) + '.json')
       RunStore.atomic(host_path, host)
-      @code_files = [__FILE__, host_path] + %w[assessment_check.rb assessment_provenance.py assessment_library_member.py kotlin_check.rb lib/kotlin_evidence.rb lib/build_inputs.rb lib/assessment_ownership.rb lib/assessment_compiler_plugins.rb lib/assessment_classpaths.rb lib/assessment_compiler_libraries.rb lib/assessment_publication_queue.rb adapters/delegated_resolution.gradle adapters/kotlin_resources.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
+      @code_files = [__FILE__, host_path] + %w[assessment_check.rb assessment_provenance.py assessment_library_member.py kotlin_check.rb lib/kotlin_evidence.rb lib/build_inputs.rb lib/assessment_ownership.rb lib/assessment_compiler_plugins.rb lib/assessment_classpaths.rb lib/assessment_android_outputs.rb lib/assessment_compiler_libraries.rb lib/assessment_publication_queue.rb adapters/delegated_resolution.gradle adapters/kotlin_resources.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files += %w[assessment_services.py lib/assessment_services.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files += %w[assessment_provider_trace.java lib/assessment_provider_trace.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files << File.join(root, 'scripts/maintenance/lib/assessment_kotlin_tuple.rb')
@@ -165,6 +165,7 @@ module Maintenance
       return { 'state' => 'incomplete', 'gaps' => ['passing_resolution_pair_unavailable'] } unless result['state'] == 'checks_passed'
       id = result.fetch('run_id')
       phase_evidence = {}
+      phase_traces = {}
       sdk_captures = {}
       phase_inputs = %w[baseline candidate].to_h do |phase|
         control = File.join(store.path(id), 'steps', phase + '-toolchain-mobile')
@@ -199,7 +200,12 @@ module Maintenance
           owners = owners.merge('provider_method_observations' => trace)
         end
         authority = AssessmentCompilerPlugins.authority(http, owners['toolchain_version']) if owners['effective_settings']
-        traces = read.call('compiler-traces') if evidence.key?('compiler-traces')
+        traces = nil
+        if evidence.key?('compiler-traces')
+          traces = read.call('compiler-traces')
+          ref = evidence.fetch('compiler-traces')
+          phase_traces[phase] = { 'file' => File.join(control, ref.fetch('file')).delete_prefix(root + '/'), 'sha256' => ref.fetch('sha256') }
+        end
         inputs = AssessmentSecurity.queries(graphs, provenance, plugin_authority: authority, compiler_traces: traces)
         inputs['provider_method_observations'] = owners['provider_method_observations'] if owners['provider_method_observations']
         trace = inputs['provider_method_observations']
@@ -211,6 +217,7 @@ module Maintenance
         'assessment_deadline' => (Time.now.utc + [http.remaining_seconds, 2700].min).iso8601(6),
         'qualification_result' => { 'file' => store.path(id, '.result.json').delete_prefix(root + '/'), 'sha256' => Maintenance.file_sha(store.path(id, '.result.json')) },
         'phase_provenance' => phase_evidence, 'phase_inputs_sha256' => Maintenance.digest(phase_inputs))
+      context['phase_compiler_traces'] = phase_traces unless phase_traces.empty?
       queue = AssessmentPublicationQueue.new(path: File.join(http.output, 'publication-queue.json'), binding: context,
         max_age_seconds: policy.fetch('release_evidence_max_age_hours') * 3600)
       sdk_platform = nil

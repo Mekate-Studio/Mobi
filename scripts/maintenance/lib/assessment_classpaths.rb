@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'assessment_ownership'
+require_relative 'assessment_android_outputs'
 
 module Maintenance
   module AssessmentClasspaths
@@ -326,6 +327,7 @@ module Maintenance
       raise Failure, 'compiler_classpath_text_limit' if JSON.generate(owners).bytesize > MAX_TEXT
       _scopes, index = AssessmentOwnership.references(owners)
       local = traces ? local_klib_producers(owners, capture, traces) : {}
+      android_outputs = traces ? AssessmentAndroidOutputs.producers(calls, traces) : {}
       gaps = calls.flat_map { |call| call.fetch('input_gaps') } + Array(capture['gaps'])
       bytes = 0
       charge = lambda do |row|
@@ -355,6 +357,10 @@ module Maintenance
             gaps << binding['state'] unless binding['state'] == 'selected_maven_owner_observed'
             charge.call({ 'path' => path, 'identity' => id }.merge(binding))
           end
+        elsif id['kind'] == 'directory' && id['entries'].positive? && id['bytes'].positive? && android_outputs.key?(path)
+          gaps << 'android_output_directory_compile_time_bytes_unproven'
+          charge.call({ 'path' => path, 'identity' => id, 'state' => 'selected_android_output_directory_producer_observed',
+            'producer' => android_outputs.fetch(path) })
         else
           gaps << 'compiler_directory_or_empty_input_owner_unproven'
           charge.call({ 'path' => path, 'identity' => id, 'state' => 'owner_unproven' })
@@ -377,6 +383,7 @@ module Maintenance
           'inputs_with_observed_owner' => bindings.count { |row| row['state'] == 'selected_maven_owner_observed' },
           'local_klib_producer_observations' => bindings.count { |row| row['state'] == 'selected_local_klib_producer_observed' },
           'android_resource_task_observations' => bindings.count { |row| row['state'] == 'selected_android_resource_task_output_observed' },
+          'android_output_directory_producer_observations' => bindings.count { |row| row['state'] == 'selected_android_output_directory_producer_observed' },
           'archives_with_explicit_input_match' => observations.size,
           'unassigned_archives_with_explicit_input_match' => observations.count { |row| row['observed_resolver_owner_state'] != 'selected_maven_owner_observed' } },
         'gaps' => gaps.uniq.sort, 'selected_classpath_proven' => false, 'adoption_authorized' => false, 'retirement_authorized' => false }

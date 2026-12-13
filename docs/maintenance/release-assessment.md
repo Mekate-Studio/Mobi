@@ -78,8 +78,9 @@ Interrupted publication work can be continued locally with:
 ```
 
 This recovery command checks current source/Git/policy, the passing qualification
-result, both original phase provenance files, phase specifications, registry,
-raw body hashes and original receipt freshness before issuing requests. It writes
+result, both original phase provenance files, the compiler traces when bound
+by the checkpoint, phase specifications, registry, raw body hashes and original
+receipt freshness before issuing requests. It writes
 a separate scoped result and exits 2: it renews neither the original assessment
 packet nor advisory coverage or approval, and runs no native jobs. Changed,
 symlinked, stale/future or expired evidence refuses. The queue's ten-minute wall
@@ -418,6 +419,14 @@ the exact output path, a single library producer, same trace and target, and
 producer completion before every selected consumer. It attaches the post-build
 fingerprint and retains the invocation-time byte gap. Publication leads come
 from Maven inputs. See the [local KLib evidence](evidence/2026-12-12-local-klib-producers.md).
+
+Selected Android Debug compiler output directories can carry an observed
+local producer. The assessor checks the exact task output declaration and
+compiler execution in the bound trace, requires an unambiguous producer, and
+orders each selected classpath or friend consumer after task completion.
+The paired report retains the post-build fingerprint, the invocation-time
+byte gap, and the producing and consuming spans. See the
+[Android directory producer evidence](evidence/2026-12-13-android-output-directory-producers.md).
 
 The delegated observer fingerprints the selected Android Debug resource JAR
 when the exact Gradle task executes and declares the output. The assessor

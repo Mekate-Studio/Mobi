@@ -486,6 +486,61 @@ module PublicationQueueTest
     end
   end
 
+  test('owned recovery uses the bound compiler traces for directory producers and refuses trace drift') do
+    CompilerClasspathsTest.fixture do |roots|
+      CompilerClasspathsTest.write_android_output(roots)
+      raw = CompilerClasspathsTest.android_output_traces
+      library = CompilerLibrariesTest.path
+      file = File.join(roots.fetch('{home}'), library.delete_prefix('{home}/'))
+      FileUtils.mkdir_p(File.dirname(file))
+      File.binwrite(file, CompilerLibrariesTest::BODY)
+      arguments = CompilerClasspathsTest.spans(raw, 1).first.fetch('attributes').find { |entry| entry['key'] == 'compiler-args' }
+      arguments.dig('value', 'arrayValue', 'values').first['stringValue'] += ':' + library
+      owners = CompilerClasspathsTest.local_capture(raw, roots)
+      provenance = { 'owner_inputs' => owners, 'archives' => [] }
+      classpaths = Maintenance::AssessmentClasspaths.analyze(owners, [], traces: raw)
+      specs = pair(Maintenance::AssessmentCompilerLibraries.requirements(provenance, classpaths: classpaths))
+      root = File.realpath(roots.fetch('{work}'))
+      system('/usr/bin/git', '-C', root, 'init', '-q') || raise('fixture git init failed')
+      File.write(File.join(root, '.gitignore'), ".maintenance/\n")
+      File.write(File.join(root, 'maintenance-policy.json'), JSON.generate('release_evidence_max_age_hours' => 24))
+      binding = MOD.source_binding(root)
+      prefix = '.maintenance/runs-release-assessment/' + ('a' * 32)
+      binding['phase_provenance'] = {}; binding['phase_compiler_traces'] = {}
+      specs.each_key do |phase|
+        control = prefix + '/steps/' + phase + '-toolchain-mobile/'
+        FileUtils.mkdir_p(File.join(root, control))
+        { 'phase_provenance' => ['assessment-provenance.json', provenance], 'phase_compiler_traces' => ['compiler-traces.json', raw] }.each do |key, (name, body)|
+          file = control + name
+          Maintenance::RunStore.atomic(File.join(root, file), body)
+          binding[key][phase] = { 'file' => file, 'sha256' => Maintenance.file_sha(File.join(root, file)) }
+        end
+      end
+      result = prefix + '.result.json'
+      Maintenance::RunStore.atomic(File.join(root, result), { 'state' => 'checks_passed', 'binding' => binding.slice('source_sha256', 'git') })
+      binding['qualification_result'] = { 'file' => result, 'sha256' => Maintenance.file_sha(File.join(root, result)) }
+      directory = File.join(root, '.maintenance/release-assessments', 'b' * 32, 'evidence')
+      FileUtils.mkdir_p(directory)
+      path = File.join(directory, 'publication-queue.json')
+      first = http(directory, ->(_url) { CompilerLibrariesTest.identity.fetch('sha256') })
+      MOD.new(path: path, binding: binding).collect(first, specs)
+      assert(first.requests == 1)
+      offline = http(directory, ->(_url) { raise 'Unexpected provider request' })
+      replay = MOD.resume(root, path, http: offline)
+      assert(replay['phases'].values.all? { |phase| phase.dig('coverage', 'android_output_directory_producer_observations') == 1 })
+      trace = binding['phase_compiler_traces']['baseline'].fetch('file')
+      original = File.binread(File.join(root, trace))
+      File.write(File.join(root, trace), '[]')
+      reject('publication_qualification_changed') { MOD.resume(root, path, http: offline) }
+      File.binwrite(File.join(root, trace), original)
+      reseal(path) { |data| data['binding']['phase_compiler_traces']['baseline'] = binding['phase_compiler_traces']['candidate'] }
+      reject('publication_phase_path_mismatch') { MOD.resume(root, path, http: offline) }
+      reseal(path) { |data| data['binding']['phase_compiler_traces'].delete('baseline') }
+      reject('publication_resume_phase_coverage') { MOD.resume(root, path, http: offline) }
+      assert(offline.requests.zero?)
+    end
+  end
+
   if $PROGRAM_NAME == __FILE__
     failures = 0
     @tests.each do |name, block|
