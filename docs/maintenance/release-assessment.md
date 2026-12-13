@@ -506,10 +506,13 @@ The publication queue can replace a missing/invalid sidecar with artifact bytes
 from the same configured registry. For this fallback it caps the response at
 the largest selected whole-file size for the exact publication across both phases,
 up to 8 MiB. Each phase still requires its own SHA-256 and size match. A body
-that exceeds the cap remains unverified. AAR member checks use the archive cap
-because the extracted file cannot bound the containing archive. When the queue's aggregate byte limit
-refuses a reservation, that publication stays pending and later requests can
-use the remaining bytes. The paired summary counts those deferrals. Throttling,
+that exceeds the cap remains unverified. AAR member checks start with the full
+archive cap. If the aggregate byte limit refuses it, the largest captured whole
+AAR size for that publication can bound one smaller attempt. An oversized
+response remains unverified and retains its smaller-cap refusal and charge.
+A capture of only the extracted member supplies no archive size. When the queue
+cannot admit a reservation, that publication stays pending and later requests
+can use the remaining bytes. The paired summary counts those deferrals. Throttling,
 deadlines and other quota pauses trigger no endpoint fallback or immediate retry.
 Retry-After state survives restart. AAR inspection has a 10-second
 process deadline, 4,096 entries and an 8-MiB member cap. Parsing and results retain

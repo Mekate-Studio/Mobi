@@ -187,6 +187,63 @@ module PublicationQueueTest
     end
   end
 
+  test('aggregate pressure admits one capture-sized AAR from both phase selections') do
+    archive = CompilerLibrariesTest.path('example/library/1.0/library-1.0.aar')
+    member = CompilerLibrariesTest.path('example/library/1.0/library-1.0/classes.jar')
+    publisher = CompilerLibrariesTest.aar([['classes.jar', 'selected classes']])
+    baseline = CompilerLibrariesTest.provenance(archive => 'older archive', member => 'selected classes')
+    candidate = CompilerLibrariesTest.provenance(archive => publisher, member => 'selected classes')
+    specs = { 'baseline' => CompilerLibrariesTest.spec(baseline), 'candidate' => CompilerLibrariesTest.spec(candidate) }
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      with_limits('bytes' => publisher.bytesize) do
+        runner = queue(directory)
+        client = http(directory, ->(url) { raise 'Unexpected checksum' if url.end_with?('.sha256'); publisher })
+        phases = runner.collect(client, specs)
+        ledger = MOD.read(runner.path).fetch('ledger')
+        assert(client.requests == 1 && ledger.first.values_at('limit', 'charged_bytes') == [publisher.bytesize, publisher.bytesize])
+        assert(phases['candidate']['coverage']['verified_inputs'] == 2 && phases['baseline']['coverage']['verified_inputs'] == 1)
+        assert(phases['baseline']['bindings'].find { |row| row['path'] == archive }['state'] == 'compiler_library_published_bytes_differ')
+        offline = http(directory, ->(_url) { raise 'Unexpected provider request' })
+        assert(runner.collect(offline, specs)['candidate']['coverage']['verified_inputs'] == 2 && offline.requests.zero?)
+        reseal(runner.path) { |data| data['ledger'].first['limit'] += 1 }
+        reject('invalid_publication_request_ledger') { runner.collect(offline, specs) }
+      end
+      with_limits('bytes' => publisher.bytesize - 1) do
+        runner = MOD.new(path: File.join(directory, 'pending.json'), binding: binding)
+        client = http(directory, ->(_url) { raise 'Unexpected provider request' })
+        phases = runner.collect(client, specs)
+        assert(client.requests.zero? && runner.pending_count == 1)
+        assert(phases.values.all? { |row| row['references'].first['reason'] == 'publication_total_byte_budget' })
+      end
+    end
+  end
+
+  test('an oversized response under an AAR size hint earns no matches or wider retry') do
+    archive = CompilerLibrariesTest.path('example/library/1.0/library-1.0.aar')
+    member = CompilerLibrariesTest.path('example/library/1.0/library-1.0/classes.jar')
+    selected = 'small selected AAR'
+    publisher = CompilerLibrariesTest.aar([['classes.jar', 'selected classes']])
+    specs = pair(CompilerLibrariesTest.spec(CompilerLibrariesTest.provenance(archive => selected, member => 'selected classes')))
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      with_limits('bytes' => 4096) do
+        runner = queue(directory)
+        client = http(directory, ->(_url) { publisher })
+        phases = runner.collect(client, specs)
+        ledger = MOD.read(runner.path).fetch('ledger')
+        assert(client.requests == 1 && ledger.first.values_at('state', 'limit', 'charged_bytes') == ['failure', selected.bytesize, selected.bytesize])
+        assert(client.failures.last['reason'] == 'provider_response_size')
+        assert(phases.values.all? do |phase|
+          phase['coverage']['verified_inputs'].zero? && phase['references'].first['reason'] == MOD::ARCHIVE_HINT_REFUSAL
+        end)
+        offline = http(directory, ->(_url) { raise 'Unexpected wider retry' })
+        replay = runner.collect(offline, specs)
+        assert(offline.requests.zero? && replay['baseline']['references'].first['reason'] == MOD::ARCHIVE_HINT_REFUSAL)
+      end
+    end
+  end
+
   test('a large archive refusal leaves room for smaller checksums in later batches') do
     paths = {
       CompilerLibrariesTest.path('example/a-archive/1/a-archive-1/classes.jar') => 'nested classes',

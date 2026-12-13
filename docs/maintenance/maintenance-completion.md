@@ -108,9 +108,11 @@ coverage remain open. See the
 [queue replay evidence](evidence/2026-12-13-publication-queue-byte-deferrals.md).
 
 Capture-sized direct downloads brought the same offline replay to 173 verified
-baseline inputs and 172 candidate inputs within the existing byte limit.
-AAR container work and fresh paired provider evidence remain open. See the
-[direct download replay](evidence/2026-12-13-direct-publication-size-bounds.md).
+baseline inputs and 172 candidate inputs. Smaller AAR attempts under aggregate
+byte pressure raised coverage to 222 verified inputs in each phase. Broad
+selected-input and fresh paired provider coverage remain open. See the
+[direct download replay](evidence/2026-12-13-direct-publication-size-bounds.md)
+and [AAR size replay](evidence/2026-12-13-aar-publication-size-bounds.md).
 
 ## MNT-04
 

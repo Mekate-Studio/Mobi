@@ -109,7 +109,7 @@ module Maintenance
       leads.group_by { |input| input.fetch('lead').fetch('url') }.sort_by { |url, rows| [rows.map { |row| row.fetch('priority') }.min, url] }
     end
 
-    def direct_fallback_limit(rows)
+    def whole_file_limit(rows)
       largest = rows.map { |row| row.fetch('identity').fetch('bytes') }.max
       raise Failure, 'compiler_library_input_fingerprint_unavailable' unless largest&.positive?
 
@@ -138,7 +138,7 @@ module Maintenance
         raise unless artifact_fallback && !needs_member && alternatives.include?(error.message)
         request_url = url
         full_body = true
-        body = fetch.call(url, direct_fallback_limit(rows))
+        body = fetch.call(url, whole_file_limit(rows))
       end
       raise Failure, 'compiler_library_reference_body_limit' unless body.is_a?(String) && body.bytesize.positive? && body.bytesize <= MAX_BODY
       sha = Digest::SHA256.hexdigest(body)
