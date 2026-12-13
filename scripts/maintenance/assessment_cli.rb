@@ -347,8 +347,11 @@ module Maintenance
           detail = sdk_platform['reason'] ? " (#{sdk_platform['reason']})" : ''
           lines << "- Android SDK platform publication: #{phases.join(', ')}#{detail}; #{cost.fetch('requests')} requests, #{cost.fetch('charged_bytes')} charged bytes."
           bindings = %w[baseline candidate].map do |phase|
-            count = row.dig('stages', 'security', 'advisories', phase, 'compiler_library_ownership', 'coverage', 'android_sdk_platform_publisher_matches')
-            "#{phase} #{count == 1 ? 'matched' : 'unproven'}"
+            libraries = row.dig('stages', 'security', 'advisories', phase, 'compiler_library_ownership')
+            publisher = libraries&.dig('coverage', 'android_sdk_platform_publisher_matches') == 1 ? 'matched' : 'unproven'
+            span_count = libraries&.dig('coverage', 'android_sdk_platform_window_spans').to_i
+            windows = span_count.positive? ? "#{span_count} spans enclosed" : 'unproven'
+            "#{phase} #{publisher}, command-window coverage #{windows}"
           end
           lines << "- Android SDK compiler input binding: #{bindings.join(', ')}."
         end

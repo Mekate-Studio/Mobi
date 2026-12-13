@@ -84,7 +84,7 @@ module Maintenance
       FileUtils.mkdir_p(parent)
       host_path = File.join(parent, Maintenance.digest(host) + '.json')
       RunStore.atomic(host_path, host)
-      @code_files = [__FILE__, host_path] + %w[assessment_check.rb assessment_provenance.py assessment_library_member.py kotlin_check.rb lib/kotlin_evidence.rb lib/build_inputs.rb lib/assessment_ownership.rb lib/assessment_compiler_plugins.rb lib/assessment_classpaths.rb lib/assessment_android_outputs.rb lib/assessment_compiler_libraries.rb lib/assessment_publication_queue.rb adapters/delegated_resolution.gradle adapters/kotlin_resources.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
+      @code_files = [__FILE__, host_path] + %w[assessment_check.rb assessment_provenance.py assessment_library_member.py kotlin_check.rb lib/kotlin_evidence.rb lib/build_inputs.rb lib/assessment_ownership.rb lib/assessment_compiler_plugins.rb lib/assessment_classpaths.rb lib/assessment_android_sdk_platform.rb lib/assessment_android_outputs.rb lib/assessment_compiler_libraries.rb lib/assessment_publication_queue.rb adapters/delegated_resolution.gradle adapters/kotlin_resources.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files += %w[assessment_services.py lib/assessment_services.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files += %w[assessment_provider_trace.java lib/assessment_provider_trace.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files << File.join(root, 'scripts/maintenance/lib/assessment_kotlin_tuple.rb')
