@@ -68,7 +68,8 @@ module Maintenance
         'source' => source.public_identity, 'source_sha256' => Maintenance.digest(source.files), 'git' => source.git_identity, 'policy_sha256' => Maintenance.file_sha(policy_path),
         'bounds' => { 'seconds' => 2700, 'official_evidence_api_requests' => AssessmentPublicationQueue::ASSESSMENT_REQUESTS,
           'official_request_accounting' => 'http_requests_plus_git_inventory_acquisitions', 'official_response_bytes' => AssessmentPublicationQueue::ASSESSMENT_BYTES, 'publication_queue' => AssessmentPublicationQueue::LIMITS,
-          'release_pages_per_provider' => 4, 'release_name_records' => AssessmentReleaseNames::MAX_RECORDS, 'release_name_proofs' => AssessmentReleaseNames::MAX_PROOFS, 'source_aliases_per_version' => AssessmentReleaseIdentity::MAX_ALIASES, 'tag_inventory_seconds' => 30, 'tag_inventory_records' => AssessmentCatalog::MAX_TAG_RECORDS, 'tag_inventory_bytes' => AssessmentHTTP::MAX_BYTES, 'tag_inventory_acquisitions_per_repository' => 1, 'qualified_candidates' => 1, 'concurrency' => 1, 'source_git_seconds' => 120, 'source_git_storage_bytes' => AssessmentGit::MAX_STORAGE, 'source_git_changed_file_limit' => AssessmentGit::MAX_FILES, 'cache' => 'fresh_per_run_with_bound_publication_recovery' },
+          'release_pages_per_provider' => 4, 'release_name_records' => AssessmentReleaseNames::MAX_RECORDS, 'release_name_proofs' => AssessmentReleaseNames::MAX_PROOFS, 'source_aliases_per_version' => AssessmentReleaseIdentity::MAX_ALIASES, 'tag_inventory_seconds' => 30, 'tag_inventory_records' => AssessmentCatalog::MAX_TAG_RECORDS, 'tag_inventory_bytes' => AssessmentHTTP::MAX_BYTES, 'tag_inventory_acquisitions_per_repository' => 1, 'qualified_candidates' => 1, 'concurrency' => 1, 'source_git_seconds' => 120, 'source_git_storage_bytes' => AssessmentGit::MAX_STORAGE, 'source_git_changed_file_limit' => AssessmentGit::MAX_FILES, 'cache' => 'fresh_per_run_with_bound_publication_recovery_and_fresh_local_checksum_reuse',
+          'retained_publication_checksums' => AssessmentPublicationChecksumCache::MAX_SIDECARS },
         'adoption_authorized' => false, 'retirement_authorized' => false, 'pr_creation_authorized' => false,
         'assessment_prerequisite_complete' => false, 'catalogs' => {}, 'assessments' => [], 'gaps' => [] }
       report['bounds']['android_sdk_platform'] = {
@@ -230,6 +231,7 @@ module Maintenance
       RunStore.atomic(history_path, snapshot)
 
       checkpoint(report, http)
+      AssessmentPublicationChecksumCache.new(@root, policy_sha256: report.fetch('policy_sha256')).remember(@output, report)
       report
     rescue StandardError, Interrupt => error
       if report
@@ -358,7 +360,8 @@ module Maintenance
         queue = row.dig('stages', 'security', 'advisories', 'baseline', 'compiler_library_ownership', 'publication_queue')
         if queue
           lines << "- Library publications: #{queue.fetch('finished_publications')} processed, #{queue.fetch('pending_publications')} pending, " +
-            "with #{queue.fetch('byte_deferred_publications')} explicitly deferred by the aggregate byte limit."
+            "with #{queue.fetch('byte_deferred_publications')} explicitly deferred by the aggregate byte limit. " +
+            "Reused #{queue.fetch('retained_checksum_publications', 0)} fresh local checksum receipts."
         end
         membership = row.dig('stages', 'impact', 'selected_service_membership')
         if membership

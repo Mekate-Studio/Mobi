@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'assessment_compiler_libraries'
+require_relative 'assessment_publication_checksum_cache'
 require_relative 'run_store'
 
 module Maintenance
@@ -17,9 +18,10 @@ module Maintenance
       publication_request_budget publication_batch_byte_budget publication_deadline].push(TOTAL_BYTE_PAUSE).freeze
     attr_reader :pending_count, :path
 
-    def initialize(path:, binding:, now: nil, max_age_seconds: 86_400, batches: LIMITS['batches'])
+    def initialize(path:, binding:, now: nil, max_age_seconds: 86_400, batches: LIMITS['batches'], checksum_cache: nil)
       @path = File.expand_path(path); @directory = File.dirname(@path); @binding = binding
       @clock = now || -> { Time.now.utc }; @max_age = max_age_seconds; @batch_count = batches
+      @checksum_cache = checksum_cache
       raise Failure, 'invalid_publication_batch_count' unless batches.is_a?(Integer) && batches.between?(1, LIMITS['batches'])
     end
 
@@ -45,8 +47,8 @@ module Maintenance
       RunStore.atomic(@path, @state)
     end
 
-    def read_body(receipt)
-      file = File.join(@directory, receipt.fetch('sha256') + '.body')
+    def read_body(receipt, directory: @directory)
+      file = File.join(directory, receipt.fetch('sha256') + '.body')
       # Bound the read itself and reject symlink/FIFO replacement, including a
       # change between checkpoint validation and later interpretation.
       File.open(file, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |stream|
@@ -92,12 +94,27 @@ module Maintenance
       end
       raise Failure, 'invalid_publication_aggregate_cost' unless @state['base_requests'].is_a?(Integer) && @state['base_requests'] >= 0 && @state['base_bytes'].is_a?(Integer) && @state['base_bytes'] >= 0 &&
         @state['base_requests'] + ledger.size <= ASSESSMENT_REQUESTS && @state['base_bytes'] + charged <= ASSESSMENT_BYTES && charged <= LIMITS['bytes']
-      raise Failure, 'invalid_publication_response_set' unless @state['responses'].is_a?(Hash) && @state['responses'].size <= LIMITS['requests']
+      responses = @state.fetch('responses')
+      raise Failure, 'invalid_publication_response_set' unless responses.is_a?(Hash)
+      retained = responses.count { |_url, response| response['state'] == 'retained' }
+      unless retained <= AssessmentPublicationChecksumCache::MAX_SIDECARS && responses.size - retained <= LIMITS['requests']
+        raise Failure, 'invalid_publication_response_set'
+      end
+      if retained.positive?
+        origin = @state.fetch('retained_checksum_origin')
+        prior = @checksum_cache&.load(origin)
+        raise Failure, 'publication_retained_checksum_source_changed' unless prior && prior['reference'] == origin
+      end
       raise Failure, 'invalid_publication_throttles' unless @state['throttles'].is_a?(Hash) && @state['throttles'].all? { |host, stamp| AssessmentHTTP::HOSTS.include?(host) && Time.iso8601(stamp) }
-      @state['responses'].each do |url, response|
-        raise Failure, 'invalid_publication_response_url' unless request_limits.key?(url) && ledger.any? { |entry| entry['url'] == url && entry['state'] == response['state'] }
+      responses.each do |url, response|
+        raise Failure, 'invalid_publication_response_url' unless request_limits.key?(url)
         stamp = Time.iso8601(response.fetch('retrieved_at'))
         raise Failure, 'publication_response_stale_or_future' unless stamp <= now && now - stamp <= @max_age
+        if response['state'] == 'retained'
+          validate_retained_checksum(url, response, prior)
+          next
+        end
+        raise Failure, 'invalid_publication_response_url' unless ledger.any? { |entry| entry['url'] == url && entry['state'] == response['state'] }
         if response['state'] == 'success'
           receipt = response.fetch('receipt')
           raise Failure, 'publication_receipt_mismatch' unless receipt['url'] == url && receipt['request_sha256'] == Maintenance.digest(nil) && receipt['retrieved_at'] == response['retrieved_at'] &&
@@ -111,6 +128,76 @@ module Maintenance
       end
     rescue KeyError, TypeError, NoMethodError, ArgumentError
       raise Failure, 'malformed_publication_checkpoint'
+    end
+
+    def annotated_checksum(receipt, prior)
+      receipt.merge('retained_from_packet_sha256' => prior.fetch('reference').fetch('packet_sha256'))
+    end
+
+    def checksum_matches?(url, body, rows)
+      digest = AssessmentCompilerLibraries.checksum(body, url)
+      rows.all? { |row| row.dig('identity', 'sha256') == digest }
+    end
+
+    def validate_retained_checksum(url, response, prior)
+      publication = url.delete_suffix('.sha256')
+      original = prior.fetch('receipts')[url]
+      receipt = response.fetch('receipt')
+      unless url.end_with?('.sha256') && @state['finished'].include?(publication) && original &&
+        receipt == annotated_checksum(original, prior) && response['retrieved_at'] == original['retrieved_at'] &&
+        checksum_matches?(publication, read_body(receipt), @groups.to_h.fetch(publication))
+        raise Failure, 'publication_retained_checksum_binding_mismatch'
+      end
+    end
+
+    def reuse_checksums
+      # Once a checkpoint admits receipts, recovery validates the original
+      # source instead of switching to the latest packet.
+      return unless @checksum_cache && @groups.any? && !@state['retained_checksum_origin']
+
+      prior = @checksum_cache.load
+      return unless prior
+
+      attempts = 0
+      changed = false
+      groups = @groups.reject do |url, rows|
+        @state['finished'].include?(url) || @state['responses'].key?(url + '.sha256') ||
+          @state['responses'].key?(url) || rows.any? { |row| row.dig('lead', 'member') }
+      end
+      groups.each do |publication, rows|
+        url = publication + '.sha256'
+        original = prior.fetch('receipts')[url]
+        next unless original
+        break if attempts >= AssessmentPublicationChecksumCache::MAX_SIDECARS
+
+        attempts += 1
+        now = @clock.call
+        break unless remaining_seconds(now) > 10
+
+        stamp = Time.iso8601(original.fetch('retrieved_at'))
+        next unless stamp <= now && now - stamp <= @max_age
+
+        body = read_body(original, directory: prior.fetch('directory'))
+        next unless checksum_matches?(publication, body, rows)
+
+        file = File.join(@directory, original.fetch('sha256') + '.body')
+        begin
+          File.open(file, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) { |stream| stream.write(body) }
+        rescue Errno::EEXIST
+          read_body(original)
+        end
+        @state['responses'][url] = { 'state' => 'retained', 'retrieved_at' => original.fetch('retrieved_at'),
+          'receipt' => annotated_checksum(original, prior) }
+        @state['finished'] << publication
+        changed = true
+      rescue Failure, ArgumentError, KeyError, SystemCallError
+        # Unusable cache entries get the normal bounded acquisition.
+        next
+      end
+      if changed
+        @state['retained_checksum_origin'] = prior.fetch('reference')
+        save
+      end
     end
 
     def self.resume(root, path, http: nil)
@@ -152,7 +239,8 @@ module Maintenance
       end
       policy = JSON.parse(File.read(File.join(root, 'maintenance-policy.json')))
       queue = new(path: path, binding: binding.reject { |key, _| %w[phase_specifications_sha256 registry].include?(key) },
-        max_age_seconds: policy.fetch('release_evidence_max_age_hours') * 3600)
+        max_age_seconds: policy.fetch('release_evidence_max_age_hours') * 3600,
+        checksum_cache: AssessmentPublicationChecksumCache.new(root, policy_sha256: current.fetch('policy_sha256')))
       http ||= AssessmentHTTP.new(File.dirname(path), max_requests: LIMITS['requests'], seconds: LIMITS['seconds'], max_total_bytes: LIMITS['bytes'])
       results = queue.collect(http, data.fetch('specifications'))
       raise Failure, 'publication_resume_source_changed' unless current == source_binding(root)
@@ -168,9 +256,13 @@ module Maintenance
 
     def charged; @state.fetch('ledger').sum { |entry| entry.fetch('charged_bytes') }; end
 
+    def remaining_seconds(now = @clock.call)
+      remaining = LIMITS['seconds'] - (now - Time.iso8601(@state.fetch('created_at')))
+      @expected['assessment_deadline'] ? [remaining, Time.iso8601(@expected['assessment_deadline']) - now].min : remaining
+    end
+
     def fetch(http, url, limit, cached_only: false)
-      remaining = LIMITS['seconds'] - (@clock.call - Time.iso8601(@state.fetch('created_at')))
-      remaining = [remaining, Time.iso8601(@expected['assessment_deadline']) - @clock.call].min if @expected['assessment_deadline']
+      remaining = remaining_seconds
       raise Failure, 'publication_deadline' unless remaining > 10
       if (response = @state['responses'][url])
         raise Failure, response.fetch('reason') if response['state'] == 'failure'
@@ -258,6 +350,7 @@ module Maintenance
                      'finished' => [], 'ledger' => [], 'responses' => {}, 'batches' => [], 'throttles' => {} }
                  end
         validate
+        reuse_checksums
         references = @groups.filter_map { |url, rows| interpret(http, url, rows, cached_only: true) if @state['finished'].include?(url) }
         stop_reason = nil
         byte_deferred = {}
@@ -299,6 +392,7 @@ module Maintenance
         cost = { 'state' => @pending_count.zero? ? 'exhausted' : 'paused', 'pending_publications' => @pending_count,
           'finished_publications' => @state['finished'].size, 'byte_deferred_publications' => byte_deferred.size, 'batches' => @state['batches'].size, 'charged_requests' => @state['ledger'].size,
           'charged_bytes' => charged, 'base_requests' => @state['base_requests'], 'base_bytes' => @state['base_bytes'],
+          'retained_checksum_publications' => @state['responses'].count { |_url, response| response['state'] == 'retained' },
           'created_at' => @state['created_at'], 'limits' => LIMITS, 'checkpoint_sha256' => @state['sha256'], 'reason' => stop_reason }
         specifications.to_h do |phase, spec|
           [phase, spec ? AssessmentCompilerLibraries.bind(spec, references).merge('publication_queue' => cost) : { 'state' => 'not_requested', 'gaps' => [], 'publication_queue' => cost }]
