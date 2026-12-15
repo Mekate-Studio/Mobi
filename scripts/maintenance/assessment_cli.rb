@@ -363,6 +363,11 @@ module Maintenance
             "with #{queue.fetch('byte_deferred_publications')} explicitly deferred by the aggregate byte limit. " +
             "Reused #{queue.fetch('retained_checksum_publications', 0)} fresh local checksum receipts."
         end
+        reused_archives = (row.dig('stages', 'security', 'advisories') || {}).filter_map do |phase, advisory|
+          count = advisory['reused_archive_publications']
+          "#{phase} #{count}" if count&.positive?
+        end
+        lines << "- Archive claims evaluated with existing JAR receipts: #{reused_archives.join(', ')}." if reused_archives.any?
         membership = row.dig('stages', 'impact', 'selected_service_membership')
         if membership
           phases = membership.fetch('phases').map { |phase, value| phase + ' ' + value.fetch('state') }

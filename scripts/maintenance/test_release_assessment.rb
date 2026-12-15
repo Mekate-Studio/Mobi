@@ -2291,6 +2291,70 @@ module ReleaseAssessmentTest
     assert(missing['state'] == 'incomplete' && missing['reasons'].include?('provider_request_budget'))
   end
 
+  test('archive claims reuse exact checksum and artifact receipts without borrowing phase identities') do
+    %w[sidecar artifact].each do |authority|
+      Dir.mktmpdir do |directory|
+        claim = checksum_claim
+        publisher = Maintenance::AssessmentCompilerPlugins.artifact_url(claim.fetch('component'))
+        artifact = 'published jar bytes'
+        expected = authority == 'sidecar' ? 'a' * 64 : Digest::SHA256.hexdigest(artifact)
+        http = Maintenance::AssessmentHTTP.new(directory, transport: lambda do |url|
+          if url.end_with?('.sha256')
+            raise Maintenance::Failure, 'provider_http_404' if authority == 'artifact'
+            expected
+          else
+            artifact
+          end
+        end)
+        input = { 'lead' => { 'component' => claim.fetch('component'), 'url' => publisher, 'extension' => 'jar' },
+          'identity' => { 'sha256' => expected, 'bytes' => artifact.bytesize } }
+        reference = Maintenance::AssessmentCompilerLibraries.reference(http, publisher, [input], fetch: ->(url, limit) { http.get(url, max_bytes: limit, json: false) }, artifact_fallback: true)
+        requests = http.requests
+        claim = claim.merge('identity' => input['identity'])
+        compared = Maintenance::AssessmentSecurity.byte_references(http, [claim], compiler_references: [reference], acquire: false)
+        match = compared.fetch('references').first
+        assert(http.requests == requests && compared['reused_compiler_publications'] == 1 && compared.fetch('gaps').empty?)
+        assert(match['state'] == (authority == 'sidecar' ? 'published_checksum_matches' : 'published_artifact_bytes_match'))
+        assert(match['receipt_sha256'] == reference['receipt_sha256'] && !compared['selected_classpath_proven'])
+        candidate = claim.merge('identity' => claim.fetch('identity').merge('sha256' => 'f' * 64))
+        mismatch = Maintenance::AssessmentSecurity.byte_references(http, [candidate], compiler_references: [reference], acquire: false)
+        assert(mismatch.fetch('references').first['state'] == 'published_bytes_differ' && mismatch.fetch('gaps').include?('unverified_maven_reference_bytes'))
+
+        variants = [[reference, reference.dup]] + [
+          { 'classifier' => 'debug' }, { 'members' => { 'classes.jar' => {} } },
+          { 'receipt_sha256' => 'b' * 64 }, { 'request_url' => publisher + '.other' },
+          { 'identity' => { 'sha256' => 'b' * 64, 'bytes' => artifact.bytesize } }
+        ].map { |change| [reference.merge(change)] }
+        variants.each do |refs|
+          refusal = Maintenance::AssessmentSecurity.byte_references(http, [claim], compiler_references: refs, acquire: false)
+          assert(http.requests == requests && refusal.fetch('reused_compiler_publications').zero? && refusal.fetch('references').empty?)
+          assert(refusal.fetch('gaps') == ['archive_references_deferred_for_publications'])
+        end
+        if authority == 'sidecar'
+          receipt = http.receipts.find { |item| Maintenance.digest(item) == reference['receipt_sha256'] }
+          File.binwrite(File.join(directory, receipt.fetch('sha256') + '.body'), 'b' * 64)
+          refusal = Maintenance::AssessmentSecurity.byte_references(http, [claim], compiler_references: [reference], acquire: false)
+          assert(refusal.fetch('reused_compiler_publications').zero? && http.requests == requests)
+        end
+      end
+    end
+  end
+
+  test('exact archive reuse beyond the follow-up cap spends no request slot') do
+    Dir.mktmpdir do |directory|
+      claim = checksum_claim
+      publisher = Maintenance::AssessmentCompilerPlugins.artifact_url(claim.fetch('component'))
+      calls = []
+      http = Maintenance::AssessmentHTTP.new(directory, transport: ->(url) { calls << url; 'a' * 64 })
+      input = { 'lead' => { 'component' => claim.fetch('component'), 'url' => publisher, 'extension' => 'jar' } }
+      reference = Maintenance::AssessmentCompilerLibraries.reference(http, publisher, [input], fetch: ->(url, limit) { http.get(url, max_bytes: limit, json: false) })
+      others = 33.times.map { |i| checksum_claim('a', 'unknown' + i.to_s) }
+      result = Maintenance::AssessmentSecurity.byte_references(http, others + [claim], compiler_references: [reference])
+      assert(http.requests == 33 && calls.count(publisher + '.sha256') == 1 && calls.none? { |url| url.include?('unknown32') })
+      assert(result.fetch('references').size == 33 && result['reused_compiler_publications'] == 1 && result['gaps'] == ['maven_reference_budget'])
+    end
+  end
+
   test('archive checksum success fits a checksum-sized aggregate allowance') do
     Dir.mktmpdir do |directory|
       claim = { 'component' => { 'group' => 'example', 'name' => 'api', 'version' => '1' }, 'identity' => { 'sha256' => 'a' * 64, 'bytes' => 100 } }

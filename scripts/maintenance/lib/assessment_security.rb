@@ -10,6 +10,7 @@ require_relative 'assessment_compiler_libraries'
 
 module Maintenance
   module AssessmentSecurity
+    ARCHIVE_REFERENCE_LIMIT = 32
     module_function
 
     def queries(graphs, provenance, plugin_authority: nil, compiler_traces: nil)
@@ -112,44 +113,114 @@ module Maintenance
       raise Failure, 'Malformed assessment security provenance'
     end
 
-    def byte_references(http, claims, missing_checksums: {})
+    def compiler_jar_evidence(http, references)
+      return {} if references.empty?
+
+      receipts = http.receipts.to_h { |receipt| [Maintenance.digest(receipt), receipt] }
+      references.select do |reference|
+        reference.values_at('state', 'extension', 'classifier') == ['collected', 'jar', nil] && !reference['members']
+      end.group_by { |reference| reference['url'] }.filter_map do |url, options|
+        next unless url.is_a?(String) && options.one?
+
+        reference = options.first
+        receipt = receipts[reference['receipt_sha256']]
+        next unless receipt && receipt.values_at('url', 'request_sha256', 'retrieved_at', 'transport') ==
+          [reference['request_url'], Maintenance.digest(nil), reference['retrieved_at'], 'https'] && !receipt['redirect']
+
+        case reference['authority']
+        when 'published_artifact_bytes'
+          next unless receipt['url'] == url && reference['identity'] == receipt.slice('sha256', 'bytes')
+
+          AssessmentOwnership.identity!(reference['identity'])
+        when 'published_sha256_sidecar'
+          next unless receipt['url'] == url + '.sha256'
+
+          body = retained_archive_checksum(http.output, receipt)
+          next unless reference['identity'] == { 'sha256' => AssessmentCompilerLibraries.checksum(body, url) }
+        else
+          next
+        end
+        [url, reference]
+      rescue Failure, ArgumentError, KeyError, SystemCallError
+        nil
+      end.to_h
+    end
+
+    def retained_archive_checksum(directory, receipt)
+      digest = receipt.fetch('sha256')
+      bytes = receipt.fetch('bytes')
+      limit = AssessmentCompilerLibraries::MAX_CHECKSUM
+      unless AssessmentPacket::SHA.match?(digest.to_s) && bytes.is_a?(Integer) && bytes.between?(1, limit)
+        raise Failure, 'invalid_archive_checksum_receipt'
+      end
+
+      file = File.join(directory, digest + '.body')
+      File.open(file, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |stream|
+        raise Failure, 'invalid_archive_checksum_receipt' unless stream.stat.file? && stream.stat.size == bytes
+
+        body = stream.read(bytes + 1)
+        unless body && body.bytesize == bytes && Digest::SHA256.hexdigest(body) == digest
+          raise Failure, 'invalid_archive_checksum_receipt'
+        end
+        body
+      end
+    end
+
+    def archive_checksum_reference(http, row, missing_checksums)
+      url = row.fetch('url')
+      failure = missing_checksums[url]
+      failures_before = http.respond_to?(:failures) ? http.failures.size : nil
+      raise Failure, failure.fetch('reason') if failure
+
+      body = http.get(url, json: false, max_bytes: AssessmentCompilerLibraries::MAX_CHECKSUM)
+      checksum = body.strip[/\A([0-9a-fA-F]{64})(?:\s+[^\r\n]+)?\z/, 1]
+      raise Failure, 'published_maven_checksum_missing' unless checksum
+
+      matches = checksum.downcase == row.dig('identity', 'sha256')
+      row.merge('state' => matches ? 'published_checksum_matches' : 'published_bytes_differ', 'reference_sha256' => checksum.downcase)
+    rescue Failure => error
+      if !failure && failures_before && error.message == 'provider_http_404' && http.failures.size == failures_before + 1
+        recorded = http.failures.last
+        # Share only this GET's actual failure; retain its original clock.
+        if recorded.is_a?(Hash) && recorded.values_at('url', 'url_sha256', 'request_sha256', 'reason') ==
+            [url, Digest::SHA256.hexdigest(url), Maintenance.digest(nil), 'provider_http_404'] && recorded['retrieved_at'].is_a?(String)
+          failure = missing_checksums[url] = recorded.dup.freeze
+        end
+      end
+      result = row.merge('state' => 'incomplete', 'reason' => error.message)
+      result['provider_failure'] = failure.dup if failure
+      result
+    end
+
+    def byte_references(http, claims, missing_checksums: {}, compiler_references: [], acquire: true)
       root = ENV.fetch('KOTLIN_DEFAULT_MAVEN_CENTRAL_URL', 'https://repo.maven.apache.org/maven2').delete_suffix('/')
-      claims = claims.uniq
-      rows = claims.take(32).map do |claim|
+      reuse = compiler_jar_evidence(http, compiler_references)
+      unresolved = 0
+      reused = 0
+      rows = claims.uniq.filter_map do |claim|
         component = claim.fetch('component'); UpgradeGraph.component!(component.merge('kind' => 'maven'))
         raise Failure, 'unsafe_maven_reference_coordinate' if component.values.any? { |value| %w[. ..].include?(value) }
         registry = component['group'].start_with?('androidx.', 'com.android.') ? 'https://dl.google.com/dl/android/maven2' : root
-        path = component['group'].tr('.', '/') + '/' + component['name'] + '/' + component['version'] + '/' + component['name'] + '-' + component['version'] + '.jar.sha256'
-        url = registry + '/' + path
-        failure = missing_checksums[url]
-        failures_before = http.respond_to?(:failures) ? http.failures.size : nil
-        begin
-          raise Failure, failure.fetch('reason') if failure
-          # A missing sidecar must reserve checksum bytes, not a full artifact.
-          body = http.get(url, json: false, max_bytes: AssessmentCompilerLibraries::MAX_CHECKSUM)
-          checksum = body.strip[/\A([0-9a-fA-F]{64})(?:\s+[^\r\n]+)?\z/, 1]
-          raise Failure, 'published_maven_checksum_missing' unless checksum
-          matches = checksum.downcase == claim.fetch('identity').fetch('sha256')
-          { 'component' => component, 'identity' => claim['identity'], 'url' => url,
-            'state' => matches ? 'published_checksum_matches' : 'published_bytes_differ', 'reference_sha256' => checksum.downcase }
-        rescue Failure => error
-          if !failure && failures_before && error.message == 'provider_http_404' && http.failures.size == failures_before + 1
-            recorded = http.failures.last
-            # Share only this GET's actual failure; retain its original clock.
-            if recorded.is_a?(Hash) && recorded.values_at('url', 'url_sha256', 'request_sha256', 'reason') ==
-                [url, Digest::SHA256.hexdigest(url), Maintenance.digest(nil), 'provider_http_404'] && recorded['retrieved_at'].is_a?(String)
-              failure = missing_checksums[url] = recorded.dup.freeze
-            end
-          end
-          row = { 'component' => component, 'identity' => claim['identity'], 'url' => url, 'state' => 'incomplete', 'reason' => error.message }
-          row['provider_failure'] = failure.dup if failure
-          row
+        url = registry + '/' + component['group'].tr('.', '/') + '/' + component['name'] + '/' + component['version'] + '/' + component['name'] + '-' + component['version'] + '.jar'
+        row = claim.slice('component', 'identity').merge('url' => url + '.sha256')
+        publication = reuse[url]
+        if publication && publication['component'] == component
+          reused += 1
+          identity = publication.fetch('identity')
+          matches = identity.all? { |key, value| value == claim.fetch('identity')[key] }
+          match_state = identity.key?('bytes') ? 'published_artifact_bytes_match' : 'published_checksum_matches'
+          next row.merge('url' => publication['request_url'], 'state' => matches ? match_state : 'published_bytes_differ',
+            'reference_sha256' => identity.fetch('sha256'), 'receipt_sha256' => publication['receipt_sha256'], 'source' => 'compiler_library_publication')
         end
+        unresolved += 1
+        archive_checksum_reference(http, row, missing_checksums) if acquire && unresolved <= ARCHIVE_REFERENCE_LIMIT
       end
-      { 'scope' => 'primary_published_maven_checksums_for_unambiguous_embedded_claims', 'references' => rows,
-        'gaps' => ((claims.size > 32 ? ['maven_reference_budget'] : []) +
-          (rows.any? { |row| row['state'] != 'published_checksum_matches' } ? ['unverified_maven_reference_bytes'] : []) +
-          rows.filter_map { |row| row['reason'] }).uniq,
+      gaps = []
+      gaps << 'archive_references_deferred_for_publications' if !acquire && unresolved.positive?
+      gaps << 'maven_reference_budget' if acquire && unresolved > ARCHIVE_REFERENCE_LIMIT
+      gaps << 'unverified_maven_reference_bytes' if rows.any? { |row| !%w[published_checksum_matches published_artifact_bytes_match].include?(row['state']) }
+      { 'scope' => 'primary_published_maven_references_for_unambiguous_embedded_claims', 'references' => rows,
+        'reused_compiler_publications' => reused, 'gaps' => (gaps + rows.filter_map { |row| row['reason'] }).uniq,
         'selected_classpath_proven' => false }
     end
 
@@ -217,11 +288,9 @@ module Maintenance
           { 'path' => binding['path'], 'identity' => binding['identity'], 'query_sha256' => digest,
             'advisory_state' => receipt['advisory_state'], 'reference_sha256' => binding['reference_sha256'] }
         end
-        receipt['byte_references'] = if publication_queue && publication_queue.pending_count != 0
-          { 'references' => [], 'gaps' => ['archive_references_deferred_for_publications'], 'selected_classpath_proven' => false }
-        else
-          byte_references(http, inputs.fetch(phase).fetch('archive_claims', []), missing_checksums: missing_checksums)
-        end
+        receipt['byte_references'] = byte_references(http, inputs.fetch(phase).fetch('archive_claims', []),
+          missing_checksums: missing_checksums, compiler_references: libraries.fetch('references', []),
+          acquire: publication_queue.nil? || publication_queue.pending_count == 0)
         receipt['reasons'].concat(receipt['byte_references']['gaps'])
         receipt['reasons'] = receipt['reasons'].uniq.sort
         receipt['state'] = receipt['reasons'].empty? ? 'provider_complete' : 'incomplete'
