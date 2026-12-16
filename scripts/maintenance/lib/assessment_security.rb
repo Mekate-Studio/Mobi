@@ -11,6 +11,9 @@ require_relative 'assessment_compiler_libraries'
 module Maintenance
   module AssessmentSecurity
     ARCHIVE_REFERENCE_LIMIT = 32
+    ADVISORY_QUERY_LIMIT = 4096
+    ADVISORY_FINDING_LIMIT = 1024
+    ADVISORY_BINDING_LIMIT = 8192
     module_function
 
     def queries(graphs, provenance, plugin_authority: nil, compiler_traces: nil)
@@ -234,6 +237,82 @@ module Maintenance
         'introduced_ids' => complete ? after - before : [], 'resolved_ids' => complete ? before - after : [],
         'retained_ids' => before & after,
         'observed_baseline_only_ids' => before - after, 'observed_candidate_only_ids' => after - before }
+    end
+
+    def advisory_query_scope(receipt)
+      queries = receipt.fetch('queries')
+      findings = receipt.fetch('findings')
+      unless queries.is_a?(Array) && findings.is_a?(Array)
+        raise Failure, 'malformed_advisory_query_receipt'
+      end
+      if queries.size > ADVISORY_QUERY_LIMIT || findings.size > ADVISORY_FINDING_LIMIT
+        raise Failure, 'advisory_query_comparison_limit'
+      end
+      unless !queries.empty? && queries.all? { |query| query.is_a?(Hash) && !query.empty? } &&
+        queries.uniq == queries && receipt['queries_sha256'] == Maintenance.digest(queries)
+        raise Failure, 'advisory_query_digest_mismatch'
+      end
+
+      targets = queries.to_h { |query| [query, true] }
+      total_bindings = 0
+      by_id = {}
+      findings.each do |finding|
+        id = finding.fetch('id')
+        matches = finding.fetch('queries')
+        unless id.is_a?(String) && id.match?(AdvisoryReview::ID) && !by_id.key?(id) && matches.is_a?(Array) && !matches.empty?
+          raise Failure, 'malformed_advisory_query_binding'
+        end
+        total_bindings += matches.size
+        raise Failure, 'advisory_query_comparison_limit' if total_bindings > ADVISORY_BINDING_LIMIT
+        unless matches.uniq == matches && matches.all? { |query| targets.key?(query) }
+          raise Failure, 'advisory_query_binding_outside_phase'
+        end
+
+        by_id[id] = matches
+      end
+      { 'queries' => queries, 'findings' => by_id }
+    end
+
+    def advisory_query_comparison(receipts)
+      result = { 'scope' => 'recorded_baseline_and_candidate_osv_queries', 'state' => 'incomplete' }
+      phases = %w[baseline candidate]
+      incomplete_phases = phases.reject do |phase|
+        receipt = receipts[phase] if receipts.is_a?(Hash)
+        receipt.is_a?(Hash) && receipt['advisory_state'] == 'complete'
+      end
+      unless incomplete_phases.empty?
+        return result.merge('gaps' => ['advisory_phase_incomplete'], 'incomplete_phases' => incomplete_phases)
+      end
+
+      scopes = phases.to_h do |phase|
+        [phase, advisory_query_scope(receipts.fetch(phase))]
+      rescue Failure, KeyError, TypeError, NoMethodError => error
+        gap = error.is_a?(Failure) ? error.message : 'malformed_advisory_query_receipt'
+        return result.merge('gaps' => [gap], 'incomplete_phases' => [phase])
+      end
+      baseline, candidate = scopes.values_at(*phases)
+      baseline_queries = baseline.fetch('queries')
+      candidate_queries = candidate.fetch('queries')
+      shared = baseline_queries & candidate_queries
+      before = baseline.fetch('findings')
+      after = candidate.fetch('findings')
+      differences = (before.keys | after.keys).sort.filter_map do |id|
+        old_matches = before.fetch(id, [])
+        new_matches = after.fetch(id, [])
+        baseline_only = old_matches - new_matches
+        candidate_only = new_matches - old_matches
+        next if baseline_only.empty? && candidate_only.empty?
+
+        { 'id' => id, 'baseline_only_matches' => baseline_only.size, 'candidate_only_matches' => candidate_only.size,
+          'shared_queries_with_different_results' => ((baseline_only | candidate_only) & shared).size }
+      end
+      result.merge('state' => 'complete', 'gaps' => [],
+        'phase_query_sha256' => phases.to_h { |phase| [phase, receipts.fetch(phase).fetch('queries_sha256')] },
+        'query_counts' => { 'shared' => shared.size, 'baseline_only' => baseline_queries.size - shared.size,
+          'candidate_only' => candidate_queries.size - shared.size },
+        'advisory_counts' => { 'shared' => (before.keys & after.keys).size, 'baseline_only' => (before.keys - after.keys).size,
+          'candidate_only' => (after.keys - before.keys).size },
+        'differences' => differences)
     end
 
     def collect(http, inputs, now: nil)

@@ -2291,6 +2291,56 @@ module ReleaseAssessmentTest
     assert(missing['state'] == 'incomplete' && missing['reasons'].include?('provider_request_budget'))
   end
 
+  test('recorded advisory query comparison detects changed bindings for the same advisory ID') do
+    Dir.mktmpdir do |directory|
+      common, old, updated = %w[a b c].map { |char| { 'commit' => char * 40 } }
+      ids = { common => ['GHSA-shared'], old => %w[GHSA-moved GHSA-baseline], updated => ['GHSA-moved'] }
+      http = Maintenance::AssessmentHTTP.new(directory, transport: lambda do |url, payload = nil|
+        if payload
+          JSON.generate('results' => payload.fetch('queries').map { |query| { 'vulns' => ids.fetch(query).map { |id| { 'id' => id } } } })
+        else
+          JSON.generate('id' => url.split('/').last, 'modified' => NOW.iso8601, 'affected' => [{}])
+        end
+      end)
+      inputs = { 'baseline' => [common, old], 'candidate' => [common, updated] }.transform_values { |queries| { 'queries' => queries, 'origins' => {} } }
+      receipts = Maintenance::AssessmentSecurity.collect_pair(http, inputs)
+      receipts.each_value { |receipt| receipt['state'] = 'incomplete' }
+      request_count = http.requests
+      result = Maintenance::AssessmentSecurity.advisory_query_comparison(receipts)
+      assert(http.requests == request_count && result['state'] == 'complete' && result['gaps'].empty?)
+      assert(result['query_counts'] == { 'shared' => 1, 'baseline_only' => 1, 'candidate_only' => 1 })
+      assert(result['advisory_counts'] == { 'shared' => 2, 'baseline_only' => 1, 'candidate_only' => 0 })
+      assert(result['phase_query_sha256'] == receipts.transform_values { |receipt| receipt['queries_sha256'] })
+      assert(result['differences'].map { |row| row.values_at('id', 'baseline_only_matches', 'candidate_only_matches', 'shared_queries_with_different_results') } ==
+        [['GHSA-baseline', 1, 0, 0], ['GHSA-moved', 1, 1, 0]])
+      assert(Maintenance::AssessmentSecurity.finding_delta(receipts)['state'] == 'incomplete')
+      # Differing provider observations on a shared query are visible apart
+      # from associations that changed with the query set.
+      receipts['candidate']['findings'].reject! { |row| row['id'] == 'GHSA-shared' }
+      result = Maintenance::AssessmentSecurity.advisory_query_comparison(receipts)
+      assert(result['differences'].find { |row| row['id'] == 'GHSA-shared' }['shared_queries_with_different_results'] == 1)
+    end
+  end
+
+  test('recorded advisory query comparison refuses incomplete, ambiguous and unbound receipts') do
+    query = { 'commit' => 'a' * 40 }
+    receipt = { 'advisory_state' => 'complete', 'queries' => [query], 'queries_sha256' => Maintenance.digest([query]),
+      'findings' => [{ 'id' => 'GHSA-example', 'queries' => [query] }] }
+    variants = [
+      ['advisory_phase_incomplete', nil],
+      ['advisory_phase_incomplete', receipt.merge('advisory_state' => 'incomplete')],
+      ['advisory_query_digest_mismatch', receipt.merge('queries_sha256' => '0' * 64)],
+      ['advisory_query_binding_outside_phase', receipt.merge('findings' => [{ 'id' => 'GHSA-example', 'queries' => [{ 'commit' => 'b' * 40 }] }])],
+      ['malformed_advisory_query_binding', receipt.merge('findings' => receipt['findings'] * 2)],
+      ['advisory_query_comparison_limit', receipt.merge('queries' => [query] * (Maintenance::AssessmentSecurity::ADVISORY_QUERY_LIMIT + 1))]
+    ]
+    variants.each do |gap, candidate|
+      result = Maintenance::AssessmentSecurity.advisory_query_comparison('baseline' => receipt, 'candidate' => candidate)
+      assert(result['state'] == 'incomplete' && result['gaps'] == [gap] &&
+        result['incomplete_phases'] == ['candidate'] && !result.key?('differences'))
+    end
+  end
+
   test('archive claims reuse exact checksum and artifact receipts without borrowing phase identities') do
     %w[sidecar artifact].each do |authority|
       Dir.mktmpdir do |directory|

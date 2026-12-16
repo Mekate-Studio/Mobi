@@ -260,6 +260,7 @@ module Maintenance
         'provenance' => provenance, 'android_sdk_platform' => sdk_platform,
         'advisories' => summaries, 'gaps' => gaps.uniq.sort, 'blocking_findings' => blocked,
         'finding_delta' => AssessmentSecurity.finding_delta(summaries),
+        'advisory_query_comparison' => AssessmentSecurity.advisory_query_comparison(receipts),
         'scope' => 'named_module_graphs_embedded_archive_claims_and_locked_swift_commits',
         'retained_risk_approval_reused' => false, 'exploitation_or_reachability' => 'not_established' }
     end

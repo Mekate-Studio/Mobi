@@ -363,6 +363,14 @@ module Maintenance
             "with #{queue.fetch('byte_deferred_publications')} explicitly deferred by the aggregate byte limit. " +
             "Reused #{queue.fetch('retained_checksum_publications', 0)} fresh local checksum receipts."
         end
+        advisory_comparison = row.dig('stages', 'security', 'advisory_query_comparison')
+        if advisory_comparison && advisory_comparison['state'] == 'complete'
+          counts = advisory_comparison.fetch('query_counts')
+          lines << "- Recorded OSV query comparison: #{counts.fetch('shared')} shared queries, #{counts.fetch('baseline_only')} baseline only, " +
+            "#{counts.fetch('candidate_only')} candidate only, #{advisory_comparison.fetch('differences').size} advisories with differences."
+        elsif advisory_comparison
+          lines << "- Recorded OSV query comparison: incomplete (#{advisory_comparison.fetch('gaps').join(', ')})."
+        end
         reused_archives = (row.dig('stages', 'security', 'advisories') || {}).filter_map do |phase, advisory|
           count = advisory['reused_archive_publications']
           "#{phase} #{count}" if count&.positive?

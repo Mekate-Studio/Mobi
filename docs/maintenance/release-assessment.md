@@ -367,6 +367,13 @@ bound to downloaded JAR hashes. Both phases' advisory query batches run before
 shared finding records are fetched once; archive checksum leads run afterward.
 Each receipt reports `advisory_state` independently from its broader provider
 state, so checksum-budget exhaustion cannot erase completed advisory coverage.
+
+When both query receipts are complete, the report also compares their exact
+OSV query sets and the queries that returned each advisory. It records query
+and advisory overlap, individual binding differences, and differing results
+for shared queries. A missing phase or an invalid query binding leaves this
+comparison incomplete. Selected-input provenance and the full security
+comparison continue to govern adoption.
 Partial byte/provenance evidence still blocks adoption and keeps the existing
 finding-comparison guard conservative.
 
