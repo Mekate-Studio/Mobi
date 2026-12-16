@@ -102,6 +102,13 @@ reuse separately, and uses the existing bounded acquisition for misses.
 Recovery rechecks the original packet. Maven archive members and advisory
 data retain their existing collection paths.
 
+The follow-up archive check can use a compiler library's receipt for the
+same primary JAR when comparing an unambiguous archive claim. A SHA-256
+sidecar must still match its retained body digest. Whole-artifact evidence also
+compares byte length. The 32-claim acquisition limit applies to unresolved
+claims. When the publication queue is pending, the archive check can reuse
+existing receipts and defers new requests.
+
 The first command prints decision counts, the qualified candidate and the ignored report directory.
 Read `summary.md` for decisions and blockers. `report.json` binds source, policy,
 candidate patch, provider receipts, applicability, constraints, native results,

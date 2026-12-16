@@ -137,6 +137,13 @@ prior sealed assessment. The retained replay verified 77 inputs in each
 phase within the receipts' original validity window and refused them at the
 later checkpoint. See the [fresh checksum reuse evidence](evidence/2026-12-14-fresh-publication-checksums.md).
 
+The warm Kotlin 2.5.0 assessment reused 53 sidecars and processed all 210
+publications at the same provider request ceiling. It verified 259 inputs
+per phase. A follow-up replay reused exact JAR receipts for nine archive
+claims per phase, including five missing matches. Archive provenance and
+security coverage remain incomplete. See the [JAR publication reuse
+evidence](evidence/2026-12-15-compiler-jar-publication-reuse.md).
+
 ## MNT-04
 
 **Approval-to-adoption handoff.** The generic assessment-to-approved-patch handoff

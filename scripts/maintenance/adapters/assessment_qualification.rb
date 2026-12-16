@@ -239,6 +239,7 @@ module Maintenance
         [phase, receipt.slice('state', 'advisory_state', 'queries_sha256', 'findings', 'reasons').merge('query_count' => receipt['queries'].size, 'receipt_sha256' => Maintenance.file_sha(path),
           'compiler_plugin_ownership' => plugin.slice('state', 'selected_plugins', 'verified_plugins', 'gaps', 'selected_classpath_proven').merge('sha256' => Maintenance.digest(plugin)),
           'compiler_service_artifacts' => plugin['service_artifacts'] || AssessmentServices.limits!.merge('state' => 'incomplete', 'artifacts' => [], 'gaps' => ['selected_service_artifacts_unavailable']),
+          'reused_archive_publications' => receipt.dig('byte_references', 'reused_compiler_publications'),
           'provider_method_observations' => AssessmentProviderTrace.summary(receipt['provider_method_observations']),
           'compiler_library_ownership' => libraries.slice('state', 'coverage', 'gaps', 'selected_classpath_proven', 'publication_queue').merge('sha256' => Maintenance.digest(libraries)))]
       end

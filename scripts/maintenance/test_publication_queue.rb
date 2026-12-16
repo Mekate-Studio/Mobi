@@ -607,13 +607,20 @@ module PublicationQueueTest
         payload ? JSON.generate('results' => payload['queries'].map { {} }) : transport.call(url)
       end)
       inputs = specs.each_with_index.to_h do |(phase, specification), index|
+        first = specification['inputs'].find { |input| input.dig('lead', 'component', 'name') == 'lib0' }
+        claims = [{ 'component' => { 'group' => 'other', 'name' => 'optional', 'version' => '1' }, 'identity' => CompilerLibrariesTest.identity },
+          { 'component' => first.dig('lead', 'component'), 'identity' => first.fetch('identity') }]
         [phase, { 'queries' => specification['inputs'].map { |input| Maintenance::AssessmentCompilerLibraries.query(input['lead']['component']) } + [{ 'commit' => (index.zero? ? 'a' : 'b') * 40 }],
-          'origins' => {}, 'library_requirements' => specification, 'archive_claims' => [{ 'component' => { 'group' => 'other', 'name' => 'optional', 'version' => '1' }, 'identity' => CompilerLibrariesTest.identity }] }]
+          'origins' => {}, 'library_requirements' => specification, 'archive_claims' => claims }]
       end
       with_limits('publications_per_batch' => 1) do
         receipts = Maintenance::AssessmentSecurity.collect_pair(client, inputs, publication_queue: queue(directory, batches: 1))
         assert(calls.first(2).all? { |url| url.end_with?('querybatch') })
         assert(receipts.values.all? { |row| row['advisory_state'] == 'complete' && row['reasons'].include?('archive_references_deferred_for_publications') })
+        assert(receipts.values.all? do |row|
+          row.dig('byte_references', 'reused_compiler_publications') == 1 &&
+            row.dig('byte_references', 'references', 0, 'state') == 'published_checksum_matches'
+        end)
         assert(calls.none? { |url| url.include?('/optional/') })
       end
     end
