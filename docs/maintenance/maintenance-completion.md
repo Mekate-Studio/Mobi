@@ -150,6 +150,13 @@ same 64 advisory IDs for the same matching queries despite 16 phase-only
 queries on each side. The full security comparison remains incomplete. See
 the [advisory query comparison evidence](evidence/2026-12-16-advisory-query-comparison.md).
 
+A paired replay verified published bytes for 156 of 160 selected archive
+observations without a resolver ownership record in each phase. Four stayed
+unresolved. Whole-file fallback now skips captures above the per-response
+limit after a failed checksum lookup when no phase can match a smaller body.
+The affected replay would save five requests and 40 MiB of reservations.
+See the [publication fallback evidence](evidence/2026-12-16-whole-publication-fallback.md).
+
 ## MNT-04
 
 **Approval-to-adoption handoff.** The generic assessment-to-approved-patch handoff

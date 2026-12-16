@@ -549,11 +549,12 @@ limits and is discarded after collection. Non-404 failures are not cached;
 successful sidecars still compare each phase's own artifact bytes. Later
 collections retry missing URLs. This does not renew prior advisory evidence.
 The publication queue can replace a missing/invalid sidecar with artifact bytes
-from the same configured registry. For this fallback it caps the response at
-the largest selected whole-file size for the exact publication across both phases,
-up to 8 MiB. Each phase still requires its own SHA-256 and size match. A body
-that exceeds the cap remains unverified. AAR member checks start with the full
-archive cap. If the aggregate byte limit refuses it, the largest captured whole
+from the same configured registry. The response cap is the largest selected
+whole-file size across both phases that fits within 8 MiB. If every selected
+whole file exceeds 8 MiB, the sidecar remains eligible and a failed sidecar
+lookup leaves an explicit gap without reserving the artifact request. Each
+direct match requires the phase's own SHA-256 and size. AAR member checks start
+with the full archive cap. If the aggregate byte limit refuses it, the largest captured whole
 AAR size for that publication can bound one smaller attempt. An oversized
 response remains unverified and retains its smaller-cap refusal and charge.
 A capture of only the extracted member supplies no archive size. When the queue

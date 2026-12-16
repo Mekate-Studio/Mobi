@@ -271,6 +271,52 @@ module PublicationQueueTest
     end
   end
 
+  test('whole-file captures beyond the body cap can use checksums and refuse direct fallback') do
+    large = 'a' * (Maintenance::AssessmentCompilerLibraries::MAX_BODY + 1)
+    fixture(1, overrides: { 0 => large }) do |directory, specs, transport|
+      digest_body = http(directory, transport)
+      result = queue(directory).collect(digest_body, specs)
+      assert(digest_body.requests == 1 && result.values.all? { |row| row['coverage']['verified_inputs'] == 1 })
+
+      missing = http(directory, lambda do |url|
+        raise 'Unexpected artifact download' unless url.end_with?('.sha256')
+
+        raise Maintenance::Failure, 'provider_http_404'
+      end)
+      recovery = MOD.new(path: File.join(directory, 'oversize.json'), binding: binding)
+      phases = recovery.collect(missing, specs)
+      gap = 'publication_whole_file_exceeds_body_limit'
+      assert(missing.requests == 1 && missing.charged_bytes == 4096)
+      assert(phases.values.all? { |row| row['gaps'].include?(gap) && row['coverage']['verified_inputs'].zero? })
+      assert(Maintenance::AssessmentCompletion.provider_gap?(gap))
+
+      offline = http(directory, ->(_url) { raise 'Unexpected request during recovery' })
+      assert(recovery.collect(offline, specs)['baseline']['references'].first['reason'] == gap && offline.requests.zero?)
+    end
+  end
+
+  test('direct fallback can match an in-bounds phase beside an oversized phase') do
+    path = CompilerLibrariesTest.path
+    exact = 'selected whole artifact'
+    large = 'a' * (Maintenance::AssessmentCompilerLibraries::MAX_BODY + 1)
+    specs = { 'baseline' => large, 'candidate' => exact }.transform_values do |body|
+      CompilerLibrariesTest.spec(CompilerLibrariesTest.provenance(path => body))
+    end
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      client = http(directory, lambda do |url|
+        raise Maintenance::Failure, 'provider_http_404' if url.end_with?('.sha256')
+
+        exact
+      end)
+      runner = queue(directory)
+      phases = runner.collect(client, specs)
+      assert(client.requests == 2 && MOD.read(runner.path)['ledger'].last['limit'] == exact.bytesize)
+      assert(phases['candidate']['coverage']['verified_inputs'] == 1)
+      assert(phases['baseline']['bindings'].first['state'] == 'compiler_library_published_bytes_differ')
+    end
+  end
+
   test('an oversized direct fallback is charged at the reserved size and earns no byte match') do
     fixture(1) do |directory, specs, _transport|
       client = http(directory, lambda do |url|

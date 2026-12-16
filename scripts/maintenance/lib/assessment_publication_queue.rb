@@ -84,7 +84,8 @@ module Maintenance
           next
         end
 
-        limits[url] << AssessmentCompilerLibraries.whole_file_limit(rows)
+        fallback_limit = AssessmentCompilerLibraries.direct_fallback_limit(rows)
+        limits[url] << fallback_limit if fallback_limit
         limits[url + '.sha256'] = [AssessmentCompilerLibraries::MAX_CHECKSUM, COMPACT_CHECKSUM_BYTES]
       end
       raise Failure, 'invalid_publication_request_ledger' unless ledger.is_a?(Array) && ledger.size <= LIMITS['requests'] && ledger.all? do |entry|
