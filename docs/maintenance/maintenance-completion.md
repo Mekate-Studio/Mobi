@@ -144,6 +144,12 @@ claims per phase, including five missing matches. Archive provenance and
 security coverage remain incomplete. See the [JAR publication reuse
 evidence](evidence/2026-12-15-compiler-jar-publication-reuse.md).
 
+The comparison of the recorded OSV queries now shows overlap and changed
+advisory bindings. In the retained Kotlin replay, both phases returned the
+same 64 advisory IDs for the same matching queries despite 16 phase-only
+queries on each side. The full security comparison remains incomplete. See
+the [advisory query comparison evidence](evidence/2026-12-16-advisory-query-comparison.md).
+
 ## MNT-04
 
 **Approval-to-adoption handoff.** The generic assessment-to-approved-patch handoff
