@@ -120,6 +120,11 @@ module Maintenance
       [largest, MAX_BODY].min
     end
 
+    def direct_fallback_limit(rows)
+      sizes = rows.map { |row| row.fetch('identity').fetch('bytes') }
+      sizes.select { |size| size.between?(1, MAX_BODY) }.max
+    end
+
     def checksum(body, url)
       match = body.strip.match(/\A([0-9a-fA-F]{64})(?:[ \t]+(\*?[A-Za-z0-9_.+\-]+))?\z/)
       unless match && (!match[2] || match[2].delete_prefix('*') == url.split('/').last)
@@ -143,9 +148,14 @@ module Maintenance
         # registry. Throttling/deadline/budget failures never trigger a retry.
         alternatives = %w[provider_http_404 provider_http_410 provider_response_size compiler_library_sha256_unavailable]
         raise unless artifact_fallback && !needs_member && alternatives.include?(error.message)
+        # A capped body cannot match a longer captured whole file. The
+        # checksum attempt above can still establish its exact digest.
+        limit = direct_fallback_limit(rows)
+        raise Failure, 'publication_whole_file_exceeds_body_limit' unless limit
+
         request_url = url
         full_body = true
-        body = fetch.call(url, whole_file_limit(rows))
+        body = fetch.call(url, limit)
       end
       raise Failure, 'compiler_library_reference_body_limit' unless body.is_a?(String) && body.bytesize.positive? && body.bytesize <= MAX_BODY
       sha = Digest::SHA256.hexdigest(body)
