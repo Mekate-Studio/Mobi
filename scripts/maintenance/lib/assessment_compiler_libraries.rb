@@ -9,6 +9,8 @@ module Maintenance
     MAX_BYTES = 32 * 1024 * 1024
     MAX_BODY = 8 * 1024 * 1024
     MAX_CHECKSUM = 4096
+    MAPLIBRE_AAR_MAX = 18 * 1024 * 1024
+    MAPLIBRE = { 'group' => 'org.maplibre.gl', 'name' => 'android-sdk', 'version' => '13.3.0' }.freeze
     CLASSIFIER = '[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}'
     CACHE = '{home}/Library/Caches/JetBrains/Kotlin/.m2.cache/'
     AAR_MEMBERS = %w[classes.jar libs/repackaged.jar].freeze
@@ -89,10 +91,13 @@ module Maintenance
       { 'package' => { 'ecosystem' => 'Maven', 'name' => component.fetch('group') + ':' + component.fetch('name') }, 'version' => component.fetch('version') }
     end
 
-    def member(body, name = 'classes.jar')
+    def member(body, name = 'classes.jar', expected_archive_bytes: nil)
       raise Failure, 'unsupported_library_classifier_or_member' unless AAR_MEMBERS.include?(name)
       helper = File.expand_path('../assessment_library_member.py', __dir__)
-      out, _err, status = Open3.capture3({ 'PYTHONDONTWRITEBYTECODE' => '1', 'PATH' => '/usr/bin:/bin' }, '/usr/bin/python3', helper, name, stdin_data: body, binmode: true)
+      arguments = [name]
+      arguments << expected_archive_bytes.to_s if expected_archive_bytes
+      out, _err, status = Open3.capture3({ 'PYTHONDONTWRITEBYTECODE' => '1', 'PATH' => '/usr/bin:/bin' }, '/usr/bin/python3', helper, *arguments,
+        stdin_data: body, binmode: true)
       raise Failure, 'library_aar_inspection_failed_or_timed_out' unless status.success? && out.bytesize <= 4096
       data = JSON.parse(out)
       raise Failure, data.fetch('reason') unless data['state'] == 'collected'
@@ -110,6 +115,35 @@ module Maintenance
         AssessmentOwnership.identity!(input.fetch('identity'))
       end
       leads.group_by { |input| input.fetch('lead').fetch('url') }.sort_by { |url, rows| [rows.map { |row| row.fetch('priority') }.min, url] }
+    end
+
+    def maplibre_archive_url
+      AssessmentCompilerPlugins.artifact_url(MAPLIBRE).delete_suffix('.jar') + '.aar'
+    end
+
+    def maplibre_archive_request_limit(uri)
+      MAPLIBRE_AAR_MAX if uri.to_s == maplibre_archive_url
+    end
+
+    def paired_maplibre_archive(specifications)
+      url = maplibre_archive_url
+      selected = %w[baseline candidate].map do |phase|
+        inputs = Array(specifications.dig(phase, 'inputs')).select { |input| input['state'] == 'reference_lead' && input.dig('lead', 'url') == url }
+        return unless inputs.size == 2
+
+        by_member = inputs.to_h { |input| [input.dig('lead', 'member'), input.fetch('identity').slice('sha256', 'bytes')] }
+        return unless by_member.key?(nil) && by_member.dig('classes.jar', 'bytes')&.between?(1, MAX_BODY)
+
+        by_member
+      end
+      # Admitting the larger body requires the same whole archive and member
+      # evidence to be present in both captured phases.
+      return unless selected.uniq.one?
+
+      archive = selected.first.fetch(nil)
+      return unless archive.fetch('bytes').between?(MAX_BODY + 1, MAPLIBRE_AAR_MAX)
+
+      { 'url' => url, 'identity' => archive }
     end
 
     def whole_file_limit(rows)
@@ -134,14 +168,19 @@ module Maintenance
       match[1].downcase
     end
 
-    def reference(http, url, rows, fetch:, artifact_fallback: false)
+    def reference(http, url, rows, fetch:, artifact_fallback: false, maplibre_archive: nil)
       root = rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url')
       members = rows.filter_map { |row| row.dig('lead', 'member') }.uniq.sort
       needs_member = !members.empty?
       full_body = needs_member
       request_url = needs_member ? url : url + '.sha256'
+      if maplibre_archive
+        raise Failure, 'invalid_maplibre_archive_scope' unless url == maplibre_archive_url && members == ['classes.jar'] &&
+          maplibre_archive.fetch('bytes').between?(MAX_BODY + 1, MAPLIBRE_AAR_MAX)
+      end
+      archive_limit = maplibre_archive ? maplibre_archive.fetch('bytes') : MAX_BODY
       begin
-        body = fetch.call(request_url, needs_member ? MAX_BODY : MAX_CHECKSUM)
+        body = fetch.call(request_url, needs_member ? archive_limit : MAX_CHECKSUM)
         checksum = checksum(body, url) unless needs_member
       rescue Failure => error
         # A missing checksum can be replaced by the artifact at this exact
@@ -157,18 +196,20 @@ module Maintenance
         full_body = true
         body = fetch.call(url, limit)
       end
-      raise Failure, 'compiler_library_reference_body_limit' unless body.is_a?(String) && body.bytesize.positive? && body.bytesize <= MAX_BODY
+      raise Failure, 'compiler_library_reference_body_limit' unless body.is_a?(String) && body.bytesize.positive? && body.bytesize <= archive_limit
       sha = Digest::SHA256.hexdigest(body)
       receipt = http.receipts.find { |row| row['url'] == request_url && row['sha256'] == sha && row['bytes'] == body.bytesize && row['request_sha256'] == Maintenance.digest(nil) }
       raise Failure, 'compiler_library_reference_receipt_missing' unless receipt
       identity = full_body ? { 'sha256' => sha, 'bytes' => body.bytesize } : { 'sha256' => checksum }
+      raise Failure, 'compiler_library_published_bytes_differ' if maplibre_archive && identity != maplibre_archive
+
       result = root.merge('state' => 'collected', 'authority' => full_body ? 'published_artifact_bytes' : 'published_sha256_sidecar',
         'request_url' => request_url, 'retrieved_at' => receipt.fetch('retrieved_at'), 'receipt_sha256' => Maintenance.digest(receipt), 'identity' => identity)
       if needs_member
         # Both selected member names and phases use the same published AAR body.
         # Keep each member result separate so a sibling cannot satisfy the input.
         result['members'] = members.to_h do |name|
-          [name, { 'identity' => member(body, name) }]
+          [name, { 'identity' => member(body, name, expected_archive_bytes: maplibre_archive&.fetch('bytes')) }]
         rescue Failure => error
           [name, { 'gap' => error.message }]
         end

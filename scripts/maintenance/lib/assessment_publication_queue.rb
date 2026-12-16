@@ -79,8 +79,8 @@ module Maintenance
         # Historical full-body reservations keep their original charge.
         limits[url] = [AssessmentCompilerLibraries::MAX_BODY]
         if rows.any? { |row| row.dig('lead', 'member') }
-          hint = @archive_size_hints[url]
-          limits[url] << hint if hint
+          archive_limit = maplibre_archive_identity(url)&.fetch('bytes') || @archive_size_hints[url]
+          limits[url] << archive_limit if archive_limit
           next
         end
 
@@ -120,7 +120,7 @@ module Maintenance
           receipt = response.fetch('receipt')
           raise Failure, 'publication_receipt_mismatch' unless receipt['url'] == url && receipt['request_sha256'] == Maintenance.digest(nil) && receipt['retrieved_at'] == response['retrieved_at'] &&
             receipt['transport_sha256'] == Maintenance.file_sha('/usr/bin/curl') && receipt['sha256'].to_s.match?(/\A[0-9a-f]{64}\z/) &&
-            receipt['bytes'].is_a?(Integer) && receipt['bytes'].between?(1, AssessmentCompilerLibraries::MAX_BODY) &&
+            receipt['bytes'].is_a?(Integer) && receipt['bytes'].between?(1, request_limits.fetch(url).max) &&
             ledger.any? { |entry| entry['url'] == url && entry['state'] == 'success' && entry['charged_bytes'] == receipt['bytes'] }
           read_body(receipt)
         else
@@ -277,6 +277,9 @@ module Maintenance
       until_time = @state.fetch('throttles')[host]
       raise Failure, 'provider_retry_after_active' if until_time && Time.iso8601(until_time) > @clock.call
       ledger = @state.fetch('ledger')
+      if maplibre_archive_identity(url) && ledger.any? { |entry| entry['url'] == url }
+        raise Failure, 'publication_maplibre_archive_attempt_unconfirmed'
+      end
       raise Failure, 'publication_request_budget' if ledger.size >= LIMITS['requests'] || @state['base_requests'] + ledger.size >= ASSESSMENT_REQUESTS
       used = charged
       available = [LIMITS['bytes'], ASSESSMENT_BYTES - @state['base_bytes']].min - used
@@ -318,9 +321,14 @@ module Maintenance
       end
     end
 
+    def maplibre_archive_identity(url)
+      @maplibre_archive.fetch('identity') if @maplibre_archive && @maplibre_archive.fetch('url') == url
+    end
+
     def interpret(http, url, rows, cached_only: false)
       AssessmentCompilerLibraries.reference(http, url, rows,
-        fetch: ->(target, limit) { fetch(http, target, limit, cached_only: cached_only) }, artifact_fallback: true)
+        fetch: ->(target, limit) { fetch(http, target, limit, cached_only: cached_only) }, artifact_fallback: true,
+        maplibre_archive: maplibre_archive_identity(url))
     rescue Failure => error
       raise if cached_only && %w[publication_cached_response_missing publication_body_changed publication_receipt_mismatch].include?(error.message)
       rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url').merge('state' => 'incomplete', 'reason' => error.message)
@@ -331,7 +339,10 @@ module Maintenance
       AssessmentCompilerPlugins.artifact_url('group' => 'example', 'name' => 'registry-validation', 'version' => '1')
       @specifications = specifications
       @groups = AssessmentCompilerLibraries.publications(specifications)
+      @maplibre_archive = AssessmentCompilerLibraries.paired_maplibre_archive(specifications)
       @archive_size_hints = @groups.filter_map do |url, rows|
+        next if maplibre_archive_identity(url)
+
         whole_archives = rows.reject { |row| row.dig('lead', 'member') }
         next if whole_archives.empty? || whole_archives.size == rows.size
 
