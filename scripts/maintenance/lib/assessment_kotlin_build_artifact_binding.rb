@@ -107,6 +107,7 @@ module Maintenance
         raise Failure, 'kotlin_ci_artifact_size_unavailable_or_out_of_scope'
       end
 
+      yield size if block_given?
       seconds = artifact == COMPILER ? COMPILER_CONTENT_SECONDS : SECONDS_PER_READ
       result['ci_artifact'] = identity(http, result, ci_url(build_id, version, 'content', artifact: artifact), size, seconds: seconds)
       result['registry_artifact'] = identity(http, result, "#{base}/#{version}/#{jar}", size, seconds: seconds)

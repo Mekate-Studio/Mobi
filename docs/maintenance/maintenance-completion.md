@@ -157,6 +157,13 @@ limit after a failed checksum lookup when no phase can match a smaller body.
 The affected replay would save five requests and 40 MiB of reservations.
 See the [publication fallback evidence](evidence/2026-12-16-whole-publication-fallback.md).
 
+The cold Kotlin run on merged main confirmed the five avoided downloads
+and verified 233 inputs per phase. It reached the request ceiling with 27
+publications still pending. The development compiler sample used about
+102 MiB before the publication queue started. It now runs after selected
+candidate evidence and records a refusal when the remaining budget is
+insufficient. See the [compiler sample replay](evidence/2026-12-16-selected-evidence-priority.md).
+
 ## MNT-04
 
 **Approval-to-adoption handoff.** The generic assessment-to-approved-patch handoff

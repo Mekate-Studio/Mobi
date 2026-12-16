@@ -108,7 +108,7 @@ module Maintenance
       { 'state' => state, 'after' => after, 'next_after' => next_after || after }
     end
 
-    def collect(http, rows, baseline, inventory_sha, descriptor_after: nil)
+    def collect(http, rows, baseline, inventory_sha, descriptor_after: nil, &schedule_compiler)
       sources = SCOPES.map { |scope, artifact| listing(http, scope, artifact) }
       complete = sources.all? { |source, _| source['state'] == 'complete' }
       members = rows.sort_by { |row| row.fetch('name') }.map do |row|
@@ -133,10 +133,8 @@ module Maintenance
         end
         attempt
       end
-      # Put the larger sample after the existing probes so it cannot consume
-      # their read allowance or keep the descriptor cursor from progressing.
       bind_swift_export(http, attempts, sources)
-      bind_compiler(http, attempts.first, sources) unless priority.empty?
+      bind_compiler(http, attempts.first, sources, &schedule_compiler) unless priority.empty?
       # A repeated priority sample does not advance or hold the rotating
       # window. Compute progress only from the attempts selected by the cursor.
       selection = descriptor_progress(after, attempts.drop(priority.size), complete)
@@ -180,11 +178,29 @@ module Maintenance
                elsif !versions.key?(version)
                  'kotlin_ci_compiler_dev_listing_unavailable'
                end
-      attempt[binding::COMPILER_PROOF] = if reason
-        { 'state' => 'incomplete', 'reason' => reason, 'version' => version, 'coordinate' => 'org.jetbrains.kotlin:' + binding::COMPILER }
+      key = binding::COMPILER_PROOF
+      proof = { 'state' => 'incomplete', 'version' => version, 'coordinate' => 'org.jetbrains.kotlin:' + binding::COMPILER }
+      if reason
+        attempt[key] = proof.merge('reason' => reason)
+      elsif block_given?
+        attempt[key] = proof.merge('reason' => 'kotlin_ci_compiler_deferred_until_selected_evidence')
+        yield -> { attempt[key] = collect_deferred_compiler(http, attempt, source, proof) }
       else
-        binding.observe(http, version, attempt.fetch('build_record'), source, artifact: binding::COMPILER)
+        attempt[key] = binding.observe(http, version, attempt.fetch('build_record'), source, artifact: binding::COMPILER)
       end
+    end
+
+    def collect_deferred_compiler(http, attempt, source, proof)
+      binding = AssessmentKotlinBuildArtifactBinding
+      content_seconds = 2 * binding::COMPILER_CONTENT_SECONDS
+      # The registry route can consume one additional request for delivery.
+      http.require_capacity!(requests: binding::READS_PER_BINDING, bytes: binding::METADATA_BYTES,
+        seconds: binding::SECONDS_PER_READ + content_seconds)
+      binding.observe(http, proof.fetch('version'), attempt.fetch('build_record'), source, artifact: binding::COMPILER) do |size|
+        http.require_capacity!(requests: 3, bytes: 2 * size, seconds: content_seconds)
+      end
+    rescue Failure => error
+      proof.merge('reason' => error.message)
     end
 
     def listing(http, scope, artifact)

@@ -104,6 +104,7 @@ module Maintenance
       report['selection_order'] = order
       report['selection'] = @component ? { 'mode' => 'component', 'component' => @component } : { 'mode' => 'rotation' }
 
+      compiler_sample = nil
       repositories = ReleaseWatch::REPOSITORIES.reject { |key, _| key == 'skie' }.merge(ReleaseWatch::SWIFT_PACKAGES.transform_values { |value| 'pointfreeco/' + value })
       repositories.each do |name, repository|
         report['catalogs'][name] = if pins[name]
@@ -111,7 +112,9 @@ module Maintenance
           coordinates = { 'toolchain' => [{ 'coordinate' => AssessmentToolchainPublications::COORDINATE, 'registry' => AssessmentToolchainPublications::REGISTRY }],
             'metro' => %w[dev.zacsweers.metro:runtime dev.zacsweers.metro:compiler] }.fetch(name, [])
           AssessmentCatalog.channels(http, repository, pins[name], catalog, maven: coordinates, kotlin_tuple: name == 'kotlin',
-            recover_toolchain: name == 'toolchain', kotlin_descriptor_after: descriptor_after, now: @now)
+            recover_toolchain: name == 'toolchain', kotlin_descriptor_after: descriptor_after, now: @now) do |sample|
+            compiler_sample = sample
+          end
         else
           { 'state' => 'incomplete', 'repository' => repository, 'releases' => [], 'gaps' => ['current_declaration_missing_or_ambiguous'] }
         end
@@ -192,6 +195,9 @@ module Maintenance
           checkpoint(report, http)
         end
       end
+      # This independent development sample uses only the capacity left after
+      # the selected candidate, including its paired security evidence.
+      compiler_sample&.call
       source.verify!
       raise Failure, 'Source Git identity changed during assessment' unless source.git_identity == report['git']
       report['coverage'] = { 'components' => repositories.keys.sort, 'release_channels' => %w[stable prerelease],
