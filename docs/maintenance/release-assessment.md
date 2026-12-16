@@ -844,9 +844,13 @@ Missing prerequisites and unsupported responses leave the compiler check
 incomplete.
 
 The combined build-channel check uses at most 36 physical requests, including
-up to four each for one exporter and one compiler sample. Each match covers
-one named coordinate and version. Wider artifact coverage and canonical
-release binding remain open.
+up to four each for one exporter and one compiler sample. The compiler sample
+runs after selected-candidate evidence collection. It checks the remaining
+request and time budget before fetching metadata, then checks whether both
+declared JAR bodies fit before downloading either. The normal transport
+accounts for any redirect. Insufficient capacity leaves an explicit reason
+in the sample. Each match covers one named coordinate and version. Wider
+artifact coverage and canonical release binding remain open.
 
 Replay exact Kotlin dev byte matches from an owned retained assessment packet:
 

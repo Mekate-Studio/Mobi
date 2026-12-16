@@ -746,9 +746,9 @@ module ReleaseAssessmentTest
     [transport, requests]
   end
 
-  def self.build_channel_evidence(http, versions, after: nil)
+  def self.build_channel_evidence(http, versions, after: nil, &schedule_compiler)
     tags = versions.map { |version| { 'name' => 'build-' + version, 'object_sha' => 'a' * 40, 'peeled_sha' => 'b' * 40 } }
-    Maintenance::AssessmentKotlinBuildChannels.collect(http, tags, '2.5.0-RC', 'c' * 64, descriptor_after: after)
+    Maintenance::AssessmentKotlinBuildChannels.collect(http, tags, '2.5.0-RC', 'c' * 64, descriptor_after: after, &schedule_compiler)
   end
 
   test('build channels bind exact listed POMs to agreeing advertised and independent tag targets') do
@@ -1218,6 +1218,66 @@ module ReleaseAssessmentTest
     attempt = build_channel_evidence(http, versions).fetch('descriptor_attempts').first
     assert(attempt.dig(mod::COMPILER_PROOF, 'reason') == 'kotlin_ci_artifact_size_unavailable_or_out_of_scope' &&
       requests.last.first == compiler[:metadata_url])
+  end
+
+  test('a late compiler sample follows selected evidence and requires room for both bodies') do
+    binding = Maintenance::AssessmentKotlinBuildArtifactBinding
+    compiler = ci_artifact_fixture(artifact: binding::COMPILER, padding: 64 * 1024)
+    fixtures = [compiler, ci_artifact_fixture, ci_artifact_fixture(artifact: binding::SWIFT_EXPORT)]
+    version = compiler.fetch(:version)
+    versions = [version, *%w[2.6.0-dev-9 2.6.0-dev-8 2.6.0-dev-7]]
+    listings = fixtures.map { |fixture| fixture.fetch(:listing) }.reduce(:merge)
+    responses = fixtures.map { |fixture| ci_artifact_responses(fixture) }.reduce(:merge)
+    records = { 'count' => 1, 'build' => [public_kotlin_build(version)] }
+    selected = 'https://api.github.com/repos/example/owner/releases'
+    content_size = compiler.fetch(:body).bytesize
+    cap = 1024 * 1024
+
+    [false, true].each do |limited|
+      Dir.mktmpdir do |directory|
+        fixture, requests = build_channel_fixture(versions, listing_overrides: listings, descriptor: { 'tag' => 'HEAD' },
+          build_record: records, artifact_responses: responses)
+        selected_bytes = nil
+        transport = ->(url) { url == selected ? 'a' * selected_bytes : fixture.get(url) }
+        http = Maintenance::AssessmentHTTP.new(directory, transport: transport, max_total_bytes: cap)
+        sample = nil
+        channel = build_channel_evidence(http, versions) { |work| sample = work }
+        attempt = channel.fetch('descriptor_attempts').first
+        assert(attempt.dig(binding::COMPILER_PROOF, 'reason') == 'kotlin_ci_compiler_deferred_until_selected_evidence')
+        assert(requests.map(&:first).intersection(compiler.values_at(:metadata_url, :ci, :registry)).empty?)
+        cursor = channel.fetch('descriptor_selection').dup
+
+        # The constrained case leaves enough capacity for metadata and one
+        # body. Starting either body would still leave an incomplete proof.
+        selected_bytes = limited ? cap - http.charged_bytes - content_size - binding::METADATA_BYTES : 16
+        http.get(selected, json: false, max_bytes: selected_bytes)
+        sample.call
+        urls = http.receipts.map { |receipt| receipt.fetch('url') }
+        proof = attempt.fetch(binding::COMPILER_PROOF)
+        if limited
+          assert(proof['reason'] == 'provider_total_byte_budget' && !proof.key?('ci_artifact'))
+          assert(urls.last(2) == [selected, compiler.fetch(:metadata_url)])
+        else
+          assert(proof['state'] == binding::MATCHED && proof['ci_artifact'] == proof['registry_artifact'])
+          assert(urls.last(4) == [selected, *compiler.values_at(:metadata_url, :ci, :registry)])
+        end
+        assert(channel.fetch('descriptor_selection') == cursor)
+      end
+    end
+  end
+
+  test('late compiler preflight reports exhausted shared capacity without transport') do
+    binding = Maintenance::AssessmentKotlinBuildArtifactBinding
+    channels = Maintenance::AssessmentKotlinBuildChannels
+    proof = { 'state' => 'incomplete', 'version' => '2.6.0-dev-10', 'coordinate' => 'org.jetbrains.kotlin:' + binding::COMPILER }
+    cases = { 'provider_request_budget' => { max_requests: 3 }, 'provider_deadline' => { seconds: 49 } }
+    Dir.mktmpdir do |directory|
+      cases.each do |reason, limits|
+        http = Maintenance::AssessmentHTTP.new(directory, **limits, transport: ->(_url) { raise 'Unexpected transport' })
+        result = channels.collect_deferred_compiler(http, nil, nil, proof)
+        assert(result == proof.merge('reason' => reason) && http.requests.zero?)
+      end
+    end
   end
 
   test('the compiler response ceiling covers only exact read-only content and signed delivery') do

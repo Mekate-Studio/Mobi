@@ -210,13 +210,17 @@ module Maintenance
       @request_limit = @request_deadline = @redirect_receipt = nil
     end
 
+    def require_capacity!(requests:, bytes:, seconds: 0)
+      raise Failure, 'provider_request_budget' if @requests + requests > @max_requests
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
+      raise Failure, 'provider_deadline' if now >= @deadline || @request_deadline && now >= @request_deadline
+      raise Failure, 'provider_total_byte_budget' if @charged_bytes + bytes > @max_total_bytes
+    end
+
     def reserve_request!(uri, max_bytes)
       raise Failure, 'provider_retry_after_active' if @backoff[uri.host] && @backoff[uri.host] > Time.now.utc
-      raise Failure, 'provider_request_budget' if @requests >= @max_requests
-      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      raise Failure, 'provider_deadline' if now >= @deadline || @request_deadline && now >= @request_deadline
-      raise Failure, 'provider_total_byte_budget' if @charged_bytes + max_bytes > @max_total_bytes
 
+      require_capacity!(requests: 1, bytes: max_bytes)
       @requests += 1
       @charged_bytes += max_bytes
     end
@@ -348,7 +352,7 @@ module Maintenance
     # Kotlin update leads come from published releases and exact Maven metadata.
     # The Git advertisement binds source and preserves wider build diagnostics.
     def channels(http, repository, baseline, catalog, maven: [], kotlin_tuple: false, recover_toolchain: false,
-      kotlin_descriptor_after: nil, now: Time.now.utc)
+      kotlin_descriptor_after: nil, now: Time.now.utc, &schedule_compiler)
       # Witnesses are intermediate data from collect. The packet carries only
       # the input digest and a compact summary of the proofs that matched.
       catalog = catalog.dup
@@ -500,7 +504,7 @@ module Maintenance
         group['listing_coverage'] = listings.build_coverage(blocked_builds, inventory['sha256'])
         unless blocked_builds.empty?
           group['build_channel_coverage'] = AssessmentKotlinBuildChannels.collect(http, blocked_builds, baseline, inventory['sha256'],
-            descriptor_after: kotlin_descriptor_after)
+            descriptor_after: kotlin_descriptor_after, &schedule_compiler)
         end
       end
       if recover_toolchain
