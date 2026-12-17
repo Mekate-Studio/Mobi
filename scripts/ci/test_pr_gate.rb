@@ -7,14 +7,15 @@ module PRGateTest
   ROOT = File.expand_path('../..', __dir__)
   WORKFLOW = YAML.safe_load(File.read(File.join(ROOT, '.github/workflows/mobile-ci.yml')))
   STEP = WORKFLOW.fetch('jobs').fetch('pr_gate').fetch('steps').find { |step| step['name'] == 'Require selected jobs to pass' }
-  JOBS = %w[classify quality android_test ios_test android_build ios_build].freeze
+  JOBS = %w[classify assessment quality android_test ios_test android_build ios_build].freeze
   FLAGS = %w[android_tests ios_tests android_build ios_build].freeze
+  OPTIONAL = { 'assessment_only' => 'false', 'assessment_contracts' => 'false' }.freeze
   @failures = 0
 
   def self.fixture
     needs = JOBS.to_h { |job| [job, { 'result' => 'skipped' }] }
     %w[classify quality ios_test].each { |job| needs.fetch(job)['result'] = 'success' }
-    needs.fetch('classify')['outputs'] = FLAGS.to_h { |flag| [flag, flag == 'ios_tests' ? 'true' : 'false'] }.merge('docs_only' => 'false')
+    needs.fetch('classify')['outputs'] = FLAGS.to_h { |flag| [flag, flag == 'ios_tests' ? 'true' : 'false'] }.merge(OPTIONAL).merge('docs_only' => 'false')
     needs
   end
 
@@ -57,7 +58,7 @@ module PRGateTest
   check('documentation, platform-only and full selections accept their exact successful results') do
     [[], %w[android_tests], %w[ios_tests], %w[android_tests android_build], %w[ios_tests ios_build], FLAGS].each do |selected|
       needs = fixture
-      needs.fetch('classify')['outputs'] = FLAGS.to_h { |flag| [flag, selected.include?(flag).to_s] }.merge('docs_only' => selected.empty?.to_s)
+      needs.fetch('classify')['outputs'] = FLAGS.to_h { |flag| [flag, selected.include?(flag).to_s] }.merge(OPTIONAL).merge('docs_only' => selected.empty?.to_s)
       needs.fetch('quality')['result'] = selected.empty? ? 'skipped' : 'success'
       %w[android_test ios_test android_build ios_build].zip(FLAGS).each do |job, flag|
         needs.fetch(job)['result'] = selected.include?(flag) ? 'success' : 'skipped'
@@ -67,11 +68,32 @@ module PRGateTest
     end
   end
 
+  check('assessment-only selection requires the Ubuntu contracts and skipped quality and native jobs') do
+    needs = fixture
+    outputs = needs.fetch('classify').fetch('outputs')
+    outputs.merge!(FLAGS.to_h { |flag| [flag, 'false'] }, 'assessment_only' => 'true', 'assessment_contracts' => 'true')
+    needs.each { |name, entry| entry['result'] = %w[classify assessment].include?(name) ? 'success' : 'skipped' }
+    output, status = run(needs)
+    assert(status.success?, "rejected assessment-only selection: #{output}")
+
+    %w[docs_only assessment_contracts ios_tests].each do |flag|
+      outputs[flag] = (outputs[flag] == 'false').to_s
+      output, status = run(needs)
+      assert(!status.success? && output.include?('selection'), "accepted inconsistent assessment-only #{flag}: #{output}")
+      outputs[flag] = (outputs[flag] == 'false').to_s
+    end
+
+    needs.fetch('assessment')['result'] = 'skipped'
+    output, status = run(needs)
+    assert(!status.success? && output.include?('assessment expected success'), "accepted skipped assessment: #{output}")
+  end
+
   check('every required job rejects skipped, unsuccessful, missing and unknown results') do
     JOBS.each do |job|
       ['failure', 'cancelled', 'skipped', 'abandoned', 'timed_out', 'neutral', 'unknown', '', nil].each do |result|
         needs = fixture
         FLAGS.each { |flag| needs.fetch('classify').fetch('outputs')[flag] = 'true' }
+        needs.fetch('classify').fetch('outputs')['assessment_contracts'] = 'true'
         JOBS.each { |selected| needs.fetch(selected)['result'] = 'success' }
         needs.fetch(job)['result'] = result
         output, status = run(needs)
@@ -81,10 +103,10 @@ module PRGateTest
   end
 
   check('unselected jobs require skipped rather than any other result') do
-    %w[quality android_test ios_test android_build ios_build].each do |job|
+    %w[assessment quality android_test ios_test android_build ios_build].each do |job|
       ['success', 'failure', 'cancelled', 'abandoned', 'unknown', '', nil].each do |result|
         needs = fixture
-        needs.fetch('classify')['outputs'] = FLAGS.to_h { |flag| [flag, 'false'] }.merge('docs_only' => 'true')
+        needs.fetch('classify')['outputs'] = FLAGS.to_h { |flag| [flag, 'false'] }.merge(OPTIONAL).merge('docs_only' => 'true')
         needs.each { |name, entry| entry['result'] = name == 'classify' ? 'success' : 'skipped' }
         needs.fetch(job)['result'] = result
         output, status = run(needs)
@@ -94,7 +116,7 @@ module PRGateTest
   end
 
   check('missing or invalid selection outputs cannot silently skip validation') do
-    (FLAGS + ['docs_only']).each do |flag|
+    (FLAGS + OPTIONAL.keys + ['docs_only']).each do |flag|
       ['', nil, 'TRUE', 'unknown'].each do |value|
         needs = fixture
         needs.fetch('classify').fetch('outputs')[flag] = value

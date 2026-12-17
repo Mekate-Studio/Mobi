@@ -3,8 +3,14 @@
 set -euo pipefail
 
 usage() {
-  printf 'Usage: %s [--full | --paths-file <path> | --paths0-file <path> | <base-revision> <head-revision>]\n' "$0" >&2
+  printf 'Usage: %s [--assessment-routing] [--full | --paths-file <path> | --paths0-file <path> | <base-revision> <head-revision>]\n' "$0" >&2
 }
+
+assessment_routing=false
+if [[ "${1:-}" == --assessment-routing ]]; then
+  assessment_routing=true
+  shift
+fi
 
 paths_file=""
 read_options=(-d $'\n')
@@ -43,6 +49,9 @@ ios_tests=false
 android_build=false
 ios_build=false
 full_validation=false
+assessment_paths=false
+assessment_contracts=false
+assessment_only=false
 path_count=0
 
 select_full_validation() {
@@ -60,6 +69,28 @@ while IFS= read -r "${read_options[@]}" changed_path || [[ -n "${changed_path}" 
   path_count=$((path_count + 1))
 
   case "${changed_path}" in
+    scripts/maintenance/assessment_library_member.py|\
+    scripts/maintenance/lib/assessment_compiler_libraries.rb|\
+    scripts/maintenance/lib/assessment_completion.rb|\
+    scripts/maintenance/lib/assessment_publication_queue.rb|\
+    scripts/maintenance/lib/release_assessment.rb|\
+    scripts/maintenance/test_compiler_libraries.rb|\
+    scripts/maintenance/test_publication_queue.rb|\
+    scripts/maintenance/test_release_assessment.rb)
+      if [[ "${assessment_routing}" == true ]]; then
+        assessment_paths=true
+        assessment_contracts=true
+      else
+        select_full_validation
+      fi
+      ;;
+
+    .github/workflows/mobile-ci.yml|scripts/ci/classify_changes.sh|scripts/ci/test_classify_changes.sh|\
+    scripts/ci/check_pr_gate.sh|scripts/ci/test_pr_gate.rb|scripts/ci/test_assessment_contracts.rb)
+      assessment_contracts="${assessment_routing}"
+      select_full_validation
+      ;;
+
     project.yaml|kotlin|kotlin.bat|justfile|Justfile|Gemfile|Gemfile.lock|.ruby-version|quality-tools.json|gradle/*|gradle-bridge/*|fastlane/*|scripts/*|.github/workflows/*|*/module.yaml|android-app/AndroidManifest.xml|ios-app/Info.plist|ios-app/Dependencies/*|ios-app/module.xcodeproj/*)
       select_full_validation
       ;;
@@ -133,6 +164,16 @@ if [[ "${path_count}" -eq 0 ]]; then
   select_full_validation
 fi
 
+# Keep the full selection when assessment files accompany any non-documentation change.
+if [[ "${assessment_paths}" == true ]]; then
+  if [[ "${docs_only}" == true ]]; then
+    docs_only=false
+    assessment_only=true
+  else
+    select_full_validation
+  fi
+fi
+
 emit_output() {
   local key="$1"
   local value="$2"
@@ -144,6 +185,8 @@ emit_output() {
 }
 
 emit_output docs_only "${docs_only}"
+emit_output assessment_only "${assessment_only}"
+emit_output assessment_contracts "${assessment_contracts}"
 emit_output shared_tests "${shared_tests}"
 emit_output android_tests "${android_tests}"
 emit_output ios_tests "${ios_tests}"
