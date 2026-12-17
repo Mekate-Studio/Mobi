@@ -352,6 +352,98 @@ module PublicationQueueTest
     end
   end
 
+  def self.maplibre_fixture(member: 'classes.jar')
+    artifact = 'org/maplibre/gl/android-sdk/13.3.0/android-sdk-13.3.0'
+    classes = 'selected classes'
+    body = CompilerLibrariesTest.aar([[member, classes], ['assets/padding', 'a' * (8 * 1024 * 1024)]])
+    inputs = { CompilerLibrariesTest.path(artifact + '.aar') => body, CompilerLibrariesTest.path(artifact + '/classes.jar') => classes }
+    [body, pair(CompilerLibrariesTest.spec(CompilerLibrariesTest.provenance(inputs)))]
+  end
+
+  test('the paired MapLibre archive and classes.jar share one exact bounded receipt including recovery') do
+    body, specs = maplibre_fixture
+    url = Maintenance::AssessmentCompilerLibraries.maplibre_archive_url
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      client = http(directory, ->(target) { assert(target == url); body })
+      runner = queue(directory)
+      phases = runner.collect(client, specs)
+      ledger = MOD.read(runner.path).fetch('ledger')
+      assert(client.requests == 1 && ledger.map { |row| row.values_at('limit', 'charged_bytes') } == [[body.bytesize, body.bytesize]])
+      phases.each_value do |phase|
+        assert(phase['coverage']['verified_inputs'] == 2 && phase['coverage']['verified_archive_matches'] == 2)
+        assert(phase['bindings'].map { |input| input.fetch('reference_sha256') }.uniq.one?)
+        assert(phase['references'].first.fetch('identity') == CompilerLibrariesTest.identity(body))
+      end
+      offline = http(directory, ->(_url) { raise 'Unexpected request on recovery' })
+      replay = runner.collect(offline, specs)
+      assert(offline.requests.zero? && replay['baseline']['bindings'] == phases['baseline']['bindings'])
+    end
+  end
+
+  test('MapLibre refuses changed archive bytes, missing member bytes and excess response size') do
+    body, specs = maplibre_fixture
+    missing, missing_specs = maplibre_fixture(member: 'other.jar')
+    changed = body.dup
+    changed.setbyte(changed.bytesize / 2, 98)
+    cases = [[specs, changed, 'compiler_library_published_bytes_differ', 0],
+      [missing_specs, missing, 'library_aar_member_missing', 1], [specs, body + 'x', 'provider_response_size', 0]]
+    cases.each do |inputs, response, reason, verified|
+      Dir.mktmpdir do |directory|
+        directory = File.realpath(directory)
+        client = http(directory, ->(_url) { response })
+        phases = queue(directory).collect(client, inputs)
+        assert(client.requests == 1)
+        assert(phases.values.all? { |phase| phase['coverage']['verified_inputs'] == verified && phase['gaps'].include?(reason) })
+      end
+    end
+  end
+
+  test('the larger MapLibre reservation requires paired fingerprints and aggregate headroom') do
+    body, specs = maplibre_fixture
+    libs = Maintenance::AssessmentCompilerLibraries
+    url = libs.maplibre_archive_url
+    difference = Marshal.load(Marshal.dump(specs))
+    difference['candidate']['inputs'].find { |input| input.dig('lead', 'member') }['identity']['sha256'] = '0' * 64
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      client = http(directory, ->(_url) { body })
+      with_limits('bytes' => body.bytesize - 1) do
+        runner = MOD.new(path: File.join(directory, 'budget.json'), binding: binding)
+        result = runner.collect(client, specs)['baseline']
+        assert(client.requests.zero? && result['publication_queue']['pending_publications'] == 1)
+        assert(result['publication_queue']['reason'] == 'publication_total_byte_budget')
+      end
+      phases = queue(directory).collect(client, difference)
+      assert(client.requests == 1 && phases['baseline']['coverage']['verified_inputs'].zero?)
+      assert(MOD.read(queue(directory).path)['ledger'].first['limit'] == libs::MAX_BODY)
+      [url + '.sha256', url + '?variant=1', url.sub('13.3.0', '13.3.1'), url.sub('.aar', '-sources.aar')].each do |target|
+        reject('invalid_provider_response_limit') { client.get(target, json: false, max_bytes: body.bytesize) }
+      end
+      reject('invalid_provider_response_limit') { client.fetch(url, { 'post' => true }, max_bytes: body.bytesize) }
+      reject('invalid_provider_response_limit') { client.get(url, json: false, max_bytes: libs::MAPLIBRE_AAR_MAX + 1) }
+      assert(client.requests == 1)
+    end
+  end
+
+  test('an interrupted MapLibre acquisition keeps its single request reservation') do
+    body, specs = maplibre_fixture
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      runner = queue(directory)
+      begin
+        runner.collect(http(directory, ->(_url) { raise Interrupt }), specs)
+        raise 'expected interruption'
+      rescue Interrupt
+        ledger = MOD.read(runner.path).fetch('ledger')
+        assert(ledger.map { |row| row.values_at('state', 'charged_bytes') } == [['reserved', body.bytesize]])
+      end
+      client = http(directory, ->(_url) { raise 'Unexpected transport' })
+      phases = runner.collect(client, specs)
+      assert(client.requests.zero? && phases.values.all? { |phase| phase['gaps'].include?('publication_maplibre_archive_attempt_unconfirmed') })
+    end
+  end
+
   test('aggregate pressure admits one capture-sized AAR from both phase selections') do
     archive = CompilerLibrariesTest.path('example/library/1.0/library-1.0.aar')
     member = CompilerLibrariesTest.path('example/library/1.0/library-1.0/classes.jar')

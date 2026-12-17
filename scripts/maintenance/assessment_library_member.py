@@ -9,14 +9,19 @@ import sys
 import zipfile
 
 MAX_BYTES = 8 * 1024 * 1024
+MAPLIBRE_ARCHIVE_MAX = 18 * 1024 * 1024
 MAX_ENTRIES = 4096
 MEMBER_NAMES = ('classes.jar', 'libs/repackaged.jar')
 
 
-def inspect(body, member_name='classes.jar'):
+def inspect(body, member_name='classes.jar', expected_archive_bytes=None):
     if member_name not in MEMBER_NAMES:
         raise ValueError('unsupported_library_classifier_or_member')
-    if not body or len(body) > MAX_BYTES:
+    if expected_archive_bytes is not None:
+        if (member_name != 'classes.jar' or not MAX_BYTES < expected_archive_bytes <= MAPLIBRE_ARCHIVE_MAX
+                or len(body) != expected_archive_bytes):
+            raise ValueError('library_aar_body_limit')
+    elif not body or len(body) > MAX_BYTES:
         raise ValueError('library_aar_body_limit')
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
         entries = archive.infolist()
@@ -55,7 +60,9 @@ def inspect(body, member_name='classes.jar'):
 if __name__ == '__main__':
     signal.alarm(10)
     try:
-        result = {'state': 'collected', 'identity': inspect(sys.stdin.buffer.read(MAX_BYTES + 1), sys.argv[1])}
+        expected = int(sys.argv[2]) if len(sys.argv) > 2 else None
+        limit = MAPLIBRE_ARCHIVE_MAX if expected is not None else MAX_BYTES
+        result = {'state': 'collected', 'identity': inspect(sys.stdin.buffer.read(limit + 1), sys.argv[1], expected)}
     except (ValueError, OSError, RuntimeError, zipfile.BadZipFile, NotImplementedError) as error:
         result = {'state': 'incomplete', 'reason': str(error) if isinstance(error, ValueError)
                   else 'library_aar_unreadable'}

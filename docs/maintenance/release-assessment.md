@@ -538,7 +538,14 @@ reservation. Completed bodies are reinterpreted on resume with their original
 retrieval times, never trusted from stored success flags. One owned lease prevents
 concurrent queue writers. Optional archive leads wait while publications remain.
 
-Bodies are limited to 8 MiB and checksum responses to 4 KiB at transport.
+The ordinary artifact transport cap is 8 MiB, and checksum responses are
+capped at 4 KiB. When both phases agree on the captured MapLibre Android SDK
+13.3.0 archive and its selected `classes.jar`, the queue can request that exact
+AAR on the configured Maven endpoint. It reserves the captured whole-archive
+length under an 18 MiB ceiling and checks the archive SHA-256 and length before
+inspecting the member. An unconfirmed attempt keeps its request and byte
+reservation. The [paired MapLibre evidence](evidence/2026-12-16-maplibre-aar.md)
+records the match.
 The older optional archive checksum collector uses this same 4-KiB transport
 limit, including failed-request reservations. Its 32-claim limit and explicit
 missing/oversized evidence states remain in force.
