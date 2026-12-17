@@ -7,6 +7,7 @@ require_relative 'assessment_ownership'
 require_relative 'assessment_compiler_plugins'
 require_relative 'assessment_classpaths'
 require_relative 'assessment_compiler_libraries'
+require_relative 'assessment_archive_jar_cache'
 
 module Maintenance
   module AssessmentSecurity
@@ -216,9 +217,9 @@ module Maintenance
       AssessmentCompilerPlugins.artifact_url(component)
     end
 
-    def paired_archive_references(http, phase_claims, compiler_references: {}, acquire: true)
+    def paired_archive_references(http, phase_claims, compiler_references: {}, acquire: true, archive_cache: nil)
       eligible = {}
-      if acquire && phase_claims.keys.sort == %w[baseline candidate]
+      if phase_claims.keys.sort == %w[baseline candidate]
         paired = phase_claims.values.map do |claims|
           claims.group_by { |claim| archive_jar_url(claim.fetch('component')) }
         end
@@ -231,8 +232,9 @@ module Maintenance
           eligible[url] = identity if identity.fetch('bytes') <= ARCHIVE_JAR_FALLBACK_BYTES
         end
       end
+      retained = archive_cache && eligible.any? ? archive_cache.load : {}
       missing = {}
-      batch = { 'eligible' => eligible, 'results' => {}, 'reserved_bytes' => 0 }
+      batch = { 'eligible' => eligible, 'retained' => retained, 'results' => {}, 'reserved_bytes' => 0 }
       phase_claims.to_h do |phase, claims|
         [phase, byte_references(http, claims, missing_checksums: missing, compiler_references: compiler_references.fetch(phase, []),
           acquire: acquire, fallback_batch: batch)]
@@ -260,6 +262,7 @@ module Maintenance
       unresolved = 0
       additional = 0
       reused = 0
+      retained = 0
       # Preserve capture order within each tier. Ownership and the application
       # classpaths establish selection independently of embedded Maven claims.
       ordered = claims.uniq.sort_by.with_index { |claim, index| [claim['build_selected'] == true ? 0 : 1, index] }
@@ -278,6 +281,11 @@ module Maintenance
         end
         identity = fallback_batch&.dig('eligible', url)
         paired = identity && row['identity'] == identity
+        cached = fallback_batch&.dig('retained', url)
+        if paired && cached && cached.fetch('identity') == identity.slice('sha256', 'bytes')
+          retained += 1
+          next row.merge(cached)
+        end
         results = fallback_batch&.fetch('results')
         if paired && results.key?(url)
           next row.merge('provider_failure' => missing_checksums.fetch(row['url'])).merge(results.fetch(url))
@@ -303,7 +311,7 @@ module Maintenance
       gaps << 'maven_reference_budget' if acquire && unresolved + additional > ARCHIVE_REFERENCE_LIMIT
       gaps << 'unverified_maven_reference_bytes' if rows.any? { |row| !%w[published_checksum_matches published_artifact_bytes_match].include?(row['state']) }
       { 'scope' => 'primary_published_maven_references_for_unambiguous_embedded_claims', 'references' => rows,
-        'reused_compiler_publications' => reused, 'gaps' => (gaps + rows.filter_map { |row| row['reason'] }).uniq,
+        'reused_compiler_publications' => reused, 'retained_archive_publications' => retained, 'gaps' => (gaps + rows.filter_map { |row| row['reason'] }).uniq,
         'selected_classpath_proven' => false }
     end
 
@@ -399,13 +407,13 @@ module Maintenance
       collect_phases(http, { 'single' => inputs }, now: now).fetch('single')
     end
 
-    def collect_pair(http, inputs, now: nil, publication_queue: nil, &after_advisories)
+    def collect_pair(http, inputs, now: nil, publication_queue: nil, archive_cache: nil, &after_advisories)
       raise Failure, 'Expected baseline and candidate security phases' unless
         inputs.is_a?(Hash) && inputs.size == 2 && %w[baseline candidate].all? { |phase| inputs.key?(phase) }
-      collect_phases(http, %w[baseline candidate].to_h { |phase| [phase, inputs.fetch(phase)] }, now: now, publication_queue: publication_queue, &after_advisories)
+      collect_phases(http, %w[baseline candidate].to_h { |phase| [phase, inputs.fetch(phase)] }, now: now, publication_queue: publication_queue, archive_cache: archive_cache, &after_advisories)
     end
 
-    def collect_phases(http, inputs, now:, publication_queue: nil)
+    def collect_phases(http, inputs, now:, publication_queue: nil, archive_cache: nil)
       # Complete both query sets before optional byte-reference requests can
       # consume the shared budget. Keep the original per-phase batch packets.
       pending = inputs.transform_values { |input| query_receipt(http, input, now: now) }
@@ -431,7 +439,7 @@ module Maintenance
       # provider failure leaves the broader provenance assessment incomplete.
       archive_evidence = paired_archive_references(http, inputs.transform_values { |input| input.fetch('archive_claims', []) },
         compiler_references: library_owners.transform_values { |libraries| libraries.fetch('references', []) },
-        acquire: publication_queue.nil? || publication_queue.pending_count == 0)
+        acquire: publication_queue.nil? || publication_queue.pending_count == 0, archive_cache: archive_cache)
       pending.to_h do |phase, (receipt, _ids)|
         receipt['compiler_plugin_ownership'] = plugin_owners.fetch(phase)
         receipt['reasons'].concat(receipt['compiler_plugin_ownership'].fetch('gaps'))

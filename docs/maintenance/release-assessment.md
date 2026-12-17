@@ -128,6 +128,16 @@ fingerprint. The paired run shares at most four fallback attempts under an
 limit and the overall request and byte budgets. Verification requires a
 matching SHA-256 and length. See the [paired fallback evidence](evidence/2026-12-17-archive-jar-fallback.md).
 
+The assessment can reuse fresh publisher bodies from up to eight registered
+archive passes under `.maintenance/archive-jar-fallback`. Register a local
+paired proof via `AssessmentArchiveJarCache#remember` with its directory,
+proof SHA-256 and the run ID of its sealed source assessment. Reuse rehashes
+the body and requires an exact match to the archive fingerprint selected in
+both new captures. It preserves the original provider retrieval time and
+leaves advisory acquisition independent. A partially completed pass can
+contribute the matched live downloads. See the
+[paired archive reuse evidence](evidence/2026-12-17-archive-jar-reuse.md).
+
 The first command prints decision counts, the qualified candidate and the ignored report directory.
 Read `summary.md` for decisions and blockers. `report.json` binds source, policy,
 candidate patch, provider receipts, applicability, constraints, native results,

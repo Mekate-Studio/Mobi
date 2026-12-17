@@ -222,7 +222,9 @@ module Maintenance
         max_age_seconds: policy.fetch('release_evidence_max_age_hours') * 3600,
         checksum_cache: AssessmentPublicationChecksumCache.new(root, policy_sha256: context.fetch('policy_sha256')))
       sdk_platform = nil
-      receipts = AssessmentSecurity.collect_pair(http, phase_inputs, publication_queue: queue) do
+      archive_cache = AssessmentArchiveJarCache.new(root, policy_sha256: context.fetch('policy_sha256'),
+        max_age_seconds: policy.fetch('release_evidence_max_age_hours') * 3600)
+      receipts = AssessmentSecurity.collect_pair(http, phase_inputs, publication_queue: queue, archive_cache: archive_cache) do
         sdk_platform = AssessmentAndroidSDKPlatform.collect_pair(http, sdk_captures).merge('qualification_run_id' => id)
       end
       summaries = %w[baseline candidate].to_h do |phase|
@@ -240,6 +242,7 @@ module Maintenance
           'compiler_plugin_ownership' => plugin.slice('state', 'selected_plugins', 'verified_plugins', 'gaps', 'selected_classpath_proven').merge('sha256' => Maintenance.digest(plugin)),
           'compiler_service_artifacts' => plugin['service_artifacts'] || AssessmentServices.limits!.merge('state' => 'incomplete', 'artifacts' => [], 'gaps' => ['selected_service_artifacts_unavailable']),
           'reused_archive_publications' => receipt.dig('byte_references', 'reused_compiler_publications'),
+          'retained_archive_publications' => receipt.dig('byte_references', 'retained_archive_publications'),
           'provider_method_observations' => AssessmentProviderTrace.summary(receipt['provider_method_observations']),
           'compiler_library_ownership' => libraries.slice('state', 'coverage', 'gaps', 'selected_classpath_proven', 'publication_queue').merge('sha256' => Maintenance.digest(libraries)))]
       end
