@@ -120,6 +120,14 @@ compares byte length. The 32-claim acquisition limit applies to unresolved
 claims. When the publication queue is pending, the archive check can reuse
 existing receipts and defers new requests.
 
+Archive follow-up prioritizes captured compiler and delegated resolver byte
+bindings. A missing sidecar can trigger one capture-sized JAR request when
+both phases observed the build selection and agree on the publication and
+fingerprint. The paired run shares at most four fallback attempts under an
+8 MiB fallback total. Fallbacks count inside the existing archive reference
+limit and the overall request and byte budgets. Verification requires a
+matching SHA-256 and length. See the [paired fallback evidence](evidence/2026-12-17-archive-jar-fallback.md).
+
 The first command prints decision counts, the qualified candidate and the ignored report directory.
 Read `summary.md` for decisions and blockers. `report.json` binds source, policy,
 candidate patch, provider receipts, applicability, constraints, native results,

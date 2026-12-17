@@ -11,6 +11,8 @@ require_relative 'assessment_compiler_libraries'
 module Maintenance
   module AssessmentSecurity
     ARCHIVE_REFERENCE_LIMIT = 32
+    ARCHIVE_JAR_FALLBACK_LIMIT = 4
+    ARCHIVE_JAR_FALLBACK_BYTES = AssessmentCompilerLibraries::MAX_BODY
     ADVISORY_QUERY_LIMIT = 4096
     ADVISORY_FINDING_LIMIT = 1024
     ADVISORY_BINDING_LIMIT = 8192
@@ -61,11 +63,8 @@ module Maintenance
         gaps += Array(owners['gaps']) + ['selected_compiler_and_delegated_producer_unavailable']
       end
       archives = provenance.fetch('archives', [])
-      claims = []
+      claims = archive_claims(provenance, ownership: ownership, classpaths: classpaths)
       archives.each do |archive|
-        if archive.fetch('metadata').size == 1 && archive.fetch('gaps').empty?
-          claims << { 'component' => archive['metadata'].first.fetch('component'), 'identity' => archive.fetch('identity') }
-        end
         archive.fetch('metadata').each do |metadata|
           component = metadata.fetch('component')
           UpgradeGraph.component!(component.merge('kind' => 'maven'))
@@ -114,6 +113,21 @@ module Maintenance
           'compiler_classpaths' => classpaths.slice('state', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(classpaths))) }
     rescue KeyError, TypeError, NoMethodError, URI::InvalidURIError
       raise Failure, 'Malformed assessment security provenance'
+    end
+
+    def archive_claims(provenance, ownership:, classpaths:)
+      selected = ownership.fetch('archives').select { |row| row['state'] == 'selected_maven_owner_observed' }
+      selected_keys = (selected + classpaths.fetch('archive_observations')).map { |row| row.values_at('scope', 'path', 'identity') }.to_h { |key| [key, true] }
+      claims = provenance.fetch('archives', []).filter_map do |archive|
+        metadata = archive.fetch('metadata')
+        next unless metadata.one? && archive.fetch('gaps').empty?
+
+        { 'component' => metadata.first.fetch('component'), 'identity' => archive.fetch('identity'),
+          'build_selected' => selected_keys.key?(archive.values_at('scope', 'path', 'identity')) }
+      end
+      claims.group_by { |row| row.values_at('component', 'identity') }.values.map do |rows|
+        rows.find { |row| row['build_selected'] } || rows.first
+      end
     end
 
     def compiler_jar_evidence(http, references)
@@ -195,17 +209,64 @@ module Maintenance
       result
     end
 
-    def byte_references(http, claims, missing_checksums: {}, compiler_references: [], acquire: true)
-      root = ENV.fetch('KOTLIN_DEFAULT_MAVEN_CENTRAL_URL', 'https://repo.maven.apache.org/maven2').delete_suffix('/')
+    def archive_jar_url(component)
+      UpgradeGraph.component!(component.merge('kind' => 'maven'))
+      raise Failure, 'unsafe_maven_reference_coordinate' if component.values.any? { |value| %w[. ..].include?(value) }
+
+      AssessmentCompilerPlugins.artifact_url(component)
+    end
+
+    def paired_archive_references(http, phase_claims, compiler_references: {}, acquire: true)
+      eligible = {}
+      if acquire && phase_claims.keys.sort == %w[baseline candidate]
+        paired = phase_claims.values.map do |claims|
+          claims.group_by { |claim| archive_jar_url(claim.fetch('component')) }
+        end
+        paired.first.each do |url, first|
+          second = paired.last.fetch(url, [])
+          next unless first.one? && second.one? && first.first == second.first && first.first['build_selected'] == true
+
+          identity = first.first.fetch('identity')
+          AssessmentOwnership.identity!(identity)
+          eligible[url] = identity if identity.fetch('bytes') <= ARCHIVE_JAR_FALLBACK_BYTES
+        end
+      end
+      missing = {}
+      batch = { 'eligible' => eligible, 'results' => {}, 'reserved_bytes' => 0 }
+      phase_claims.to_h do |phase, claims|
+        [phase, byte_references(http, claims, missing_checksums: missing, compiler_references: compiler_references.fetch(phase, []),
+          acquire: acquire, fallback_batch: batch)]
+      end
+    end
+
+    def archive_jar_fallback(http, url, identity)
+      body = http.get(url, json: false, max_bytes: identity.fetch('bytes'))
+      sha = Digest::SHA256.hexdigest(body)
+      receipt = http.receipts.reverse.find do |entry|
+        entry.values_at('url', 'sha256', 'bytes', 'request_sha256', 'transport') ==
+          [url, sha, body.bytesize, Maintenance.digest(nil), 'https'] && !entry['redirect']
+      end
+      raise Failure, 'archive_jar_fallback_receipt_missing' unless receipt
+
+      matches = [sha, body.bytesize] == identity.values_at('sha256', 'bytes')
+      { 'url' => url, 'state' => matches ? 'published_artifact_bytes_match' : 'published_bytes_differ',
+        'reference_sha256' => sha, 'receipt_sha256' => Maintenance.digest(receipt), 'source' => 'archive_jar_fallback' }
+    rescue Failure => error
+      { 'url' => url, 'state' => 'incomplete', 'reason' => error.message, 'source' => 'archive_jar_fallback' }
+    end
+
+    def byte_references(http, claims, missing_checksums: {}, compiler_references: [], acquire: true, fallback_batch: nil)
       reuse = compiler_jar_evidence(http, compiler_references)
       unresolved = 0
+      additional = 0
       reused = 0
-      rows = claims.uniq.filter_map do |claim|
-        component = claim.fetch('component'); UpgradeGraph.component!(component.merge('kind' => 'maven'))
-        raise Failure, 'unsafe_maven_reference_coordinate' if component.values.any? { |value| %w[. ..].include?(value) }
-        registry = component['group'].start_with?('androidx.', 'com.android.') ? 'https://dl.google.com/dl/android/maven2' : root
-        url = registry + '/' + component['group'].tr('.', '/') + '/' + component['name'] + '/' + component['version'] + '/' + component['name'] + '-' + component['version'] + '.jar'
-        row = claim.slice('component', 'identity').merge('url' => url + '.sha256')
+      # Preserve capture order within each tier. Ownership and the application
+      # classpaths establish selection independently of embedded Maven claims.
+      ordered = claims.uniq.sort_by.with_index { |claim, index| [claim['build_selected'] == true ? 0 : 1, index] }
+      rows = ordered.filter_map do |claim|
+        component = claim.fetch('component')
+        url = archive_jar_url(component)
+        row = claim.slice('component', 'identity', 'build_selected').merge('url' => url + '.sha256')
         publication = reuse[url]
         if publication && publication['component'] == component
           reused += 1
@@ -215,12 +276,31 @@ module Maintenance
           next row.merge('url' => publication['request_url'], 'state' => matches ? match_state : 'published_bytes_differ',
             'reference_sha256' => identity.fetch('sha256'), 'receipt_sha256' => publication['receipt_sha256'], 'source' => 'compiler_library_publication')
         end
+        identity = fallback_batch&.dig('eligible', url)
+        paired = identity && row['identity'] == identity
+        results = fallback_batch&.fetch('results')
+        if paired && results.key?(url)
+          next row.merge('provider_failure' => missing_checksums.fetch(row['url'])).merge(results.fetch(url))
+        end
+
         unresolved += 1
-        archive_checksum_reference(http, row, missing_checksums) if acquire && unresolved <= ARCHIVE_REFERENCE_LIMIT
+        next unless acquire && unresolved + additional <= ARCHIVE_REFERENCE_LIMIT
+
+        checksum = archive_checksum_reference(http, row, missing_checksums)
+        next checksum unless paired && checksum.dig('provider_failure', 'reason') == 'provider_http_404'
+
+        size = identity.fetch('bytes')
+        next checksum if unresolved + additional >= ARCHIVE_REFERENCE_LIMIT || results.size >= ARCHIVE_JAR_FALLBACK_LIMIT ||
+          fallback_batch.fetch('reserved_bytes') + size > ARCHIVE_JAR_FALLBACK_BYTES
+
+        additional += 1
+        fallback_batch['reserved_bytes'] += size
+        result = results[url] = archive_jar_fallback(http, url, identity)
+        row.merge('provider_failure' => checksum.fetch('provider_failure')).merge(result)
       end
       gaps = []
       gaps << 'archive_references_deferred_for_publications' if !acquire && unresolved.positive?
-      gaps << 'maven_reference_budget' if acquire && unresolved > ARCHIVE_REFERENCE_LIMIT
+      gaps << 'maven_reference_budget' if acquire && unresolved + additional > ARCHIVE_REFERENCE_LIMIT
       gaps << 'unverified_maven_reference_bytes' if rows.any? { |row| !%w[published_checksum_matches published_artifact_bytes_match].include?(row['state']) }
       { 'scope' => 'primary_published_maven_references_for_unambiguous_embedded_claims', 'references' => rows,
         'reused_compiler_publications' => reused, 'gaps' => (gaps + rows.filter_map { |row| row['reason'] }).uniq,
@@ -349,7 +429,9 @@ module Maintenance
       library_owners = AssessmentCompilerLibraries.collect_pair(http, inputs.transform_values { |input| input['library_requirements'] }, queue: publication_queue)
       # Every phase now has an advisory result, even if a checksum budget or
       # provider failure leaves the broader provenance assessment incomplete.
-      missing_checksums = {} # Never retain missing evidence across collections.
+      archive_evidence = paired_archive_references(http, inputs.transform_values { |input| input.fetch('archive_claims', []) },
+        compiler_references: library_owners.transform_values { |libraries| libraries.fetch('references', []) },
+        acquire: publication_queue.nil? || publication_queue.pending_count == 0)
       pending.to_h do |phase, (receipt, _ids)|
         receipt['compiler_plugin_ownership'] = plugin_owners.fetch(phase)
         receipt['reasons'].concat(receipt['compiler_plugin_ownership'].fetch('gaps'))
@@ -367,9 +449,7 @@ module Maintenance
           { 'path' => binding['path'], 'identity' => binding['identity'], 'query_sha256' => digest,
             'advisory_state' => receipt['advisory_state'], 'reference_sha256' => binding['reference_sha256'] }
         end
-        receipt['byte_references'] = byte_references(http, inputs.fetch(phase).fetch('archive_claims', []),
-          missing_checksums: missing_checksums, compiler_references: libraries.fetch('references', []),
-          acquire: publication_queue.nil? || publication_queue.pending_count == 0)
+        receipt['byte_references'] = archive_evidence.fetch(phase)
         receipt['reasons'].concat(receipt['byte_references']['gaps'])
         receipt['reasons'] = receipt['reasons'].uniq.sort
         receipt['state'] = receipt['reasons'].empty? ? 'provider_complete' : 'incomplete'
