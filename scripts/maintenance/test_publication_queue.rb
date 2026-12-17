@@ -444,6 +444,96 @@ module PublicationQueueTest
     end
   end
 
+  def self.icu4j_fixture
+    path = CompilerLibrariesTest.path('com/ibm/icu/icu4j/79.1/icu4j-79.1.jar')
+    body = 'jar contents'.ljust(8 * 1024 * 1024 + 1, 'a')
+    [body, pair(CompilerLibrariesTest.spec(CompilerLibrariesTest.provenance(path => body)))]
+  end
+
+  test('the paired ICU4J JAR uses one exact fallback after its unavailable sidecar and replays offline') do
+    body, specs = icu4j_fixture
+    libs = Maintenance::AssessmentCompilerLibraries
+    url = libs.icu4j_jar_url
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      runner = queue(directory)
+      client = http(directory, lambda do |target|
+        raise Maintenance::Failure, 'provider_http_404' if target == url + '.sha256'
+
+        assert(target == url)
+        body
+      end)
+      phases = runner.collect(client, specs)
+      ledger = MOD.read(runner.path).fetch('ledger')
+      assert(client.requests == 2 && ledger.map { |row| row.values_at('url', 'limit', 'charged_bytes') } ==
+        [[url + '.sha256', libs::MAX_CHECKSUM, libs::MAX_CHECKSUM], [url, body.bytesize, body.bytesize]])
+      assert(phases.values.all? do |phase|
+        phase['coverage'].values_at('verified_inputs', 'verified_archive_matches') == [1, 1] &&
+          phase['references'].first.values_at('authority', 'identity') == ['published_artifact_bytes', CompilerLibrariesTest.identity(body)]
+      end)
+      assert(phases.values.map { |phase| phase['references'].first.fetch('receipt_sha256') }.uniq.one?)
+      offline = http(directory, ->(_url) { raise 'Unexpected request on recovery' })
+      replay = runner.collect(offline, specs)
+      assert(offline.requests.zero? && replay.values.map { |phase| phase['bindings'] } == phases.values.map { |phase| phase['bindings'] })
+    end
+  end
+
+  test('ICU4J uses an available checksum and only identical paired captures qualify for the larger fallback') do
+    body, specs = icu4j_fixture
+    libs = Maintenance::AssessmentCompilerLibraries
+    url = libs.icu4j_jar_url
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      good = http(directory, ->(target) { assert(target == url + '.sha256'); Digest::SHA256.hexdigest(body) })
+      phases = MOD.new(path: File.join(directory, 'available.json'), binding: binding).collect(good, specs)
+      assert(good.requests == 1 && phases.values.all? { |phase| phase['references'].first['authority'] == 'published_sha256_sidecar' })
+
+      specs['candidate']['inputs'].first['identity']['sha256'] = '0' * 64
+      missing = http(directory, ->(target) { assert(target == url + '.sha256'); raise Maintenance::Failure, 'provider_http_404' })
+      phases = queue(directory).collect(missing, specs)
+      assert(missing.requests == 1 && phases.values.all? { |phase| phase['gaps'].include?('publication_whole_file_exceeds_body_limit') })
+
+      [url + '.sha256', url + '?variant=1', url.sub('.jar', '-sources.jar'), url.sub('79.1', '79.2')].each do |target|
+        reject('invalid_provider_response_limit') { missing.get(target, json: false, max_bytes: body.bytesize) }
+      end
+      reject('invalid_provider_response_limit') { missing.get(url, json: false, max_bytes: libs::ICU4J_JAR_MAX + 1) }
+      reject('invalid_provider_response_limit') { missing.fetch(url, { 'post' => true }, max_bytes: body.bytesize) }
+      assert(missing.requests == 1)
+    end
+  end
+
+  test('ICU4J checks published bytes and preserves headroom and interrupted fallback charges') do
+    body, specs = icu4j_fixture
+    libs = Maintenance::AssessmentCompilerLibraries
+    transport = ->(url) { raise Maintenance::Failure, 'provider_http_404' if url.end_with?('.sha256') }
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      with_limits('bytes' => libs::MAX_CHECKSUM + body.bytesize - 1) do
+        runner = MOD.new(path: File.join(directory, 'budget.json'), binding: binding)
+        client = http(directory, ->(url) { transport.call(url); raise 'Unexpected artifact request' })
+        phases = runner.collect(client, specs)
+        assert(client.requests == 1 && phases.values.all? { |phase| phase['publication_queue']['reason'] == 'publication_total_byte_budget' })
+      end
+
+      changed = http(directory, ->(url) { transport.call(url); 'x' + body.byteslice(1..) })
+      runner = MOD.new(path: File.join(directory, 'changed.json'), binding: binding)
+      phases = runner.collect(changed, specs)
+      assert(changed.requests == 2 && phases.values.all? { |phase| phase['gaps'].include?('compiler_library_published_bytes_differ') })
+
+      runner = queue(directory)
+      begin
+        runner.collect(http(directory, ->(url) { transport.call(url); raise Interrupt }), specs)
+        raise 'expected interruption'
+      rescue Interrupt
+        ledger = MOD.read(runner.path).fetch('ledger')
+        assert(ledger.last.values_at('state', 'charged_bytes') == ['reserved', body.bytesize])
+      end
+      offline = http(directory, ->(_url) { raise 'Unexpected repeated request' })
+      phases = runner.collect(offline, specs)
+      assert(offline.requests.zero? && phases.values.all? { |phase| phase['gaps'].include?('publication_icu4j_jar_attempt_unconfirmed') })
+    end
+  end
+
   test('aggregate pressure admits one capture-sized AAR from both phase selections') do
     archive = CompilerLibrariesTest.path('example/library/1.0/library-1.0.aar')
     member = CompilerLibrariesTest.path('example/library/1.0/library-1.0/classes.jar')

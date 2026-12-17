@@ -156,7 +156,7 @@ module Maintenance
         # artifact routes. The shared byte budget is reserved below.
         scoped_limit = if payload.nil? && !git_tags
                          AssessmentKotlinBuildArtifactBinding.ci_request_bytes(uri) || AssessmentKotlinBuildChannels.redirect_bytes(url) ||
-                           AssessmentAndroidSDKPlatform.archive_request_limit(uri) || AssessmentCompilerLibraries.maplibre_archive_request_limit(uri)
+                           AssessmentAndroidSDKPlatform.archive_request_limit(uri) || AssessmentCompilerLibraries.scoped_request_limit(uri)
                        end
         raise Failure, 'invalid_provider_response_limit' unless scoped_limit && max_bytes <= scoped_limit
       end

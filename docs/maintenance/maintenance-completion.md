@@ -73,6 +73,11 @@ member now have publisher-byte evidence for those captures. Compiler
 invocation-time and wider ownership requirements remain open. See the
 [MapLibre AAR evidence](evidence/2026-12-16-maplibre-aar.md).
 
+The selected ICU4J 79.1 JAR has publisher-byte evidence in both retained
+Kotlin phases. Its ordinary checksum request returned 404, and a single
+capture-sized artifact request matched the selected file and archive in
+each phase. See the [ICU4J JAR evidence](evidence/2026-12-17-icu4j-jar.md).
+
 The retained Kotlin replay identified seven local KLib producers in each phase.
 The observations bind the post-build fingerprint and retain invocation-time
 byte uncertainty. See the [local KLib evidence](evidence/2026-12-12-local-klib-producers.md).

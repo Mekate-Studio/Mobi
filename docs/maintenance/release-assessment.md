@@ -546,6 +546,14 @@ length under an 18 MiB ceiling and checks the archive SHA-256 and length before
 inspecting the member. An unconfirmed attempt keeps its request and byte
 reservation. The [paired MapLibre evidence](evidence/2026-12-16-maplibre-aar.md)
 records the match.
+
+For the exact ICU4J 79.1 JAR, the queue still checks the SHA-256 sidecar first.
+When the usual fallback conditions apply and both phases agree on the captured
+whole-file identity, it can reserve up to the captured size under the
+15,257,985-byte ceiling. One artifact response must match both the length and
+SHA-256 before the queue binds either phase. The same shared budgets and
+interruption accounting apply. See the [paired ICU4J evidence](evidence/2026-12-17-icu4j-jar.md).
+
 The older optional archive checksum collector uses this same 4-KiB transport
 limit, including failed-request reservations. Its 32-claim limit and explicit
 missing/oversized evidence states remain in force.

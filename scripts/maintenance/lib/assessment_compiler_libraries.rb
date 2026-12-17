@@ -11,6 +11,8 @@ module Maintenance
     MAX_CHECKSUM = 4096
     MAPLIBRE_AAR_MAX = 18 * 1024 * 1024
     MAPLIBRE = { 'group' => 'org.maplibre.gl', 'name' => 'android-sdk', 'version' => '13.3.0' }.freeze
+    ICU4J_JAR_MAX = 15_257_985
+    ICU4J = { 'group' => 'com.ibm.icu', 'name' => 'icu4j', 'version' => '79.1' }.freeze
     CLASSIFIER = '[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}'
     CACHE = '{home}/Library/Caches/JetBrains/Kotlin/.m2.cache/'
     AAR_MEMBERS = %w[classes.jar libs/repackaged.jar].freeze
@@ -121,8 +123,15 @@ module Maintenance
       AssessmentCompilerPlugins.artifact_url(MAPLIBRE).delete_suffix('.jar') + '.aar'
     end
 
-    def maplibre_archive_request_limit(uri)
-      MAPLIBRE_AAR_MAX if uri.to_s == maplibre_archive_url
+    def icu4j_jar_url
+      AssessmentCompilerPlugins.artifact_url(ICU4J)
+    end
+
+    def scoped_request_limit(uri)
+      case uri.to_s
+      when maplibre_archive_url then MAPLIBRE_AAR_MAX
+      when icu4j_jar_url then ICU4J_JAR_MAX
+      end
     end
 
     def paired_maplibre_archive(specifications)
@@ -144,6 +153,19 @@ module Maintenance
       return unless archive.fetch('bytes').between?(MAX_BODY + 1, MAPLIBRE_AAR_MAX)
 
       { 'url' => url, 'identity' => archive }
+    end
+
+    def paired_icu4j_jar(specifications)
+      url = icu4j_jar_url
+      selected = %w[baseline candidate].map do |phase|
+        inputs = Array(specifications.dig(phase, 'inputs')).select { |input| input['state'] == 'reference_lead' && input.dig('lead', 'url') == url }
+        return unless inputs.one?
+
+        inputs.first.fetch('identity').slice('sha256', 'bytes')
+      end
+      return unless selected.uniq.one? && selected.first.fetch('bytes').between?(MAX_BODY + 1, ICU4J_JAR_MAX)
+
+      { 'url' => url, 'identity' => selected.first }
     end
 
     def whole_file_limit(rows)
@@ -168,7 +190,7 @@ module Maintenance
       match[1].downcase
     end
 
-    def reference(http, url, rows, fetch:, artifact_fallback: false, maplibre_archive: nil)
+    def reference(http, url, rows, fetch:, artifact_fallback: false, maplibre_archive: nil, icu4j_jar: nil)
       root = rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url')
       members = rows.filter_map { |row| row.dig('lead', 'member') }.uniq.sort
       needs_member = !members.empty?
@@ -178,30 +200,35 @@ module Maintenance
         raise Failure, 'invalid_maplibre_archive_scope' unless url == maplibre_archive_url && members == ['classes.jar'] &&
           maplibre_archive.fetch('bytes').between?(MAX_BODY + 1, MAPLIBRE_AAR_MAX)
       end
-      archive_limit = maplibre_archive ? maplibre_archive.fetch('bytes') : MAX_BODY
+      if icu4j_jar
+        raise Failure, 'invalid_icu4j_jar_scope' unless url == icu4j_jar_url && !needs_member &&
+          icu4j_jar.fetch('bytes').between?(MAX_BODY + 1, ICU4J_JAR_MAX)
+      end
+      scoped_identity = maplibre_archive || icu4j_jar
+      body_limit = scoped_identity ? scoped_identity.fetch('bytes') : MAX_BODY
       begin
-        body = fetch.call(request_url, needs_member ? archive_limit : MAX_CHECKSUM)
+        body = fetch.call(request_url, needs_member ? body_limit : MAX_CHECKSUM)
         checksum = checksum(body, url) unless needs_member
       rescue Failure => error
         # A missing checksum can be replaced by the artifact at this exact
         # registry. Throttling/deadline/budget failures never trigger a retry.
         alternatives = %w[provider_http_404 provider_http_410 provider_response_size compiler_library_sha256_unavailable]
         raise unless artifact_fallback && !needs_member && alternatives.include?(error.message)
-        # A capped body cannot match a longer captured whole file. The
-        # checksum attempt above can still establish its exact digest.
-        limit = direct_fallback_limit(rows)
+        # Only the exact paired ICU4J capture can exceed the direct-file cap.
+        # The checksum attempt above can verify its digest within the ordinary limit.
+        limit = icu4j_jar&.fetch('bytes') || direct_fallback_limit(rows)
         raise Failure, 'publication_whole_file_exceeds_body_limit' unless limit
 
         request_url = url
         full_body = true
         body = fetch.call(url, limit)
       end
-      raise Failure, 'compiler_library_reference_body_limit' unless body.is_a?(String) && body.bytesize.positive? && body.bytesize <= archive_limit
+      raise Failure, 'compiler_library_reference_body_limit' unless body.is_a?(String) && body.bytesize.positive? && body.bytesize <= body_limit
       sha = Digest::SHA256.hexdigest(body)
       receipt = http.receipts.find { |row| row['url'] == request_url && row['sha256'] == sha && row['bytes'] == body.bytesize && row['request_sha256'] == Maintenance.digest(nil) }
       raise Failure, 'compiler_library_reference_receipt_missing' unless receipt
       identity = full_body ? { 'sha256' => sha, 'bytes' => body.bytesize } : { 'sha256' => checksum }
-      raise Failure, 'compiler_library_published_bytes_differ' if maplibre_archive && identity != maplibre_archive
+      raise Failure, 'compiler_library_published_bytes_differ' if full_body && scoped_identity && identity != scoped_identity
 
       result = root.merge('state' => 'collected', 'authority' => full_body ? 'published_artifact_bytes' : 'published_sha256_sidecar',
         'request_url' => request_url, 'retrieved_at' => receipt.fetch('retrieved_at'), 'receipt_sha256' => Maintenance.digest(receipt), 'identity' => identity)
