@@ -754,6 +754,78 @@ module PublicationQueueTest
     end
   end
 
+  test('retained compiler chunks bind without requests and refuse stale or changed evidence') do
+    libs = Maintenance::AssessmentCompilerLibraries
+    limit = Maintenance::AssessmentHTTP::MAX_BYTES
+    policy = 'c' * 64
+    now = Time.now.utc
+    Dir.mktmpdir do |root|
+      root = File.realpath(root)
+      store = File.join(root, '.maintenance/compiler-jar-ranges')
+      origin = 'compiler-jar-ranges-fixture'
+      directory = File.join(store, origin)
+      FileUtils.mkdir_p(directory)
+      phases = {}
+      specs = libs::KOTLIN_COMPILER_JARS.to_h do |phase, jar|
+        version, size = jar.values_at('version', 'bytes')
+        url = libs.kotlin_compiler_jar_url(version)
+        path = CompilerLibrariesTest.path("org/jetbrains/kotlin/kotlin-compiler-embeddable/#{version}/kotlin-compiler-embeddable-#{version}.jar")
+        sum = Digest::SHA256.new
+        etag = %Q("#{phase}")
+        parts = (0...size).step(limit).map do |offset|
+          length = [limit, size - offset].min
+          body = phase[0] * length
+          sha = Digest::SHA256.hexdigest(body)
+          File.binwrite(File.join(directory, sha + '.body'), body)
+          sum.update(body)
+          { 'url' => url, 'offset' => offset, 'bytes' => length, 'total_bytes' => size, 'sha256' => sha, 'etag' => etag,
+            'retrieved_at' => now.iso8601, 'request_sha256' => Maintenance.digest({ 'range' => "bytes=#{offset}-#{offset + length - 1}", 'if_match' => offset.zero? ? nil : etag }) }
+        end
+        identity = { 'sha256' => sum.hexdigest, 'bytes' => size }
+        phases[phase] = { 'url' => url, 'input_path' => path, 'identity' => identity, 'observed' => identity, 'range_receipts' => parts, 'state' => 'published_library_bytes_match' }
+        [phase, { 'state' => 'incomplete', 'inputs' => [{ 'path' => path, 'identity' => identity, 'lead' => libs.lead(path), 'state' => 'reference_lead', 'priority' => 0 }],
+          'archives' => [{ 'identity' => identity, 'compiler_input_paths' => [path], 'claims' => [] }], 'capture_sha256' => 'a' * 64, 'invocations' => [], 'gaps' => [] }]
+      end
+      proof = { 'schema' => 1, 'scope' => 'retained_compiler_jar_range_proof', 'state' => 'compiler_jars_verified', 'chunks_retained' => true,
+        'limits' => MOD::LIMITS, 'registry' => ENV.fetch('KOTLIN_DEFAULT_MAVEN_CENTRAL_URL', 'https://repo.maven.apache.org/maven2'), 'policy_sha256' => policy,
+        'retained_packet_sha256' => 'b' * 64, 'transport_sha256' => Maintenance.file_sha('/usr/bin/curl'), 'phases' => phases,
+        'provider_requests' => 16, 'charged_bytes' => phases.values.sum { |phase| phase.dig('identity', 'bytes') }, 'provider_failures' => [] }
+      proof['sha256'] = Maintenance.digest(proof)
+      Maintenance::RunStore.atomic(File.join(directory, 'result.json'), proof)
+      Maintenance::RunStore.atomic(File.join(store, 'latest.json'), { 'directory' => origin, 'sha256' => proof.fetch('sha256') })
+
+      run = lambda do |name, time, capture = specs|
+        output = File.join(root, ".maintenance/release-assessments/#{name}/evidence")
+        FileUtils.mkdir_p(output)
+        client = http(output, lambda do |url|
+          assert(url.end_with?('.sha256'))
+          raise Maintenance::Failure, 'provider_http_404'
+        end)
+        runner = MOD.new(path: File.join(output, 'publication-queue.json'), binding: { 'policy_sha256' => policy }, now: -> { time })
+        [runner.collect(client, capture), client]
+      end
+
+      results, client = run.call('valid', now + 1)
+      assert(client.requests.zero? && client.charged_bytes.zero?)
+      assert(results.values.all? { |result| result['coverage'].values_at('verified_inputs', 'verified_archive_matches') == [1, 1] })
+      results, client = run.call('valid', now + 2)
+      assert(client.requests.zero? && results.values.all? { |result| result.dig('publication_queue', 'retained_compiler_range_publications') == 2 })
+
+      changed = Marshal.load(Marshal.dump(specs))
+      changed['candidate']['inputs'].first['identity']['sha256'] = '0' * 64
+      results, client = run.call('changed-selection', now + 2, changed)
+      assert(client.requests == 2 && results.values.all? { |result| result['coverage']['verified_inputs'].zero? })
+
+      results, client = run.call('stale', now + 86_401)
+      assert(client.requests == 2 && results.values.all? { |result| result['coverage']['verified_inputs'].zero? })
+      first = phases.fetch('baseline').fetch('range_receipts').first
+      File.open(File.join(directory, first.fetch('sha256') + '.body'), 'r+b') { |stream| stream.write('!') }
+      reject('compiler_jar_range_replay_chunk_changed') { run.call('valid', now + 2) }
+      results, client = run.call('tampered', now + 2)
+      assert(client.requests == 2 && results.values.all? { |result| result['coverage']['verified_inputs'].zero? })
+    end
+  end
+
   test('aggregate pressure admits one capture-sized AAR from both phase selections') do
     archive = CompilerLibrariesTest.path('example/library/1.0/library-1.0.aar')
     member = CompilerLibrariesTest.path('example/library/1.0/library-1.0/classes.jar')
