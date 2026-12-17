@@ -562,6 +562,30 @@ download must match the captured SHA-256 and length before it can bind
 the corresponding phase. The [Swift exporter evidence](evidence/2026-12-17-swift-exporter-jars.md)
 records the separate receipts and their cost under the existing limits.
 
+The two Kotlin compiler JARs exceed one publication batch. The scoped local
+verifier reads only the captured 2.5.0-RC and 2.5.0 publications, using the
+configured registry recorded in the source packet. It checks each partial
+response's exact interval and total size and pins subsequent reads to the
+first strong ETag. It streams the complete SHA-256 and records separate
+phase receipts. The proof uses the existing response, batch, request, byte
+and time ceilings. It leaves the original assessment packet and its freshness
+intact. See the [compiler range evidence](evidence/2026-12-17-kotlin-compiler-jar-ranges.md).
+
+With the pinned Ruby and the retained packet's Maven endpoint selected, invoke
+the scoped verifier from the checkout containing the verification code.
+`CAPTURE_ROOT` is the checkout that owns the report and `CAPTURE_REPORT` is
+the report path relative to that checkout.
+
+```bash
+mkdir -p .maintenance/compiler-jar-ranges
+ruby -r ./scripts/maintenance/lib/assessment_publication_queue -e '
+  report = Maintenance::AssessmentPublicationQueue.verify_compiler_jar_ranges(
+    ARGV.fetch(0), ARGV.fetch(1), output: ARGV.fetch(2))
+  puts JSON.pretty_generate(report)
+  exit(report.fetch("state") == "compiler_jars_verified" ? 0 : 2)
+' "$CAPTURE_ROOT" "$CAPTURE_REPORT" .maintenance/compiler-jar-ranges
+```
+
 The older optional archive checksum collector uses this same 4-KiB transport
 limit, including failed-request reservations. Its 32-claim limit and explicit
 missing/oversized evidence states remain in force.

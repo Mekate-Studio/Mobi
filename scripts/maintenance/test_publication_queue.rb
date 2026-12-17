@@ -642,6 +642,118 @@ module PublicationQueueTest
     end
   end
 
+  def self.range_headers(offset, length, total, etag)
+    "HTTP/2 206 \r\nContent-Range: bytes #{offset}-#{offset + length - 1}/#{total}\r\nETag: #{etag}\r\nContent-Length: #{length}\r\n\r\n"
+  end
+
+  test('compiler Range GETs use curl byte caps and guard later chunks with the first strong ETag') do
+    libs = Maintenance::AssessmentCompilerLibraries
+    url = libs.kotlin_compiler_jar_url('2.5.0-RC')
+    total = libs.compiler_jar_range_size(url)
+    previous = Open3.method(:capture3)
+    calls = []
+    fixture_headers = method(:range_headers)
+    Open3.define_singleton_method(:capture3) do |*args, **options|
+      offset = calls.size * 2
+      calls << options.fetch(:stdin_data).lines.map(&:chomp)
+      raise 'Unexpected curl range transport' unless args[1] == '/usr/bin/curl' && args.last == url && args[args.index('--max-filesize') + 1] == '2'
+      File.write(args[args.index('--dump-header') + 1], "HTTP/1.1 100 Continue\r\n\r\n" + fixture_headers.call(offset, 2, total, '"strong"'))
+      ["ab\n206", '', Struct.new(:success?).new(true)]
+    end
+    Dir.mktmpdir do |directory|
+      client = Maintenance::AssessmentHTTP.new(directory, max_requests: 2, max_total_bytes: 4, token: 'unused-token')
+      _, first = client.compiler_jar_range(url, 0, 2)
+      _, second = client.compiler_jar_range(url, 2, 2, etag: first.fetch('etag'))
+      assert(first.values_at('offset', 'bytes', 'total_bytes', 'sha256') == [0, 2, total, Digest::SHA256.hexdigest('ab')])
+      assert(first['request_sha256'] != second['request_sha256'] && client.requests == 2 && client.charged_bytes == 4)
+      assert(calls.first.include?('Range: bytes=0-1') && calls.first.include?('Accept-Encoding: identity'))
+      assert(calls.last.include?('Range: bytes=2-3') && calls.last.include?('If-Match: "strong"'))
+      assert(calls.flatten.none? { |header| header.start_with?('Authorization:') })
+      reject('provider_request_budget') { client.compiler_jar_range(url, 4, 2, etag: '"strong"') }
+      assert(calls.size == 2 && Dir.empty?(directory))
+    end
+  ensure
+    Open3.define_singleton_method(:capture3, previous)
+  end
+
+  test('compiler range verification rejects ignored ranges, ambiguous headers, object changes and invalid scope') do
+    libs = Maintenance::AssessmentCompilerLibraries
+    url = libs.kotlin_compiler_jar_url('2.5.0-RC')
+    total = libs.compiler_jar_range_size(url)
+    headers = range_headers(2, 2, total, '"expected"')
+    cases = [
+      ['ab', '200', headers, 'compiler_jar_range_http_200'],
+      ['ab', '412', headers, 'compiler_jar_range_http_412'],
+      ['ab', '206', headers.sub('"expected"', 'W/"weak"'), 'compiler_jar_range_etag_invalid'],
+      ['ab', '206', headers.sub('"expected"', '"changed"'), 'compiler_jar_range_etag_changed'],
+      ['ab', '206', headers.sub("ETag: \"expected\"", "ETag: \"expected\"\r\nETag: \"expected\""), 'compiler_jar_range_etag_invalid'],
+      ['ab', '206', headers.sub('2-3', '0-1'), 'compiler_jar_range_bytes_invalid'],
+      ['ab', '206', headers.sub(total.to_s, (total + 1).to_s), 'compiler_jar_range_bytes_invalid'],
+      ['ab', '206', headers.sub('Content-Length:', "Content-Encoding: gzip\r\nContent-Length:"), 'compiler_jar_range_bytes_invalid'],
+      ['a', '206', headers, 'compiler_jar_range_bytes_invalid'],
+      ['ab', '206', headers.chomp, 'compiler_jar_range_headers_invalid']
+    ]
+    Dir.mktmpdir do |directory|
+      cases.each do |body, status, response, reason|
+        client = Maintenance::AssessmentHTTP.new(directory)
+        client.define_singleton_method(:curl_request) { |*| [body, status, response] }
+        reject(reason) { client.compiler_jar_range(url, 2, 2, etag: '"expected"') }
+        assert(client.requests == 1 && client.charged_bytes == 2 && client.failures.last['reason'] == reason)
+      end
+
+      client = Maintenance::AssessmentHTTP.new(directory)
+      client.define_singleton_method(:curl_request) { |*| raise 'Unexpected curl' }
+      [url + '.sha256', url + '?variant=1', url.sub('.jar', '-sources.jar'), url.sub('2.5.0', '2.5.1')].each do |target|
+        reject('invalid_compiler_jar_range') { client.compiler_jar_range(target, 0, 1) }
+      end
+      reject('invalid_compiler_jar_range') { client.compiler_jar_range(url, 0, Maintenance::AssessmentHTTP::MAX_BYTES + 1) }
+      reject('invalid_compiler_jar_range') { client.compiler_jar_range(url, 1, 1) }
+      reject('invalid_compiler_jar_range') { client.compiler_jar_range(url, total, 1, etag: '"expected"') }
+      assert(client.requests.zero?)
+    end
+  end
+
+  test('both compiler JAR hashes stream independently within the existing publication limits') do
+    libs = Maintenance::AssessmentCompilerLibraries
+    step = Maintenance::AssessmentHTTP::MAX_BYTES
+    targets = libs::KOTLIN_COMPILER_JARS.to_h do |phase, jar|
+      size = jar.fetch('bytes')
+      hash = Digest::SHA256.new
+      (0...size).step(step) { |offset| hash.update(phase[0] * [step, size - offset].min) }
+      [phase, { 'url' => libs.kotlin_compiler_jar_url(jar.fetch('version')), 'identity' => { 'bytes' => size, 'sha256' => hash.hexdigest } }]
+    end
+    size = targets.values.sum { |target| target.dig('identity', 'bytes') }
+    assert(size <= MOD::LIMITS.fetch('bytes') && targets.values.all? { |target| target.dig('identity', 'bytes') > MOD::LIMITS.fetch('batch_bytes') })
+    Dir.mktmpdir do |directory|
+      client = Maintenance::AssessmentHTTP.new(directory, max_requests: 16, max_total_bytes: size)
+      fixture_headers = method(:range_headers)
+      client.define_singleton_method(:curl_request) do |url, headers, _payload|
+        phase, target = targets.find { |_, entry| entry['url'] == url }
+        first, last = headers.find { |header| header.start_with?('Range:') }.scan(/\d+/).map(&:to_i)
+        length = last - first + 1
+        [phase[0] * length, '206', fixture_headers.call(first, length, target.dig('identity', 'bytes'), %Q("#{phase}"))]
+      end
+      with_limits('batches' => 3) do
+        reject('compiler_jar_range_plan_over_budget') { MOD.collect_compiler_jar_ranges(client, targets) }
+        assert(client.requests.zero?)
+      end
+      limited = Maintenance::AssessmentHTTP.new(directory, max_total_bytes: size - 1)
+      reject('provider_total_byte_budget') { MOD.collect_compiler_jar_ranges(limited, targets) }
+      assert(limited.requests.zero?)
+
+      targets.fetch('candidate').fetch('identity')['sha256'] = '0' * 64
+      phases = MOD.collect_compiler_jar_ranges(client, targets)
+      assert(client.requests == 16 && client.charged_bytes == size)
+      assert(phases.dig('baseline', 'archive_state') == 'published_library_archive_bytes_match')
+      assert(phases.dig('candidate', 'reason') == 'compiler_jar_published_bytes_differ')
+      phases.each_value do |result|
+        receipts = result.fetch('range_receipts')
+        assert(receipts.size == 8 && receipts.map { |receipt| receipt.fetch('etag') }.uniq.one?)
+        assert(receipts.each_slice(4).all? { |batch| batch.sum { |receipt| receipt.fetch('bytes') } <= MOD::LIMITS.fetch('batch_bytes') })
+      end
+    end
+  end
+
   test('aggregate pressure admits one capture-sized AAR from both phase selections') do
     archive = CompilerLibrariesTest.path('example/library/1.0/library-1.0.aar')
     member = CompilerLibrariesTest.path('example/library/1.0/library-1.0/classes.jar')

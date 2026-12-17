@@ -198,6 +198,13 @@ module Maintenance
     rescue URI::InvalidURIError, JSON::ParserError => error
       raise Failure, 'provider_malformed_' + error.class.name.split('::').last
     rescue Failure => error
+      record_failure(url, uri, payload, error, git_tags: git_tags)
+      raise
+    ensure
+      @request_limit = @request_deadline = @redirect_receipt = nil
+    end
+
+    def record_failure(url, uri, payload, error, git_tags: false)
       failed_url = uri && uri.dup
       if failed_url
         failed_url.user = nil; failed_url.password = nil; failed_url.query = nil; failed_url.fragment = nil
@@ -206,9 +213,55 @@ module Maintenance
         'request_accept' => uri && !git_tags ? response_accept(uri) : nil,
         'retrieved_at' => Time.now.utc.iso8601, 'reason' => error.message,
         'retry_after' => uri && @backoff[uri.host]&.iso8601 }
+    end
+
+    # A range has its own receipt and never enters the whole-response cache.
+    def compiler_jar_range(url, offset, length, etag: nil)
+      total = AssessmentCompilerLibraries.compiler_jar_range_size(url)
+      strong_etag = /\A"[\x21\x23-\x7e]{1,128}"\z/
+      unless total && offset.is_a?(Integer) && length.is_a?(Integer) && length.between?(1, MAX_BYTES) &&
+          offset.between?(0, total - length) && (offset.zero? ? etag.nil? : etag.is_a?(String) && etag.match?(strong_etag))
+        raise Failure, 'invalid_compiler_jar_range'
+      end
+
+      range = "#{offset}-#{offset + length - 1}"
+      input = { 'range' => "bytes=#{range}", 'if_match' => etag }
+      uri = URI(url)
+      @request_limit = length
+      reserve_request!(uri, length)
+      headers = ['Accept: */*', 'User-Agent: Mobi-Release-Assessment', 'Accept-Encoding: identity', "Range: #{input.fetch('range')}"]
+      headers << "If-Match: #{etag}" if etag
+      body, code, raw_headers = curl_request(url, headers, nil)
+      remember_backoff(uri, code, raw_headers)
+      raise Failure, 'compiler_jar_range_http_' + code unless code == '206'
+
+      # Read only the final response block and refuse ambiguous representations.
+      last = raw_headers.split(/\r?\n\r?\n/).last.to_s
+      unless raw_headers.end_with?("\r\n\r\n", "\n\n") && last.match?(/\AHTTP\/\S+ 206(?: |\r?\n)/)
+        raise Failure, 'compiler_jar_range_headers_invalid'
+      end
+      fields = last.split(/\r?\n/).drop(1).map { |header| header.split(':', 2) }
+      selected = %w[content-range etag content-length content-encoding].to_h do |name|
+        [name, fields.filter_map { |key, value| value.to_s.strip if key&.downcase == name }]
+      end
+      tags = selected.fetch('etag')
+      received_etag = tags.first
+      raise Failure, 'compiler_jar_range_etag_invalid' unless tags.one? && received_etag.match?(strong_etag)
+      raise Failure, 'compiler_jar_range_etag_changed' if etag && received_etag != etag
+      unless selected.fetch('content-range') == ["bytes #{range}/#{total}"] &&
+          [[], [length.to_s]].include?(selected.fetch('content-length')) &&
+          [[], ['identity']].include?(selected.fetch('content-encoding').map(&:downcase)) && body.bytesize == length
+        raise Failure, 'compiler_jar_range_bytes_invalid'
+      end
+
+      receipt = { 'url' => url, 'retrieved_at' => Time.now.utc.iso8601, 'offset' => offset, 'bytes' => length, 'total_bytes' => total,
+        'etag' => received_etag, 'sha256' => Digest::SHA256.hexdigest(body), 'request_sha256' => Maintenance.digest(input) }
+      [body, receipt]
+    rescue Failure => error
+      record_failure(url, uri, input, error)
       raise
     ensure
-      @request_limit = @request_deadline = @redirect_receipt = nil
+      @request_limit = nil
     end
 
     def require_capacity!(requests:, bytes:, seconds: 0)
