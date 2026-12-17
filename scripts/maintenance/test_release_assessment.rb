@@ -2620,6 +2620,69 @@ module ReleaseAssessmentTest
     end
   end
 
+  test('selected archive byte evidence, not embedded coordinates, determines claim priority') do
+    security = Maintenance::AssessmentSecurity
+    claim = checksum_claim
+    selected = claim.merge('scope' => 'cache', 'path' => 'selected.jar', 'metadata' => [claim.slice('component')], 'gaps' => [])
+    other = selected.merge('path' => 'other.jar', 'identity' => checksum_claim('b').fetch('identity'))
+    ownership = { 'archives' => [selected.merge('state' => 'selected_maven_owner_observed')] }
+    claims = security.archive_claims({ 'archives' => [other, selected] }, ownership: ownership, classpaths: { 'archive_observations' => [] })
+    assert(claims.map { |row| row.fetch('build_selected') } == [false, true])
+  end
+
+  test('a paired missing sidecar admits four selected JARs first and shares exact receipts') do
+    security = Maintenance::AssessmentSecurity
+    body = 'jar fixture'
+    selected = Array.new(5) do |index|
+      checksum_claim('a', "selected#{index}").merge('build_selected' => true,
+        'identity' => { 'sha256' => Digest::SHA256.hexdigest(body), 'bytes' => body.bytesize })
+    end
+    claims = [checksum_claim] + selected
+    Dir.mktmpdir do |directory|
+      calls = []
+      http = Maintenance::AssessmentHTTP.new(directory, transport: lambda do |url, payload = nil|
+        next JSON.generate('results' => payload['queries'].map { {} }) if payload
+        calls << url
+        raise Maintenance::Failure, 'provider_http_404' if url.end_with?('.sha256')
+
+        body
+      end)
+      inputs = checksum_inputs('baseline' => claims, 'candidate' => claims)
+      phases = security.collect_pair(http, inputs)
+      expected = selected.first(4).map { |claim| security.archive_jar_url(claim.fetch('component')) }
+      assert(calls.first(8) == expected.flat_map { |url| [url + '.sha256', url] })
+      assert(calls.reject { |url| url.end_with?('.sha256') } == expected && calls.size == 10)
+      assert(http.requests == 12 && http.charged_bytes >= 6 * 4096 + 4 * body.bytesize)
+      rows = phases.values.map { |phase| phase.dig('byte_references', 'references').select { |row| row['source'] == 'archive_jar_fallback' } }
+      assert(rows[0] == rows[1] && rows[0].size == 4 && rows[0].all? { |row| row['state'] == 'published_artifact_bytes_match' && row['receipt_sha256'] })
+      assert(phases.values.all? { |phase| phase['advisory_state'] == 'complete' })
+    end
+  end
+
+  test('archive fallback refuses mismatched paired identity, unexpected bytes and exhausted headroom') do
+    security = Maintenance::AssessmentSecurity
+    body = 'jar fixture'
+    claim = checksum_claim.merge('build_selected' => true, 'identity' => { 'sha256' => Digest::SHA256.hexdigest(body), 'bytes' => body.bytesize })
+    changed = claim.merge('identity' => claim.fetch('identity').merge('sha256' => 'b' * 64))
+    fixtures = [
+      [changed, body, 32, 'incomplete', 'provider_http_404', 1],
+      [claim, 'x' + body.byteslice(1..), 32, 'published_bytes_differ', nil, 2],
+      [claim, body.byteslice(1..), 32, 'published_bytes_differ', nil, 2],
+      [claim, body, 1, 'incomplete', 'provider_request_budget', 1]
+    ]
+    fixtures.each do |candidate, published, budget, state, reason, requests|
+      Dir.mktmpdir do |directory|
+        http = Maintenance::AssessmentHTTP.new(directory, max_requests: budget, transport: lambda do |url|
+          raise Maintenance::Failure, 'provider_http_404' if url.end_with?('.sha256')
+
+          published
+        end)
+        result = security.paired_archive_references(http, { 'baseline' => [claim], 'candidate' => [candidate] })
+        assert(http.requests == requests && result.values.all? { |phase| phase.fetch('references').first.values_at('state', 'reason') == [state, reason] })
+      end
+    end
+  end
+
   test('published checksum references distinguish matched, changed and unavailable archive bytes') do
     component = { 'group' => 'example', 'name' => 'api', 'version' => '1.0.0' }
     claim = { 'component' => component, 'identity' => { 'sha256' => 'a' * 64, 'bytes' => 100 } }
