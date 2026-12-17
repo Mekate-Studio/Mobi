@@ -12,6 +12,8 @@ for flag in shared_tests android_tests ios_tests android_build ios_build full_va
   grep -Fqx "${flag}=true" "${fixture_dir}/manual-full.output"
 done
 grep -Fqx 'docs_only=false' "${fixture_dir}/manual-full.output"
+grep -Fqx 'assessment_only=false' "${fixture_dir}/manual-full.output"
+grep -Fqx 'assessment_contracts=false' "${fixture_dir}/manual-full.output"
 
 assert_output() {
   local fixture_name="$1"
@@ -29,17 +31,55 @@ assert_output() {
 run_fixture() {
   local fixture_name="$1"
   shift
+  local options=()
+  if [[ "${1:-}" == --assessment-routing ]]; then
+    options+=("$1")
+    shift
+  fi
   local paths_file="${fixture_dir}/${fixture_name}.paths"
   local output_file="${fixture_dir}/${fixture_name}.output"
 
   printf '%s\n' "$@" >"${paths_file}"
-  "${classifier}" --paths-file "${paths_file}" >"${output_file}"
+  "${classifier}" "${options[@]+"${options[@]}"}" --paths-file "${paths_file}" >"${output_file}"
 }
 
 run_fixture docs docs/reference/mobile-architecture.md README.md
 assert_output docs docs_only true
 assert_output docs android_tests false
 assert_output docs ios_build false
+
+run_fixture hosted_docs --assessment-routing README.md
+assert_output hosted_docs docs_only true
+assert_output hosted_docs assessment_only false
+assert_output hosted_docs assessment_contracts false
+
+provenance_file=scripts/maintenance/lib/assessment_compiler_libraries.rb
+run_fixture local_assessment "${provenance_file}"
+assert_output local_assessment full_validation true
+assert_output local_assessment assessment_contracts false
+assert_output local_assessment assessment_only false
+
+run_fixture hosted_assessment --assessment-routing "${provenance_file}" scripts/maintenance/test_publication_queue.rb docs/maintenance/release-assessment.md
+assert_output hosted_assessment assessment_only true
+assert_output hosted_assessment assessment_contracts true
+for flag in docs_only shared_tests android_tests ios_tests android_build ios_build full_validation; do
+  assert_output hosted_assessment "${flag}" false
+done
+
+run_fixture hosted_mixed --assessment-routing ios-app/src/Features/Home/HomeFeature.swift "${provenance_file}"
+assert_output hosted_mixed assessment_only false
+assert_output hosted_mixed assessment_contracts true
+assert_output hosted_mixed full_validation true
+
+run_fixture hosted_unlisted --assessment-routing scripts/maintenance/assessment_check.rb
+assert_output hosted_unlisted assessment_only false
+assert_output hosted_unlisted assessment_contracts false
+assert_output hosted_unlisted full_validation true
+
+run_fixture hosted_routing --assessment-routing .github/workflows/mobile-ci.yml
+assert_output hosted_routing assessment_only false
+assert_output hosted_routing assessment_contracts true
+assert_output hosted_routing full_validation true
 
 run_fixture shared_behavior shared-feature-home/src/HomeFeatureService.kt
 assert_output shared_behavior shared_tests true

@@ -29,14 +29,22 @@ require_selected() {
 }
 
 require_result classify success "${CLASSIFY_RESULT:-}"
-case "${DOCS_ONLY:-}" in
-  true) require_selected quality false "${QUALITY_RESULT:-}" ;;
-  false) require_selected quality true "${QUALITY_RESULT:-}" ;;
+case "${DOCS_ONLY:-}:${ASSESSMENT_ONLY:-}" in
+  true:false|false:true) require_selected quality false "${QUALITY_RESULT:-}" ;;
+  false:false) require_selected quality true "${QUALITY_RESULT:-}" ;;
   *)
-    printf 'Validation gate: invalid docs_only selection %s\n' "${DOCS_ONLY:-<missing>}" >&2
+    printf 'Validation gate: invalid docs_only or assessment_only selection (%s, %s)\n' \
+      "${DOCS_ONLY:-<missing>}" "${ASSESSMENT_ONLY:-<missing>}" >&2
     exit 1
     ;;
 esac
+
+if [[ "${ASSESSMENT_ONLY}" == true && \
+      "${ASSESSMENT_CONTRACTS:-}:${ANDROID_TESTS:-}:${IOS_TESTS:-}:${ANDROID_BUILD:-}:${IOS_BUILD:-}" != true:false:false:false:false ]]; then
+  printf 'Validation gate: invalid assessment-only job selection.\n' >&2
+  exit 1
+fi
+require_selected assessment "${ASSESSMENT_CONTRACTS:-}" "${ASSESSMENT_RESULT:-}"
 require_selected android_test "${ANDROID_TESTS:-}" "${ANDROID_TEST_RESULT:-}"
 require_selected ios_test "${IOS_TESTS:-}" "${IOS_TEST_RESULT:-}"
 require_selected android_build "${ANDROID_BUILD:-}" "${ANDROID_BUILD_RESULT:-}"

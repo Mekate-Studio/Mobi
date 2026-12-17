@@ -28,9 +28,9 @@ workflow has completed successfully at least once.
 
 ## Manual validation without restored caches
 
-`Mobile CI` has an opt-in [Boolean workflow input](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_dispatchinputs) named `cold_cache`. It selects every validation
-job even when the chosen revision changes only documentation. Normal pull-request,
-push and manual runs retain the existing changed-path and cache behavior.
+`Mobile CI` has an opt-in [Boolean workflow input](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_dispatchinputs) named `cold_cache`. It selects the quality and all native jobs even when the chosen revision changes
+only documentation. Normal pull-request, push and manual runs use changed-path
+selection.
 
 ```bash
 gh workflow run mobile-ci.yml --ref <reviewed-branch> -F cold_cache=true
@@ -60,6 +60,7 @@ The classifier accumulates the impact of every changed path:
 | Change | Selected work |
 | --- | --- |
 | Documentation and OpenSpec artifacts | Classifier fixtures and aggregate gate only |
+| Allowlisted assessment source and contract fixtures in a pull request | Assessment contracts on Ubuntu and the aggregate gate |
 | Shared core or feature behavior | Shared/Android host tests and iOS native behavior tests |
 | Android presenter/state behavior | Android host tests |
 | iOS reducer/client/state behavior | iOS pull-request test plan |
@@ -68,9 +69,13 @@ The classifier accumulates the impact of every changed path:
 | CI, release tooling, dependencies, or module manifests | Full validation |
 | Unknown path | Full validation |
 
-UI changes are therefore only one kind of build-affecting change. Project
-files, dependency declarations, shared composition, resources, and operational
-scripts can also break a native build.
+The assessment route applies to the exact paths listed in the classifier, with
+documentation or OpenSpec allowed in the same PR. A PR that touches both an
+allowlisted file and another code or configuration path runs full validation.
+Changes to the routing itself run the Ubuntu contracts and full validation.
+The staged local gate and pushes to `main` use the regular classifier mode.
+Candidate adoption still requires the
+[full local assessment](../maintenance/release-assessment.md) against the current app.
 
 Run the classifier fixtures locally:
 

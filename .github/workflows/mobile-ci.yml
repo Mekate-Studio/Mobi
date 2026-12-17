@@ -33,6 +33,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       docs_only: ${{ steps.changes.outputs.docs_only }}
+      assessment_only: ${{ steps.changes.outputs.assessment_only }}
+      assessment_contracts: ${{ steps.changes.outputs.assessment_contracts }}
       shared_tests: ${{ steps.changes.outputs.shared_tests }}
       android_tests: ${{ steps.changes.outputs.android_tests }}
       ios_tests: ${{ steps.changes.outputs.ios_tests }}
@@ -62,12 +64,16 @@ jobs:
 
           if [[ "${MOBI_COLD_VALIDATION}" == 1 ]]; then
             ./scripts/ci/classify_changes.sh --full
+          elif [[ -n "${PR_HEAD_SHA}" ]]; then
+            ./scripts/ci/classify_changes.sh --assessment-routing "${base_sha}" "${head_sha}"
           else
             ./scripts/ci/classify_changes.sh "${base_sha}" "${head_sha}"
           fi
       - name: Summarize selection
         env:
           DOCS_ONLY: ${{ steps.changes.outputs.docs_only }}
+          ASSESSMENT_ONLY: ${{ steps.changes.outputs.assessment_only }}
+          ASSESSMENT_CONTRACTS: ${{ steps.changes.outputs.assessment_contracts }}
           SHARED_TESTS: ${{ steps.changes.outputs.shared_tests }}
           ANDROID_TESTS: ${{ steps.changes.outputs.android_tests }}
           IOS_TESTS: ${{ steps.changes.outputs.ios_tests }}
@@ -81,6 +87,8 @@ jobs:
             echo "| Surface | Selected |"
             echo "| --- | --- |"
             echo "| Documentation only | ${DOCS_ONLY} |"
+            echo "| Assessment only | ${ASSESSMENT_ONLY} |"
+            echo "| Assessment contracts | ${ASSESSMENT_CONTRACTS} |"
             echo "| Shared tests | ${SHARED_TESTS} |"
             echo "| Android tests | ${ANDROID_TESTS} |"
             echo "| iOS tests | ${IOS_TESTS} |"
@@ -89,9 +97,20 @@ jobs:
             echo "| Full fallback | ${FULL_VALIDATION} |"
           } >>"${GITHUB_STEP_SUMMARY}"
 
+  assessment:
+    name: Assessment contracts
+    if: needs.classify.outputs.assessment_contracts == 'true'
+    needs: classify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ruby/setup-ruby@v1
+      - run: ruby ./scripts/ci/test_assessment_contracts.rb
+
   quality:
     name: Quality checks
-    if: needs.classify.outputs.docs_only != 'true'
+    if: needs.classify.outputs.docs_only != 'true' && needs.classify.outputs.assessment_only != 'true'
     needs: classify
     runs-on: macos-26
     timeout-minutes: 20
@@ -278,6 +297,7 @@ jobs:
     if: always()
     needs:
       - classify
+      - assessment
       - quality
       - android_test
       - ios_test
@@ -289,12 +309,15 @@ jobs:
       - name: Require selected jobs to pass
         env:
           CLASSIFY_RESULT: ${{ needs.classify.result }}
+          ASSESSMENT_RESULT: ${{ needs.assessment.result }}
           QUALITY_RESULT: ${{ needs.quality.result }}
           ANDROID_TEST_RESULT: ${{ needs.android_test.result }}
           IOS_TEST_RESULT: ${{ needs.ios_test.result }}
           ANDROID_BUILD_RESULT: ${{ needs.android_build.result }}
           IOS_BUILD_RESULT: ${{ needs.ios_build.result }}
           DOCS_ONLY: ${{ needs.classify.outputs.docs_only }}
+          ASSESSMENT_ONLY: ${{ needs.classify.outputs.assessment_only }}
+          ASSESSMENT_CONTRACTS: ${{ needs.classify.outputs.assessment_contracts }}
           ANDROID_TESTS: ${{ needs.classify.outputs.android_tests }}
           IOS_TESTS: ${{ needs.classify.outputs.ios_tests }}
           ANDROID_BUILD: ${{ needs.classify.outputs.android_build }}
