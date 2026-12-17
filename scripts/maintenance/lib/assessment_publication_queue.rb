@@ -84,7 +84,7 @@ module Maintenance
           next
         end
 
-        fallback_limit = AssessmentCompilerLibraries.direct_fallback_limit(rows)
+        fallback_limit = icu4j_jar_identity(url)&.fetch('bytes') || AssessmentCompilerLibraries.direct_fallback_limit(rows)
         limits[url] << fallback_limit if fallback_limit
         limits[url + '.sha256'] = [AssessmentCompilerLibraries::MAX_CHECKSUM, COMPACT_CHECKSUM_BYTES]
       end
@@ -277,9 +277,8 @@ module Maintenance
       until_time = @state.fetch('throttles')[host]
       raise Failure, 'provider_retry_after_active' if until_time && Time.iso8601(until_time) > @clock.call
       ledger = @state.fetch('ledger')
-      if maplibre_archive_identity(url) && ledger.any? { |entry| entry['url'] == url }
-        raise Failure, 'publication_maplibre_archive_attempt_unconfirmed'
-      end
+      unconfirmed = scoped_attempt_gap(url)
+      raise Failure, unconfirmed if unconfirmed && ledger.any? { |entry| entry['url'] == url }
       raise Failure, 'publication_request_budget' if ledger.size >= LIMITS['requests'] || @state['base_requests'] + ledger.size >= ASSESSMENT_REQUESTS
       used = charged
       available = [LIMITS['bytes'], ASSESSMENT_BYTES - @state['base_bytes']].min - used
@@ -325,10 +324,19 @@ module Maintenance
       @maplibre_archive.fetch('identity') if @maplibre_archive && @maplibre_archive.fetch('url') == url
     end
 
+    def icu4j_jar_identity(url)
+      @icu4j_jar.fetch('identity') if @icu4j_jar && @icu4j_jar.fetch('url') == url
+    end
+
+    def scoped_attempt_gap(url)
+      return 'publication_maplibre_archive_attempt_unconfirmed' if maplibre_archive_identity(url)
+      return 'publication_icu4j_jar_attempt_unconfirmed' if icu4j_jar_identity(url)
+    end
+
     def interpret(http, url, rows, cached_only: false)
       AssessmentCompilerLibraries.reference(http, url, rows,
         fetch: ->(target, limit) { fetch(http, target, limit, cached_only: cached_only) }, artifact_fallback: true,
-        maplibre_archive: maplibre_archive_identity(url))
+        maplibre_archive: maplibre_archive_identity(url), icu4j_jar: icu4j_jar_identity(url))
     rescue Failure => error
       raise if cached_only && %w[publication_cached_response_missing publication_body_changed publication_receipt_mismatch].include?(error.message)
       rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url').merge('state' => 'incomplete', 'reason' => error.message)
@@ -340,6 +348,7 @@ module Maintenance
       @specifications = specifications
       @groups = AssessmentCompilerLibraries.publications(specifications)
       @maplibre_archive = AssessmentCompilerLibraries.paired_maplibre_archive(specifications)
+      @icu4j_jar = AssessmentCompilerLibraries.paired_icu4j_jar(specifications)
       @archive_size_hints = @groups.filter_map do |url, rows|
         next if maplibre_archive_identity(url)
 
