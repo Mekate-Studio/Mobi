@@ -102,6 +102,17 @@ reuse separately, and uses the existing bounded acquisition for misses.
 Recovery rechecks the original packet. Maven archive members and advisory
 data retain their existing collection paths.
 
+The compiler range verifier retains its hashed chunks below the specified
+local output directory. With the documented `.maintenance/compiler-jar-ranges`
+output, the next full assessment can read the latest matching proof. It
+streams the original chunks again, checks each chunk and whole-file digest,
+and compares the registry, policy, selected path, version, phase and length
+against the new capture. Both original publisher receipts must still be
+within the existing release-evidence freshness window. The queue records the
+proof digest and original acquisition cost separately from the current run.
+A stale or invalid proof leaves the publications on the normal queue path.
+Advisory collection still runs for both new query sets.
+
 The follow-up archive check can use a compiler library's receipt for the
 same primary JAR when comparing an unambiguous archive claim. A SHA-256
 sidecar must still match its retained body digest. Whole-artifact evidence also
