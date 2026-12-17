@@ -78,6 +78,11 @@ Kotlin phases. Its ordinary checksum request returned 404, and a single
 capture-sized artifact request matched the selected file and archive in
 each phase. See the [ICU4J JAR evidence](evidence/2026-12-17-icu4j-jar.md).
 
+Both retained Kotlin phases have publisher-byte evidence for their selected
+Swift exporter JARs. The 2.5.0-RC and 2.5.0 publications each matched their own
+capture after the checksum sidecars returned 404. See the
+[Swift exporter JAR evidence](evidence/2026-12-17-swift-exporter-jars.md).
+
 The retained Kotlin replay identified seven local KLib producers in each phase.
 The observations bind the post-build fingerprint and retain invocation-time
 byte uncertainty. See the [local KLib evidence](evidence/2026-12-12-local-klib-producers.md).

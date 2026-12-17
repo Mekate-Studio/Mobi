@@ -84,7 +84,7 @@ module Maintenance
           next
         end
 
-        fallback_limit = icu4j_jar_identity(url)&.fetch('bytes') || AssessmentCompilerLibraries.direct_fallback_limit(rows)
+        fallback_limit = @jar_fallbacks[url]&.fetch('bytes') || AssessmentCompilerLibraries.direct_fallback_limit(rows)
         limits[url] << fallback_limit if fallback_limit
         limits[url + '.sha256'] = [AssessmentCompilerLibraries::MAX_CHECKSUM, COMPACT_CHECKSUM_BYTES]
       end
@@ -324,19 +324,18 @@ module Maintenance
       @maplibre_archive.fetch('identity') if @maplibre_archive && @maplibre_archive.fetch('url') == url
     end
 
-    def icu4j_jar_identity(url)
-      @icu4j_jar.fetch('identity') if @icu4j_jar && @icu4j_jar.fetch('url') == url
-    end
-
     def scoped_attempt_gap(url)
       return 'publication_maplibre_archive_attempt_unconfirmed' if maplibre_archive_identity(url)
-      return 'publication_icu4j_jar_attempt_unconfirmed' if icu4j_jar_identity(url)
+      return unless @jar_fallbacks.key?(url)
+      return 'publication_icu4j_jar_attempt_unconfirmed' if url == AssessmentCompilerLibraries.icu4j_jar_url
+
+      'publication_swift_exporter_jar_attempt_unconfirmed'
     end
 
     def interpret(http, url, rows, cached_only: false)
       AssessmentCompilerLibraries.reference(http, url, rows,
         fetch: ->(target, limit) { fetch(http, target, limit, cached_only: cached_only) }, artifact_fallback: true,
-        maplibre_archive: maplibre_archive_identity(url), icu4j_jar: icu4j_jar_identity(url))
+        maplibre_archive: maplibre_archive_identity(url), jar_fallback: @jar_fallbacks[url])
     rescue Failure => error
       raise if cached_only && %w[publication_cached_response_missing publication_body_changed publication_receipt_mismatch].include?(error.message)
       rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url').merge('state' => 'incomplete', 'reason' => error.message)
@@ -348,7 +347,7 @@ module Maintenance
       @specifications = specifications
       @groups = AssessmentCompilerLibraries.publications(specifications)
       @maplibre_archive = AssessmentCompilerLibraries.paired_maplibre_archive(specifications)
-      @icu4j_jar = AssessmentCompilerLibraries.paired_icu4j_jar(specifications)
+      @jar_fallbacks = AssessmentCompilerLibraries.scoped_jar_fallbacks(specifications)
       @archive_size_hints = @groups.filter_map do |url, rows|
         next if maplibre_archive_identity(url)
 

@@ -13,6 +13,10 @@ module Maintenance
     MAPLIBRE = { 'group' => 'org.maplibre.gl', 'name' => 'android-sdk', 'version' => '13.3.0' }.freeze
     ICU4J_JAR_MAX = 15_257_985
     ICU4J = { 'group' => 'com.ibm.icu', 'name' => 'icu4j', 'version' => '79.1' }.freeze
+    SWIFT_EXPORTER_JARS = {
+      'baseline' => { 'version' => '2.5.0-RC', 'max_bytes' => 11_527_103 }.freeze,
+      'candidate' => { 'version' => '2.5.0', 'max_bytes' => 11_527_102 }.freeze
+    }.freeze
     CLASSIFIER = '[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}'
     CACHE = '{home}/Library/Caches/JetBrains/Kotlin/.m2.cache/'
     AAR_MEMBERS = %w[classes.jar libs/repackaged.jar].freeze
@@ -127,11 +131,20 @@ module Maintenance
       AssessmentCompilerPlugins.artifact_url(ICU4J)
     end
 
+    def swift_exporter_jar_url(version)
+      AssessmentCompilerPlugins.artifact_url('group' => 'org.jetbrains.kotlin', 'name' => 'swift-export-embeddable', 'version' => version)
+    end
+
+    def scoped_jar_request_limit(url)
+      return ICU4J_JAR_MAX if url == icu4j_jar_url
+
+      exporter = SWIFT_EXPORTER_JARS.values.find { |jar| url == swift_exporter_jar_url(jar.fetch('version')) }
+      exporter&.fetch('max_bytes')
+    end
+
     def scoped_request_limit(uri)
-      case uri.to_s
-      when maplibre_archive_url then MAPLIBRE_AAR_MAX
-      when icu4j_jar_url then ICU4J_JAR_MAX
-      end
+      url = uri.to_s
+      url == maplibre_archive_url ? MAPLIBRE_AAR_MAX : scoped_jar_request_limit(url)
     end
 
     def paired_maplibre_archive(specifications)
@@ -168,6 +181,31 @@ module Maintenance
       { 'url' => url, 'identity' => selected.first }
     end
 
+    def swift_exporter_jar_fallbacks(specifications)
+      urls = SWIFT_EXPORTER_JARS.transform_values { |jar| swift_exporter_jar_url(jar.fetch('version')) }
+      # These captures select distinct publications. Admit each URL only
+      # when the exact expected version appears once in its own phase.
+      SWIFT_EXPORTER_JARS.map do |phase, jar|
+        url = urls.fetch(phase)
+        inputs = Array(specifications.dig(phase, 'inputs')).select do |input|
+          input['state'] == 'reference_lead' && urls.value?(input.dig('lead', 'url'))
+        end
+        return {} unless inputs.one? && inputs.first.dig('lead', 'url') == url
+
+        identity = inputs.first.fetch('identity').slice('sha256', 'bytes')
+        return {} unless identity.fetch('bytes').between?(MAX_BODY + 1, jar.fetch('max_bytes'))
+
+        [url, identity]
+      end.to_h
+    end
+
+    def scoped_jar_fallbacks(specifications)
+      fallbacks = swift_exporter_jar_fallbacks(specifications)
+      icu4j = paired_icu4j_jar(specifications)
+      fallbacks[icu4j.fetch('url')] = icu4j.fetch('identity') if icu4j
+      fallbacks
+    end
+
     def whole_file_limit(rows)
       largest = rows.map { |row| row.fetch('identity').fetch('bytes') }.max
       raise Failure, 'compiler_library_input_fingerprint_unavailable' unless largest&.positive?
@@ -190,7 +228,7 @@ module Maintenance
       match[1].downcase
     end
 
-    def reference(http, url, rows, fetch:, artifact_fallback: false, maplibre_archive: nil, icu4j_jar: nil)
+    def reference(http, url, rows, fetch:, artifact_fallback: false, maplibre_archive: nil, jar_fallback: nil)
       root = rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url')
       members = rows.filter_map { |row| row.dig('lead', 'member') }.uniq.sort
       needs_member = !members.empty?
@@ -200,11 +238,12 @@ module Maintenance
         raise Failure, 'invalid_maplibre_archive_scope' unless url == maplibre_archive_url && members == ['classes.jar'] &&
           maplibre_archive.fetch('bytes').between?(MAX_BODY + 1, MAPLIBRE_AAR_MAX)
       end
-      if icu4j_jar
-        raise Failure, 'invalid_icu4j_jar_scope' unless url == icu4j_jar_url && !needs_member &&
-          icu4j_jar.fetch('bytes').between?(MAX_BODY + 1, ICU4J_JAR_MAX)
+      if jar_fallback
+        max_bytes = scoped_jar_request_limit(url)
+        raise Failure, 'invalid_scoped_jar_fallback' unless max_bytes && !needs_member &&
+          jar_fallback.fetch('bytes').between?(MAX_BODY + 1, max_bytes)
       end
-      scoped_identity = maplibre_archive || icu4j_jar
+      scoped_identity = maplibre_archive || jar_fallback
       body_limit = scoped_identity ? scoped_identity.fetch('bytes') : MAX_BODY
       begin
         body = fetch.call(request_url, needs_member ? body_limit : MAX_CHECKSUM)
@@ -214,9 +253,8 @@ module Maintenance
         # registry. Throttling/deadline/budget failures never trigger a retry.
         alternatives = %w[provider_http_404 provider_http_410 provider_response_size compiler_library_sha256_unavailable]
         raise unless artifact_fallback && !needs_member && alternatives.include?(error.message)
-        # Only the exact paired ICU4J capture can exceed the direct-file cap.
-        # The checksum attempt above can verify its digest within the ordinary limit.
-        limit = icu4j_jar&.fetch('bytes') || direct_fallback_limit(rows)
+        # An oversized scoped fallback reserves its captured length.
+        limit = jar_fallback&.fetch('bytes') || direct_fallback_limit(rows)
         raise Failure, 'publication_whole_file_exceeds_body_limit' unless limit
 
         request_url = url
