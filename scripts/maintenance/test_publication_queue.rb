@@ -534,6 +534,114 @@ module PublicationQueueTest
     end
   end
 
+  def self.swift_exporter_fixture
+    libs = Maintenance::AssessmentCompilerLibraries
+    bodies = {}
+    specs = libs::SWIFT_EXPORTER_JARS.to_h do |phase, jar|
+      version = jar.fetch('version')
+      artifact = "org/jetbrains/kotlin/swift-export-embeddable/#{version}/swift-export-embeddable-#{version}.jar"
+      body = phase.ljust(jar.fetch('max_bytes'), 'e')
+      bodies[libs.swift_exporter_jar_url(version)] = body
+      [phase, CompilerLibrariesTest.spec(CompilerLibrariesTest.provenance(CompilerLibrariesTest.path(artifact) => body))]
+    end
+    [bodies, specs]
+  end
+
+  test('the two captured Swift exporter JARs have exact phase receipts within one normal batch') do
+    bodies, specs = swift_exporter_fixture
+    libs = Maintenance::AssessmentCompilerLibraries
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      runner = queue(directory)
+      client = http(directory, lambda do |url|
+        raise Maintenance::Failure, 'provider_http_404' if url.end_with?('.sha256')
+
+        bodies.fetch(url)
+      end)
+      phases = runner.collect(client, specs)
+      checkpoint = MOD.read(runner.path)
+      expected = bodies.flat_map do |url, body|
+        [[url + '.sha256', libs::MAX_CHECKSUM, libs::MAX_CHECKSUM], [url, body.bytesize, body.bytesize]]
+      end
+      assert(client.requests == 4 && checkpoint['ledger'].map { |row| row.values_at('url', 'limit', 'charged_bytes') }.sort == expected.sort)
+      assert(checkpoint['batches'].one? && client.charged_bytes < MOD::LIMITS.fetch('batch_bytes'))
+      phases.each do |phase, result|
+        url = specs.fetch(phase).fetch('inputs').first.dig('lead', 'url')
+        assert(result['coverage'].values_at('verified_inputs', 'verified_archive_matches') == [1, 1])
+        assert(result['references'].one? && result['references'].first.values_at('url', 'authority', 'identity') ==
+          [url, 'published_artifact_bytes', CompilerLibrariesTest.identity(bodies.fetch(url))])
+      end
+      assert(phases.values.map { |phase| phase['references'].first.fetch('receipt_sha256') }.uniq.size == 2)
+      offline = http(directory, ->(_url) { raise 'Unexpected exporter request on recovery' })
+      replay = runner.collect(offline, specs)
+      assert(offline.requests.zero? && replay.values.map { |phase| phase['bindings'] } == phases.values.map { |phase| phase['bindings'] })
+    end
+  end
+
+  test('Swift exporter fallbacks require both exact phase selections and refuse altered length or hash') do
+    bodies, specs = swift_exporter_fixture
+    libs = Maintenance::AssessmentCompilerLibraries
+    baseline_url, candidate_url = bodies.keys
+    assert(libs.swift_exporter_jar_fallbacks(specs.slice('baseline')).empty?)
+    assert(libs.swift_exporter_jar_fallbacks(specs.merge('candidate' => specs.fetch('baseline'))).empty?)
+    assert(libs.swift_exporter_jar_fallbacks('baseline' => specs.fetch('candidate'), 'candidate' => specs.fetch('baseline')).empty?)
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      client = http(directory, lambda do |url|
+        raise Maintenance::Failure, 'provider_http_404' if url.end_with?('.sha256')
+
+        body = bodies.fetch(url)
+        url == baseline_url ? body.byteslice(1..) : 'x' + body.byteslice(1..)
+      end)
+      phases = queue(directory).collect(client, specs)
+      assert(client.requests == 4 && phases.values.all? do |phase|
+        phase['coverage']['verified_inputs'].zero? && phase['gaps'].include?('compiler_library_published_bytes_differ')
+      end)
+      [baseline_url + '.sha256', baseline_url + '?variant=1', baseline_url.sub('.jar', '-sources.jar'),
+        candidate_url.sub('2.5.0', '2.5.1'), candidate_url.sub('swift-export-embeddable', 'kotlin-compiler-embeddable')].each do |url|
+        reject('invalid_provider_response_limit') { client.get(url, json: false, max_bytes: bodies.fetch(baseline_url).bytesize) }
+      end
+      reject('invalid_provider_response_limit') { client.get(candidate_url, json: false, max_bytes: bodies.fetch(candidate_url).bytesize + 1) }
+      assert(client.requests == 4)
+    end
+  end
+
+  test('Swift exporter fallbacks preserve budget refusals and interrupted requests') do
+    bodies, specs = swift_exporter_fixture
+    transport = ->(url) { raise Maintenance::Failure, 'provider_http_404' if url.end_with?('.sha256') }
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      with_limits('bytes' => bodies.values.map(&:bytesize).min - 1) do
+        runner = MOD.new(path: File.join(directory, 'budget.json'), binding: binding)
+        client = http(directory, ->(url) { transport.call(url); raise 'Unexpected over-budget exporter request' })
+        phases = runner.collect(client, specs)
+        assert(client.requests == 2 && phases.values.all? { |phase| phase['publication_queue']['reason'] == 'publication_total_byte_budget' })
+      end
+
+      runner = queue(directory)
+      interrupted = nil
+      begin
+        runner.collect(http(directory, lambda do |url|
+          transport.call(url)
+          interrupted = url
+          raise Interrupt
+        end), specs)
+        raise 'expected interruption'
+      rescue Interrupt
+        ledger = MOD.read(runner.path).fetch('ledger')
+        assert(ledger.last.values_at('url', 'state', 'charged_bytes') == [interrupted, 'reserved', bodies.fetch(interrupted).bytesize])
+      end
+      recovered = http(directory, lambda do |url|
+        transport.call(url)
+        assert(url != interrupted)
+        bodies.fetch(url)
+      end)
+      phases = runner.collect(recovered, specs)
+      assert(recovered.requests == 2 && phases.values.map { |phase| phase['coverage']['verified_inputs'] }.sort == [0, 1])
+      assert(phases.values.any? { |phase| phase['gaps'].include?('publication_swift_exporter_jar_attempt_unconfirmed') })
+    end
+  end
+
   test('aggregate pressure admits one capture-sized AAR from both phase selections') do
     archive = CompilerLibrariesTest.path('example/library/1.0/library-1.0.aar')
     member = CompilerLibrariesTest.path('example/library/1.0/library-1.0/classes.jar')

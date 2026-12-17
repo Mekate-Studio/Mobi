@@ -554,6 +554,14 @@ whole-file identity, it can reserve up to the captured size under the
 SHA-256 before the queue binds either phase. The same shared budgets and
 interruption accounting apply. See the [paired ICU4J evidence](evidence/2026-12-17-icu4j-jar.md).
 
+The Swift exporter fallback admits the exact 2.5.0-RC baseline and 2.5.0
+candidate primary JARs when the captured pair selects those publications
+in their corresponding phases. The queue checks each sidecar first and
+can make one capture-sized fallback request for each publication. Each
+download must match the captured SHA-256 and length before it can bind
+the corresponding phase. The [Swift exporter evidence](evidence/2026-12-17-swift-exporter-jars.md)
+records the separate receipts and their cost under the existing limits.
+
 The older optional archive checksum collector uses this same 4-KiB transport
 limit, including failed-request reservations. Its 32-claim limit and explicit
 missing/oversized evidence states remain in force.
