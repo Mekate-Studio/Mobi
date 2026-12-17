@@ -255,6 +255,126 @@ module Maintenance
         'result' => target, 'phases' => results.transform_values { |row| row.slice('coverage', 'publication_queue', 'gaps') })
     end
 
+    def self.retained_compiler_jars(root, path)
+      require_relative 'assessment_packet'
+
+      packet, path, seal = AssessmentPacket.read(File.realpath(root), path)
+      libraries = AssessmentCompilerLibraries
+      versions = libraries::KOTLIN_COMPILER_JARS.values.map { |jar| jar.fetch('version') }
+      candidate = packet.fetch('assessments').find do |entry|
+        entry['assessment_started'] && entry['component'] == 'kotlin' && [entry['baseline'], entry.dig('release', 'version')] == versions
+      end
+      raise Failure, 'compiler_jar_retained_pair_missing' unless candidate
+
+      stages = candidate.fetch('stages')
+      native = stages.dig('qualification', 'run_id')
+      unless stages.dig('qualification', 'state') == 'complete' && native.is_a?(String) && native.match?(/\A[0-9a-f]{32}\z/)
+        raise Failure, 'compiler_jar_retained_qualification_invalid'
+      end
+      directory = File.dirname(path)
+      queue = read(File.join(directory, 'evidence', 'publication-queue.json'))
+      queue_binding = queue.fetch('binding')
+      unless %w[source_sha256 policy_sha256 git].all? { |key| packet.fetch(key) == queue_binding.fetch(key) } &&
+          queue_binding.fetch('registry') == ENV.fetch('KOTLIN_DEFAULT_MAVEN_CENTRAL_URL', 'https://repo.maven.apache.org/maven2')
+        raise Failure, 'compiler_jar_retained_binding_changed'
+      end
+
+      targets = libraries::KOTLIN_COMPILER_JARS.to_h do |phase, jar|
+        relative = "native/#{native}/assessment-advisories-#{phase}.json"
+        sha = stages.fetch('evidence').fetch('files').fetch(relative)
+        summary = stages.fetch('security').fetch('advisories').fetch(phase)
+        file = File.join(directory, relative)
+        unless sha == summary.fetch('receipt_sha256') && File.realpath(file) == file && File.size(file) <= AssessmentClasspaths::MAX_TEXT
+          raise Failure, 'compiler_jar_retained_phase_receipt_invalid'
+        end
+        AssessmentPacket.reference!(file, sha)
+        receipt = JSON.parse(File.read(file)).fetch('compiler_library_ownership')
+        spec = queue.fetch('specifications').fetch(phase)
+        unless receipt.dig('publication_queue', 'checkpoint_sha256') == queue.fetch('sha256') &&
+            Maintenance.digest(receipt) == summary.dig('compiler_library_ownership', 'sha256') &&
+            Maintenance.digest(spec) == receipt.fetch('requirements_sha256')
+          raise Failure, 'compiler_jar_retained_phase_binding_changed'
+        end
+
+        url = libraries.kotlin_compiler_jar_url(jar.fetch('version'))
+        group, rows = libraries.publications(phase => spec).find { |publication, _| publication == url }
+        raise Failure, 'compiler_jar_retained_selected_input_missing' unless group && rows.one?
+
+        input = rows.first
+        identity = input.fetch('identity').slice('sha256', 'bytes')
+        archives = spec.fetch('archives').select { |archive| archive.fetch('compiler_input_paths').include?(input.fetch('path')) }
+        unless identity.fetch('bytes') == jar.fetch('bytes') && archives.one? && archives.first.fetch('identity').slice('sha256', 'bytes') == identity
+          raise Failure, 'compiler_jar_retained_selected_archive_missing'
+        end
+        [phase, { 'url' => url, 'identity' => identity, 'input_path' => input.fetch('path'), 'phase_receipt_sha256' => sha }]
+      end
+      [targets, { 'retained_packet_sha256' => seal, 'native_run_id' => native, 'source_sha256' => packet.fetch('source_sha256'),
+        'registry' => queue_binding.fetch('registry') }]
+    rescue KeyError, TypeError, JSON::ParserError, SystemCallError
+      raise Failure, 'compiler_jar_retained_evidence_unavailable'
+    end
+
+    def self.collect_compiler_jar_ranges(http, targets)
+      chunk_bytes = [AssessmentHTTP::MAX_BYTES, LIMITS.fetch('batch_bytes')].min
+      ranges_per_batch = LIMITS.fetch('batch_bytes') / chunk_bytes
+      plans = targets.transform_values do |target|
+        size = target.fetch('identity').fetch('bytes')
+        (0...size).step(chunk_bytes).map { |offset| [offset, [size - offset, chunk_bytes].min] }.each_slice(ranges_per_batch).to_a
+      end
+      batches = plans.values.flatten(1)
+      bytes = batches.flatten(1).sum { |_, length| length }
+      requests = batches.sum(&:size)
+      unless batches.size <= LIMITS.fetch('batches') && bytes <= LIMITS.fetch('bytes') && bytes <= ASSESSMENT_BYTES &&
+          requests <= LIMITS.fetch('requests') && requests <= ASSESSMENT_REQUESTS
+        raise Failure, 'compiler_jar_range_plan_over_budget'
+      end
+      http.require_capacity!(requests: requests, bytes: bytes)
+
+      targets.to_h do |phase, target|
+        sha = Digest::SHA256.new
+        size = 0
+        receipts = []
+        etag = nil
+        begin
+          plans.fetch(phase).each do |batch|
+            batch.each do |offset, length|
+              body, receipt = http.compiler_jar_range(target.fetch('url'), offset, length, etag: etag)
+              etag ||= receipt.fetch('etag')
+              sha.update(body)
+              size += body.bytesize
+              receipts << receipt
+            end
+          end
+          observed = { 'sha256' => sha.hexdigest, 'bytes' => size }
+          raise Failure, 'compiler_jar_published_bytes_differ' unless observed == target.fetch('identity')
+
+          [phase, target.merge('state' => 'published_library_bytes_match', 'archive_state' => 'published_library_archive_bytes_match',
+            'observed' => observed, 'range_receipts' => receipts)]
+        rescue Failure => error
+          [phase, target.merge('state' => 'incomplete', 'reason' => error.message, 'range_receipts' => receipts)]
+        end
+      end
+    end
+
+    def self.verify_compiler_jar_ranges(root, path, output:)
+      require_relative 'release_assessment'
+
+      targets, binding = retained_compiler_jars(root, path)
+      directory = Dir.mktmpdir('compiler-jar-ranges-', File.realpath(output))
+      http = AssessmentHTTP.new(directory, max_requests: LIMITS.fetch('requests'), max_total_bytes: LIMITS.fetch('bytes'), seconds: LIMITS.fetch('seconds'))
+      phases = collect_compiler_jar_ranges(http, targets)
+      state = phases.values.all? { |entry| entry['state'] == 'published_library_bytes_match' } ? 'compiler_jars_verified' : 'incomplete'
+      report = binding.merge('schema' => 1, 'state' => state, 'scope' => 'retained_compiler_jar_range_proof',
+        'phases' => phases, 'provider_requests' => http.requests, 'charged_bytes' => http.charged_bytes,
+        'provider_failures' => http.failures, 'limits' => LIMITS, 'transport_sha256' => Maintenance.file_sha('/usr/bin/curl'),
+        'old_packet_freshness_renewed' => false, 'assessment_prerequisite_complete' => false, 'adoption_authorized' => false)
+      report['sha256'] = Maintenance.digest(report)
+      result = File.join(directory, 'result.json')
+      RunStore.atomic(result, report)
+      report.slice('state', 'scope', 'sha256', 'provider_requests', 'charged_bytes').merge('result' => result,
+        'phases' => phases.transform_values { |entry| entry.slice('state', 'reason', 'archive_state', 'observed') })
+    end
+
     def charged; @state.fetch('ledger').sum { |entry| entry.fetch('charged_bytes') }; end
 
     def remaining_seconds(now = @clock.call)

@@ -17,6 +17,10 @@ module Maintenance
       'baseline' => { 'version' => '2.5.0-RC', 'max_bytes' => 11_527_103 }.freeze,
       'candidate' => { 'version' => '2.5.0', 'max_bytes' => 11_527_102 }.freeze
     }.freeze
+    KOTLIN_COMPILER_JARS = {
+      'baseline' => { 'version' => '2.5.0-RC', 'bytes' => 59_195_768 }.freeze,
+      'candidate' => { 'version' => '2.5.0', 'bytes' => 59_197_151 }.freeze
+    }.freeze
     CLASSIFIER = '[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}'
     CACHE = '{home}/Library/Caches/JetBrains/Kotlin/.m2.cache/'
     AAR_MEMBERS = %w[classes.jar libs/repackaged.jar].freeze
@@ -133,6 +137,15 @@ module Maintenance
 
     def swift_exporter_jar_url(version)
       AssessmentCompilerPlugins.artifact_url('group' => 'org.jetbrains.kotlin', 'name' => 'swift-export-embeddable', 'version' => version)
+    end
+
+    def kotlin_compiler_jar_url(version)
+      AssessmentCompilerPlugins.artifact_url('group' => 'org.jetbrains.kotlin', 'name' => 'kotlin-compiler-embeddable', 'version' => version)
+    end
+
+    def compiler_jar_range_size(url)
+      jar = KOTLIN_COMPILER_JARS.values.find { |entry| url == kotlin_compiler_jar_url(entry.fetch('version')) }
+      jar&.fetch('bytes')
     end
 
     def scoped_jar_request_limit(url)

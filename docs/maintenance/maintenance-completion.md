@@ -83,6 +83,12 @@ Swift exporter JARs. The 2.5.0-RC and 2.5.0 publications each matched their own
 capture after the checksum sidecars returned 404. See the
 [Swift exporter JAR evidence](evidence/2026-12-17-swift-exporter-jars.md).
 
+The selected Kotlin compiler JARs and their matching archive observations
+have publisher-byte evidence in both retained phases. A scoped verification
+streamed each publication through SHA-256 using bounded ranges. Full-run evidence
+reuse, invocation-time provenance and broader coverage remain open. See the
+[Kotlin compiler JAR evidence](evidence/2026-12-17-kotlin-compiler-jar-ranges.md).
+
 The retained Kotlin replay identified seven local KLib producers in each phase.
 The observations bind the post-build fingerprint and retain invocation-time
 byte uncertainty. See the [local KLib evidence](evidence/2026-12-12-local-klib-producers.md).
