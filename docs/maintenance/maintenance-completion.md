@@ -102,6 +102,9 @@ build must validate the archive receipt before reuse. See the
 The [implicit stdlib receipt](evidence/2026-12-18-kotlin-native-stdlib-bytes.md)
 also binds the bundled stdlib selected by that archive compiler and checks the
 cached archive's stdlib identity before reuse.
+The [platform KLib evidence](evidence/2026-12-18-swift-export-platform-klibs.md)
+binds the resolved iOS simulator platform libraries and their observed compiler
+cache state to the same archive receipt.
 
 The adopted Android Debug capture matched the selected resource JAR to its
 executed delegated task. The [paired Kotlin replay](evidence/2026-12-18-android-resource-jar-compiler-bytes.md)

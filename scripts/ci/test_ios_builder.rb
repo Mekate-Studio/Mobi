@@ -401,6 +401,10 @@ module IOSBuilderTest
       manifest = File.join(native, stdlib::PATH, 'default/manifest')
       FileUtils.mkdir_p(File.dirname(manifest))
       File.binwrite(manifest, "unique_name=stdlib\n")
+      platform = 'org.jetbrains.kotlin.native.platform.Foundation'
+      platform_manifest = File.join(native, stdlib::PLATFORM_ROOT, platform, 'default/manifest')
+      FileUtils.mkdir_p(File.dirname(platform_manifest))
+      File.binwrite(platform_manifest, 'platform fixture')
       bridge = File.join(root, 'bridge.kt')
       library = File.join(root, 'input.klib')
       File.binwrite(bridge, 'generated Kotlin')
@@ -411,13 +415,14 @@ module IOSBuilderTest
       compilations = 0
       build = lambda do
         helper.build(args, files: [library, bridge], native: native, version: '2.5.0', sdk: 'fixture-sdk',
-          roots: [root], output: output, observe_stdlib: true) do |actual, token|
+          roots: [root], output: output, observe_native_libraries: true) do |actual, token|
           assert(actual[5] != bridge && actual[7] != library)
           assert(actual.values_at(5, 7).map { |file| File.binread(file) } == [File.binread(bridge), File.binread(library)])
           assert(actual.values_at(5, 7).all? { |file| (File.stat(file).mode & 0o222).zero? })
           File.binwrite(actual.fetch(4).sub(/MobiNative\z/, 'libMobiNative.a'), 'archive payload')
           compilations += 1
-          ["source #{native}/#{stdlib::PATH}", 'stdlib-cache-count 0', 'link-cache-counts 0,0']
+          ["source #{native}/#{stdlib::PATH}", "platform-sources #{platform}", 'stdlib-cache-count 0',
+           'platform-cache-count 0', 'link-cache-counts 0,0']
             .map { |row| "MOBI_NATIVE_STDLIB #{token} #{row}\n" }.join
         end
       end
@@ -434,6 +439,8 @@ module IOSBuilderTest
       assert(first['inputs'] == { 'bridge_source' => 1, 'library' => 1 })
       assert(first['implicit_stdlib'] == { 'state' => 'matched', 'identity' => stdlib.snapshot(native).fetch('identity'),
         'fresh_compiler_cache' => 'none_selected' })
+      assert(first['platform_klibs'] == { 'state' => 'matched',
+        'libraries' => [stdlib.platform_snapshot(native).fetch('libraries').fetch(platform)], 'fresh_compiler_cache' => 'none_selected' })
       assert(helper.linked_archive(root, 'ios-test', helper.now_ns)['reason'] == 'swift_archive_receipt_or_link_stale')
       ld_record.call(File.join(root, 'different', 'libMobiNative.a'))
       assert(helper.linked_archive(root, 'ios-test', start)['reason'] == 'swift_archive_app_link_selection_mismatch')
@@ -444,6 +451,15 @@ module IOSBuilderTest
       warm = helper.linked_archive(root, 'ios-test', start)
       assert(compilations == 1 && File.binread(stamp) == initial)
       assert(warm['mode'] == 'reused' && warm.values_at('archive', 'receipt_sha256') == first.values_at('archive', 'receipt_sha256'))
+
+      stored = helper.read_record(stamp)
+      receipt = stored.fetch('archive_receipt')
+      expected = receipt.reject { |key, _value| %w[archive implicit_stdlib_observation platform_klib_observation].include?(key) }
+      platform_inputs = stdlib.platform_snapshot(native)
+      receipt['platform_klib_observation']['libraries'].first['sha256'] = '0' * 64
+      assert(!helper.reuse?(stored, expected, archive, platforms: platform_inputs))
+      receipt.delete('platform_klib_observation')
+      assert(!helper.reuse?(stored, expected, archive, platforms: platform_inputs))
 
       File.chmod(0o644, archive)
       File.binwrite(archive, 'Archive payload')
@@ -464,6 +480,48 @@ module IOSBuilderTest
       File.utime(age, age, manifest)
       build.call
       assert(compilations == 4 && File.binread(stamp) != stamp_before_stdlib_change)
+
+      stamp_before_platform_change = File.binread(stamp)
+      age = File.mtime(platform_manifest)
+      File.binwrite(platform_manifest, 'Platform fixture')
+      File.utime(age, age, platform_manifest)
+      build.call
+      assert(compilations == 5 && File.binread(stamp) != stamp_before_platform_change)
+    end
+  end
+
+  test('platform KLib evidence requires a complete resolved set and empty compiler-cache selection') do
+    helper = MobiSwiftExport::NativeStdlibEvidence
+    Dir.mktmpdir('mobi-platform-klibs-') do |dir|
+      root = File.realpath(dir)
+      names = %w[Foundation UIKit].map { |name| "org.jetbrains.kotlin.native.platform.#{name}" }
+      manifests = names.map do |name|
+        file = File.join(root, helper::PLATFORM_ROOT, name, 'default/manifest')
+        FileUtils.mkdir_p(File.dirname(file))
+        File.binwrite(file, name)
+        file
+      end
+      before = helper.platform_snapshot(root)
+      token = helper.token
+      render = ->(rows) { rows.map { |row| "MOBI_NATIVE_STDLIB #{token} #{row}\n" }.join }
+      rows = ["source #{root}/#{helper::PATH}", "platform-sources #{names.first}", 'platform-cache-count 0', 'link-cache-counts 0,0']
+      assert(helper.confirm_platforms(render.call(rows), token, root, before).fetch('libraries') ==
+        [before.fetch('libraries').fetch(names.first)])
+      empty = [rows[0], 'platform-sources ', *rows.drop(2)]
+      assert(helper.confirm_platforms(render.call(empty), token, root, before).fetch('libraries').empty?)
+      [
+        rows.values_at(0, 2, 3),
+        [rows[0], "platform-sources #{names.first}x", *rows.drop(2)],
+        [rows[0], "platform-sources #{names.reverse.join("\t")}", *rows.drop(2)],
+        [rows[0], "platform-sources #{[names.first, names.first].join("\t")}", *rows.drop(2)],
+        [rows[0], rows[1], 'platform-cache-count 1', rows[3]],
+        [*rows.take(3), 'link-cache-counts 0,1'],
+        rows + ['platform-error unexpected-platform-root']
+      ].each { |refused| assert(helper.confirm_platforms(render.call(refused), token, root, before).nil?) }
+      File.binwrite(manifests.first, names.first.swapcase)
+      assert(helper.confirm_platforms(render.call(rows), token, root, before).nil?)
+      File.symlink(manifests.first, File.join(File.dirname(manifests.first), 'extra'))
+      assert(helper.platform_snapshot(root).nil?)
     end
   end
 

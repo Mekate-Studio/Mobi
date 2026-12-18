@@ -113,11 +113,12 @@ module MobiSwiftExport
       end
     end
 
-    def reuse?(cached, expected, archive)
+    def reuse?(cached, expected, archive, platforms: nil)
       body = cached && cached['archive_receipt']
       return false unless body.is_a?(Hash) &&
-                          body.reject { |key, _value| %w[archive implicit_stdlib_observation].include?(key) } == expected &&
+                          body.reject { |key, _value| %w[archive implicit_stdlib_observation platform_klib_observation].include?(key) } == expected &&
                           (!expected.key?('implicit_stdlib_input') || NativeStdlibEvidence.verified?(body)) &&
+                          (!expected.key?('platform_klib_inventory') || platforms && NativeStdlibEvidence.verified_platforms?(body, platforms)) &&
                           cached['archive_sha256'] == body.dig('archive', 'sha256') &&
                           File.file?(archive) && !File.symlink?(archive) && (File.stat(archive).mode & 0o222).zero?
 
@@ -126,7 +127,7 @@ module MobiSwiftExport
       false
     end
 
-    def build(args, files:, native:, version:, sdk:, roots:, output:, observe_stdlib: false)
+    def build(args, files:, native:, version:, sdk:, roots:, output:, observe_native_libraries: false)
       archive = File.join(output, 'Package/libMobiNative.a')
       stamp = File.join(output, 'native-cache.json')
       use = File.join(output, 'native-use.json')
@@ -136,10 +137,15 @@ module MobiSwiftExport
       expected = { 'schema' => SCHEMA, 'kotlin' => version, 'target' => 'ios_simulator_arm64', 'sdk' => sdk,
                    'inputs' => rows, 'compiler' => compiler_identity(native),
                    'argv_sha256' => Digest::SHA256.hexdigest(JSON.generate(args)) }
-      stdlib = NativeStdlibEvidence.snapshot(native) if observe_stdlib
-      expected['implicit_stdlib_input'] = stdlib && stdlib.fetch('identity') if observe_stdlib
+      if observe_native_libraries
+        stdlib = NativeStdlibEvidence.snapshot(native)
+        platforms = NativeStdlibEvidence.platform_snapshot(native)
+        expected['implicit_stdlib_input'] = stdlib && stdlib.fetch('identity')
+        expected['platform_klib_inventory'] = platforms && platforms.fetch('identity')
+      end
       cached = read_record(stamp)
-      reused = reuse?(cached, expected, archive) && (!observe_stdlib || NativeStdlibEvidence.stable?(stdlib))
+      reused = reuse?(cached, expected, archive, platforms: platforms) &&
+        (!observe_native_libraries || [stdlib, platforms].all? { |snapshot| NativeStdlibEvidence.stable?(snapshot) })
       if reused
         puts '[swift-export] Reusing native archive receipt for unchanged inputs'
         receipt = cached.fetch('archive_receipt')
@@ -162,9 +168,10 @@ module MobiSwiftExport
             [copy, observed]
           end
           actual[args.index('-o') + 1] = File.join(temporary, 'MobiNative')
-          token = NativeStdlibEvidence.token if stdlib
+          token = NativeStdlibEvidence.token if stdlib || platforms
           log = yield actual, token
           stdlib_observation = NativeStdlibEvidence.confirm(log, token, native, stdlib) if token
+          platform_observation = NativeStdlibEvidence.confirm_platforms(log, token, native, platforms) if token
           unless copies.all? { |file, identity| read_file(file, MAX_FILE).first == identity } &&
                  compiler_identity(native) == expected.fetch('compiler')
             raise Unavailable, 'swift_archive_compiler_inputs_changed'
@@ -176,6 +183,7 @@ module MobiSwiftExport
           File.rename(product, archive)
           result = expected.merge('archive' => identity)
           result['implicit_stdlib_observation'] = stdlib_observation if stdlib_observation
+          result['platform_klib_observation'] = platform_observation if platform_observation
           result
         end
         atomic_record(stamp, { 'signature' => signature, 'archive_sha256' => receipt.dig('archive', 'sha256'),
@@ -242,6 +250,9 @@ module MobiSwiftExport
       if NativeStdlibEvidence.verified?(stored)
         result['implicit_stdlib'] = { 'state' => 'matched', 'identity' => stored.fetch('implicit_stdlib_input'),
           'fresh_compiler_cache' => 'none_selected' }
+      end
+      if NativeStdlibEvidence.verified_platforms?(stored)
+        result['platform_klibs'] = stored.fetch('platform_klib_observation').merge('state' => 'matched')
       end
       result
     rescue Unavailable, SystemCallError, KeyError, TypeError, NoMethodError => error

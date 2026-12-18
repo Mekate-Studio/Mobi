@@ -115,7 +115,7 @@ module MobiSwiftExport
       files = inputs.map { |m| m.fetch('path') } + @modules.select { |m| m.fetch('kind') == 'bridge' }.map { |m| m.fetch('kotlin') }
       if ENV['MOBI_SWIFT_ARCHIVE_EVIDENCE'] == '1' && @platform == 'iphonesimulator' && @configuration == 'Debug'
         return ArchiveEvidence.build(args, files: files, native: @native, version: @compiler_version, sdk: sdk,
-          roots: [File.realpath(@root), File.realpath(@cache)], output: @output, observe_stdlib: true) do |actual, token|
+          roots: [File.realpath(@root), File.realpath(@cache)], output: @output, observe_native_libraries: true) do |actual, token|
           command('native', actual, extra_env: { 'MOBI_SWIFT_STDLIB_OBSERVATION' => token })
         end
       end
