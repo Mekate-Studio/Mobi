@@ -4,7 +4,7 @@ require_relative 'build_inputs'
 
 module Maintenance
   module AssessmentAndroidResourceJar
-    SOURCES = %w[MobiResourceJarAgent.java MobiResourceJarRead.java MobiOutputDirectoryRead.java].freeze
+    SOURCES = %w[MobiResourceJarAgent.java MobiResourceJarRead.java MobiOutputDirectoryRead.java MobiLocalKlibRead.java].freeze
     VERSIONS = %w[2.5.0-RC 2.5.0].freeze
     MAX_BYTES = 64 * 1024
     MAX_EVENTS = 8
@@ -27,9 +27,11 @@ module Maintenance
       agent = File.join(root, 'agent.jar')
       compile = [tools.fetch('javac'), '--release', '25', '-d', classes, *SOURCES.map { |name| File.expand_path('../' + name, __dir__) }]
       packaging = [
-        [tools.fetch('jar'), '--create', '--file', agent, '--manifest', manifest, '-C', classes, 'mobi/maintenance/MobiResourceJarAgent.class', '-C', classes, 'mobi/maintenance/MobiResourceJarAgent$1.class'],
+        [tools.fetch('jar'), '--create', '--file', agent, '--manifest', manifest, '-C', classes, 'mobi/maintenance/MobiResourceJarAgent.class', '-C', classes, 'mobi/maintenance/MobiResourceJarAgent$1.class',
+          '-C', classes, 'mobi/maintenance/MobiResourceJarAgent$2.class'],
         [tools.fetch('jar'), '--create', '--file', File.join(root, 'reader.jar'), *%w[
           MobiResourceJarRead MobiResourceJarRead$Target MobiResourceJarRead$Read MobiResourceJarRead$Index MobiResourceJarRead$CachedIndex
+          MobiLocalKlibRead MobiLocalKlibRead$Identity MobiLocalKlibRead$Session
           MobiOutputDirectoryRead MobiOutputDirectoryRead$FileValue MobiOutputDirectoryRead$Identity
           MobiOutputDirectoryRead$Input MobiOutputDirectoryRead$Session MobiOutputDirectoryRead$Budget
         ].flat_map { |name| ['-C', classes, "mobi/maintenance/#{name}.class"] }]

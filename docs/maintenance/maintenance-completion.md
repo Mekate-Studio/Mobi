@@ -90,8 +90,10 @@ reuse, invocation-time provenance and broader coverage remain open. See the
 [Kotlin compiler JAR evidence](evidence/2026-12-17-kotlin-compiler-jar-ranges.md).
 
 The retained Kotlin replay identified seven local KLib producers in each phase.
-The observations bind the post-build fingerprint and retain invocation-time
-byte uncertainty. See the [local KLib evidence](evidence/2026-12-12-local-klib-producers.md).
+New captures can bind the bytes supplied to Kotlin/Native for those local
+simulator inputs, including the test runner link. The
+[compile-time KLib evidence](evidence/2026-12-18-ios-klib-compiler-bytes.md)
+builds on the [original producer evidence](evidence/2026-12-12-local-klib-producers.md).
 
 The adopted Android Debug capture matched the selected resource JAR to its
 executed delegated task. The [paired Kotlin replay](evidence/2026-12-18-android-resource-jar-compiler-bytes.md)

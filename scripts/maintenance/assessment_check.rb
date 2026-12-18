@@ -33,6 +33,10 @@ module Maintenance
       MOBI_ANDROID_SDK_JAR_PATH MOBI_ANDROID_SDK_JAR_OUTPUT MOBI_OUTPUT_DIRECTORY_WORK MOBI_OUTPUT_DIRECTORY_EVIDENCE].freeze
 
     def command(name, argv)
+      if @native && @resource_jar_agent && AssessmentLocalKlibs::COMMANDS.include?(name)
+        return observe_local_klibs(name) { super }
+      end
+
       sdk = @env['ANDROID_SDK_ROOT']
       return super unless @native && sdk && AssessmentAndroidSDKPlatform::ANDROID_COMMANDS.include?(name)
 
@@ -62,6 +66,22 @@ module Maintenance
         ARCHIVE_READ_ENV.each { |key| @env.delete(key) }
         @env.merge!(prior)
       end
+    end
+
+    def observe_local_klibs(name)
+      keys = %w[JAVA_TOOL_OPTIONS MOBI_KLIB_WORK MOBI_KLIB_CACHE MOBI_KLIB_HOME MOBI_KLIB_EVIDENCE]
+      prior = @env.slice(*keys)
+      output = File.join(@control, 'ios-klibs', name)
+      FileUtils.mkdir_p(output, mode: 0o700)
+      @env.merge!('JAVA_TOOL_OPTIONS' => [prior['JAVA_TOOL_OPTIONS'], "-javaagent:#{@resource_jar_agent}"].compact.join(' '),
+        'MOBI_KLIB_WORK' => @work, 'MOBI_KLIB_CACHE' => @cache, 'MOBI_KLIB_HOME' => @env.fetch('HOME'), 'MOBI_KLIB_EVIDENCE' => output)
+      start_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
+      text = yield
+      (@klib_command_windows ||= {})[name] = { 'start_ns' => start_ns, 'end_ns' => Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond) }
+      text
+    ensure
+      keys.each { |key| @env.delete(key) }
+      @env.merge!(prior)
     end
 
     def classify_command(name, text, code)
@@ -174,6 +194,8 @@ module Maintenance
       classpaths['android_sdk_jar_reads'] = sdk_reads if sdk_reads
       output_snapshots = AssessmentAndroidOutputs.capture(@resource_jar_agent, @sdk_command_windows)
       classpaths['android_output_directory_snapshots'] = output_snapshots if output_snapshots
+      klib_snapshots = AssessmentLocalKlibs.capture(File.join(@control, 'ios-klibs'), @klib_command_windows)
+      classpaths['ios_local_klib_snapshots'] = klib_snapshots if klib_snapshots
       write_evidence('compiler-classpaths', classpaths)
       { 'state' => 'collected', 'compiler_version' => versions.first, 'toolchain_version' => @version,
         'effective_settings' => settings, 'effective_settings_sha256' => Maintenance.digest(settings),

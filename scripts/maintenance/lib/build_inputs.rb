@@ -17,9 +17,7 @@ module Maintenance
       end
     end
 
-    def self.capture(work, cache, home, control, compiler_version: '2.4.10', extra_roots: {})
-      raise Failure, 'Unsupported additional build-input root' unless (extra_roots.keys - ['{sdk}']).empty?
-      roots = { '{work}' => work, '{cache}' => cache, '{home}' => home }.merge(extra_roots)
+    def self.compiler_traces(work, roots)
       normalize = lambda do |value|
         case value
         when String
@@ -31,11 +29,19 @@ module Maintenance
       end
       files = Dir.glob(File.join(work, 'build', '**', 'kotlin_cli_traces.jsonl')).sort
       raise Failure, 'Missing compiler telemetry producer' if files.empty?
-      traces = files.map do |path|
+      files.map do |path|
         safe_file!(path, work)
         { 'source' => path.delete_prefix(work + '/'), 'raw_sha256' => Maintenance.file_sha(path),
           'payloads' => File.readlines(path).reject { |line| line.strip.empty? }.map { |line| normalize.call(JSON.parse(line)) } }
       end
+    rescue JSON::ParserError
+      raise Failure, 'Malformed build input producer output'
+    end
+
+    def self.capture(work, cache, home, control, compiler_version: '2.4.10', extra_roots: {})
+      raise Failure, 'Unsupported additional build-input root' unless (extra_roots.keys - ['{sdk}']).empty?
+      roots = { '{work}' => work, '{cache}' => cache, '{home}' => home }.merge(extra_roots)
+      traces = compiler_traces(work, roots)
       inputs = {}
       invocations(traces, compiler_version: compiler_version).each do |entry|
         entry.fetch('plugins').each do |token|

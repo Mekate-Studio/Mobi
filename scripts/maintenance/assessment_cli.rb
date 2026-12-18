@@ -366,6 +366,17 @@ module Maintenance
           end
           lines << "- Android SDK compiler input binding: #{bindings.join(', ')}."
         end
+        klib_coverage = %w[baseline candidate].filter_map do |phase|
+          coverage = row.dig('stages', 'security', 'advisories', phase, 'compiler_library_ownership', 'coverage')
+          selected = coverage&.fetch('local_klib_producer_observations', 0).to_i
+          next unless selected.positive?
+
+          verified = coverage.fetch('local_klib_snapshot_matches', 0)
+          consumers = coverage.fetch('local_klib_snapshot_consumer_pairs', 0)
+          links = coverage.fetch('local_klib_simulator_test_link_pairs', 0)
+          "#{phase} #{verified}/#{selected} KLib snapshots across #{consumers} consumer pairs (#{links} in the simulator test link)"
+        end
+        lines << "- Local iOS simulator KLibs: #{klib_coverage.join(', ')}." if klib_coverage.any?
         directory_coverage = %w[baseline candidate].filter_map do |phase|
           coverage = row.dig('stages', 'security', 'advisories', phase, 'compiler_library_ownership', 'coverage')
           selected = coverage&.fetch('android_output_directory_producer_observations', 0).to_i
