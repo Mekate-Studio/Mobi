@@ -95,6 +95,11 @@ simulator inputs, including the test runner link. The
 [compile-time KLib evidence](evidence/2026-12-18-ios-klib-compiler-bytes.md)
 builds on the [original producer evidence](evidence/2026-12-12-local-klib-producers.md).
 
+The simulator Debug assessment also binds the explicit KLib and bridge inputs
+to the Swift export archive that Apple’s linker selects for the app. A warm
+build must validate the archive receipt before reuse. See the
+[Swift export archive evidence](evidence/2026-12-18-swift-export-app-archive.md).
+
 The adopted Android Debug capture matched the selected resource JAR to its
 executed delegated task. The [paired Kotlin replay](evidence/2026-12-18-android-resource-jar-compiler-bytes.md)
 then matched the bytes parsed during app compilation in both phases. See the
