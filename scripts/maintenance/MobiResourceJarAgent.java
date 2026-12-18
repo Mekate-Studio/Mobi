@@ -34,6 +34,13 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
     private static final ClassDesc READER = ClassDesc.of("mobi.maintenance.MobiResourceJarRead");
     private static final ClassDesc DIRECTORIES = ClassDesc.of("mobi.maintenance.MobiOutputDirectoryRead");
 
+    // Identical class bodies in the reviewed Kotlin/Native RC and stable distributions.
+    private static final String NATIVE_MAIN = "org/jetbrains/kotlin/cli/bc/K2NativeKt";
+    private static final String NATIVE_MAIN_SHA = "95585c61b79ee2c4858dcc5c014ad05af6731335a8d9d9fa65b26e0e10a6912d";
+    private static final String NATIVE_ARGS = "org/jetbrains/kotlin/cli/common/arguments/PreprocessCommandLineArgumentsKt";
+    private static final String NATIVE_ARGS_SHA = "53108fb5d976214081aee6f66e00056d6727185b56d6382f26023c5d49ef9434";
+    private static final ClassDesc KLIBS = ClassDesc.of("mobi.maintenance.MobiLocalKlibRead");
+
     public static void premain(String unused, Instrumentation instrumentation) {
         instrumentation.addTransformer(new MobiResourceJarAgent());
     }
@@ -83,16 +90,69 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
         return matched[0] == 1 && file.verify(updated).isEmpty() ? updated : null;
     }
 
+    private static byte[] scopeNative(ClassFile file, byte[] bytes, boolean entry) {
+        int[] matched = {0};
+        var scoped = new CodeTransform() {
+            private Label start;
+
+            @Override
+            public void atStart(CodeBuilder code) {
+                matched[0]++;
+                if (entry) {
+                    code.invokestatic(KLIBS, "begin", MethodTypeDesc.ofDescriptor("()V"));
+                    start = code.newLabel();
+                    code.labelBinding(start);
+                }
+            }
+
+            @Override
+            public void atEnd(CodeBuilder code) {
+                if (entry) {
+                    Label end = code.newLabel();
+                    Label handler = code.newLabel();
+                    code.labelBinding(end).labelBinding(handler)
+                            .invokestatic(KLIBS, "aborted", MethodTypeDesc.ofDescriptor("()V")).athrow()
+                            .exceptionCatchAll(start, end, handler);
+                }
+            }
+
+            @Override
+            public void accept(CodeBuilder code, CodeElement element) {
+                if (element instanceof ReturnInstruction) {
+                    if (entry) {
+                        code.invokestatic(KLIBS, "finished", MethodTypeDesc.ofDescriptor("()V"));
+                    } else {
+                        // This compiler-owned function has already expanded the
+                        // Toolchain argfile. The parser receives the returned list.
+                        code.invokestatic(KLIBS, "supply", MethodTypeDesc.ofDescriptor("(Ljava/util/List;)Ljava/util/List;"));
+                    }
+                }
+                code.with(element);
+            }
+        };
+        byte[] updated = file.transformClass(file.parse(bytes), ClassTransform.transformingMethods(
+                method -> entry ? method.methodName().equalsString("main") && method.methodType().equalsString("([Ljava/lang/String;)V") :
+                        method.methodName().equalsString("preprocessCommandLineArguments") &&
+                        method.methodType().equalsString("(Ljava/util/List;Lkotlin/Lazy;)Ljava/util/List;"),
+                MethodTransform.transformingCode(scoped)));
+        return matched[0] == 1 && file.verify(updated).isEmpty() ? updated : null;
+    }
+
     @Override
     public byte[] transform(ClassLoader loader, String name, Class<?> previous, ProtectionDomain origin, byte[] bytes) {
         boolean cache = CACHE.equals(name);
         boolean compiler = JVM_COMPILER.equals(name);
-        if ((!compiler && !cache && !HANDLER.equals(name)) || loader == null || previous != null) return null;
+        boolean nativeMain = NATIVE_MAIN.equals(name);
+        boolean nativeArgs = NATIVE_ARGS.equals(name);
+        if ((!compiler && !cache && !nativeMain && !nativeArgs && !HANDLER.equals(name)) || loader == null || previous != null) return null;
+        if ((nativeMain || nativeArgs) && System.getenv("MOBI_KLIB_EVIDENCE") == null) return null;
         try {
             String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-            String expected = compiler ? JVM_COMPILER_SHA : cache ? CACHE_SHA : HANDLER_SHA;
+            String expected = (nativeMain || nativeArgs) ? (nativeMain ? NATIVE_MAIN_SHA : NATIVE_ARGS_SHA)
+                    : (compiler ? JVM_COMPILER_SHA : cache ? CACHE_SHA : HANDLER_SHA);
             if (!digest.equals(expected)) return null;
             var file = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(ClassHierarchyResolver.ofResourceParsing(loader).cached()));
+            if (nativeMain || nativeArgs) return scopeNative(file, bytes, nativeMain);
             if (compiler) return scopeCompiler(file, bytes);
             int[] rewritten = {0, 0, 0};
             var loaderHooks = MethodTransform.transformingCode((code, element) -> {

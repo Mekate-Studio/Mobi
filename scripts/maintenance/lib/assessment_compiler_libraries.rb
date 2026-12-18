@@ -414,13 +414,17 @@ module Maintenance
         gaps << state unless state == 'published_library_archive_bytes_match'
         archive.merge('published_components' => components, 'publication_state' => state)
       end
-      directory_snapshots = bindings.filter_map { |binding| binding.dig('producer', 'compiler_input_snapshots') }
+      snapshots = bindings.filter_map { |binding| binding.dig('producer', 'compiler_input_snapshots') }
+      klib_snapshots, directory_snapshots = snapshots.partition { |snapshot| snapshot['state'] == 'compiler_klib_bytes_matched' }
       result = { 'state' => 'incomplete', 'scope' => 'explicit_input_publication_correspondence_not_resolver_graph_or_shading',
         'requirements_sha256' => Maintenance.digest(spec), 'capture_sha256' => spec.fetch('capture_sha256'),
         'invocations' => spec.fetch('invocations'), 'bindings' => bindings, 'archives' => archives,
         'references' => relevant,
         'gaps' => gaps.uniq.sort, 'coverage' => { 'inputs' => bindings.size, 'publication_leads' => bindings.count { |row| row['lead'] },
           'local_klib_producer_observations' => bindings.count { |row| row['state'] == 'selected_local_klib_producer_observed' },
+          'local_klib_snapshot_matches' => klib_snapshots.size,
+          'local_klib_snapshot_consumer_pairs' => klib_snapshots.sum { |snapshot| snapshot.fetch('consumers').size },
+          'local_klib_simulator_test_link_pairs' => klib_snapshots.sum { |snapshot| snapshot.fetch('consumers').count { |consumer| consumer['operation'] == 'simulator_test_link' } },
           'android_resource_task_observations' => bindings.count { |row| row['state'] == 'selected_android_resource_task_output_observed' },
           'android_output_directory_producer_observations' => bindings.count { |row| row['state'] == 'selected_android_output_directory_producer_observed' },
           'android_output_directory_snapshot_matches' => directory_snapshots.size,

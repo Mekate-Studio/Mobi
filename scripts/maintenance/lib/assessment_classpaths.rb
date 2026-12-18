@@ -4,6 +4,7 @@ require_relative 'assessment_ownership'
 require_relative 'assessment_android_outputs'
 require_relative 'assessment_android_sdk_platform'
 require_relative 'assessment_android_resource_jar'
+require_relative 'assessment_local_klibs'
 
 module Maintenance
   module AssessmentClasspaths
@@ -329,6 +330,7 @@ module Maintenance
       raise Failure, 'compiler_classpath_text_limit' if JSON.generate(owners).bytesize > MAX_TEXT
       _scopes, index = AssessmentOwnership.references(owners)
       local = traces ? local_klib_producers(owners, capture, traces) : {}
+      klib_snapshots = traces ? AssessmentLocalKlibs.compiler_snapshots(capture, traces, local, owners.fetch('compiler_version')) : {}
       android_outputs = traces ? AssessmentAndroidOutputs.producers(calls, traces) : {}
       android_snapshots = traces ? AssessmentAndroidOutputs.compiler_snapshots(capture, traces, android_outputs) : {}
       gaps = calls.flat_map { |call| call.fetch('input_gaps') } + Array(capture['gaps'])
@@ -339,6 +341,7 @@ module Maintenance
         row
       end
       bindings = inputs.sort.map do |path, input|
+        gaps << 'local_klib_compile_time_bytes_unproven' if local_klib_path?(path) && !klib_snapshots.key?(path)
         unless input['state'] == 'fingerprinted'
           gaps.concat(input.fetch('gaps')); next charge.call({ 'path' => path, 'state' => 'incomplete' })
         end
@@ -355,8 +358,9 @@ module Maintenance
             resource = resource.merge('compiler_read' => read) if read
             charge.call({ 'path' => path, 'identity' => id, 'state' => 'selected_android_resource_task_output_observed', 'producer' => resource })
           elsif local.key?(path)
-            gaps << 'local_klib_compile_time_bytes_unproven'
-            charge.call({ 'path' => path, 'identity' => id, 'state' => 'selected_local_klib_producer_observed', 'producer' => local.fetch(path) })
+            producer = local.fetch(path)
+            producer = producer.merge('compiler_input_snapshots' => klib_snapshots.fetch(path)) if klib_snapshots.key?(path)
+            charge.call({ 'path' => path, 'identity' => id, 'state' => 'selected_local_klib_producer_observed', 'producer' => producer })
           elsif AssessmentAndroidSDKPlatform.selected_compiler_input?(path, calls)
             binding = { 'path' => path, 'identity' => id, 'state' => AssessmentAndroidSDKPlatform::SELECTED_INPUT }
             sdk_reads = traces && AssessmentAndroidSDKPlatform.compiler_reads(capture, traces, id)

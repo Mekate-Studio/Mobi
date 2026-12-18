@@ -335,6 +335,59 @@ module CompilerClasspathsTest
     data
   end
 
+  test('local KLib snapshots bind exact selections through the simulator test link') do
+    fixture do |roots|
+      artifact = File.join(roots.fetch('{work}'), LOCAL_KLIB.delete_prefix('{work}/'))
+      FileUtils.mkdir_p(File.dirname(artifact))
+      File.binwrite(artifact, 'packed test KLib')
+      raw = local_trace(['-produce=library', '-output=' + LOCAL_KLIB], name: 'shared-core', span: 'a' * 16, start_ns: '10', end_ns: '20')
+      raw.first['source'] = 'build/logs/amper_2026-12-18_14-00-00_59-58_build/telemetry/kotlin_cli_traces.jsonl'
+      consumer = local_trace(['-produce=program', '-generate-test-runner', '-library=' + LOCAL_KLIB, '-Xinclude=' + LOCAL_KLIB],
+        name: 'consumer', span: 'b' * 16, start_ns: '21', end_ns: '30')
+      spans(raw) << spans(consumer).first
+      spans(raw).each do |span|
+        span['attributes'].find { |attribute| attribute['key'] == 'version' }['value']['stringValue'] = '2.5.0'
+      end
+      owners = local_capture(raw, roots, version: '2.5.0')
+      capture = owners.fetch('compiler_classpaths')
+      identity = capture.dig('inputs', LOCAL_KLIB, 'identity')
+      args = Maintenance::BuildInputs.invocations(raw, compiler_version: '2.5.0', include_arguments: true).last.fetch('arguments')
+      digest = Digest::SHA256.hexdigest(args.join("\0") + "\0")
+      dir = File.join(roots.fetch('{cache}'), 'ios-test')
+      FileUtils.mkdir_p(dir)
+      lines = [[59, 22, 29, digest], [3, *identity.values_at('sha256', 'bytes')], [4, *identity.values_at('sha256', 'bytes')]]
+      File.write(File.join(dir, 'compiler-60.tsv'), lines.map { |row| row.join("\t") + "\n" }.join)
+      capture['ios_local_klib_snapshots'] = Maintenance::AssessmentLocalKlibs.capture(roots.fetch('{cache}'),
+        { 'ios-test' => { 'start_ns' => 1, 'end_ns' => 40 } })
+      result = MOD.analyze(owners, [], traces: raw)
+      proof = result['bindings'].first.dig('producer', 'compiler_input_snapshots')
+      assert(proof['state'] == 'compiler_klib_bytes_matched' && proof['identity'] == identity)
+      assert(proof['consumers'].map { |row| row.values_at('operation', 'role') } == [%w[simulator_test_link library], %w[simulator_test_link include]])
+      assert(!result['gaps'].include?('local_klib_compile_time_bytes_unproven') && !result['selected_classpath_proven'])
+      spec = Maintenance::AssessmentCompilerLibraries.requirements({ 'owner_inputs' => owners, 'archives' => [] }, classpaths: result)
+      coverage = Maintenance::AssessmentCompilerLibraries.bind(spec, []).fetch('coverage')
+      assert(coverage.values_at('local_klib_snapshot_matches', 'local_klib_snapshot_consumer_pairs', 'local_klib_simulator_test_link_pairs') == [1, 2, 2])
+      assert(coverage.values_at('android_output_directory_snapshot_matches', 'publication_leads', 'verified_inputs') == [0, 0, 0])
+
+      [
+        ->(rows) { rows.clear },
+        ->(rows) { rows.first['parent_pid'] += 1 },
+        ->(rows) { rows.first['end_ns'] = 35 },
+        ->(rows) { rows.first['arguments_sha256'] = 'd' * 64 },
+        ->(rows) { rows.first['inputs'].pop },
+        ->(rows) { rows.first['inputs'].last['argument_index'] = 3 },
+        ->(rows) { rows.first['inputs'].last['sha256'] = 'f' * 64 },
+        ->(rows) { rows << rows.first }
+      ].each do |mutate|
+        copy = Marshal.load(Marshal.dump(owners))
+        mutate.call(copy.dig('compiler_classpaths', 'ios_local_klib_snapshots', 'ios-test', 'events'))
+        refused = MOD.analyze(copy, [], traces: raw)
+        assert(refused['bindings'].first.dig('producer', 'compiler_input_snapshots').nil?)
+        assert(refused['gaps'].include?('local_klib_compile_time_bytes_unproven'))
+      end
+    end
+  end
+
   def self.local_capture(raw, roots, version: '2.4.10')
     config = settings('shared-core').merge(settings('consumer'))
     config.each_value { |fragments| fragments.each_value { |fragment| fragment.fetch('kotlin')['version'] = version } }
