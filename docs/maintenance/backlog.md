@@ -44,6 +44,22 @@ locally before requesting approval; do not publish investigation PRs. Merge
 remains the maintainer's decision. No manual release assessment is authorized
 while the existing automation prerequisite remains incomplete.
 
+## Deferred CI optimization for assessment tooling
+
+Extend the existing Ubuntu assessment-contract route for maintenance-only
+changes to evidence collection, replay, and reporting. Evaluate a separate
+maintenance workflow if it simplifies the required PR gate. In either design,
+assessment-only PRs should satisfy that gate without Android or iOS app builds.
+Mixed changes and changes to app, build, or delivery behavior keep their
+app-specific Mobile CI checks. The full paired adoption assessment and any
+native evidence checks still run locally before approval.
+
+Use assessment-only and mixed-change fixtures to prove the routing and gate
+behavior. Measure the hosted jobs and queue delay saved. Keep the workflow thin
+and reuse the repository's contract scripts. [PR #209](https://github.com/Mekate-Studio/Mobi/pull/209)
+passed its local archive verification while macOS runner capacity blocked the
+hosted Android and shared tests.
+
 ## Ordered increments
 
 1. **Complete in [PR #136](https://github.com/Mekate-Studio/Mobi/pull/136):**
