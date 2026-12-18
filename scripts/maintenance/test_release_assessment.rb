@@ -2683,6 +2683,67 @@ module ReleaseAssessmentTest
     end
   end
 
+  test('archive proof reuse preserves fresh publisher receipts across scoped passes and refuses changed bytes') do
+    security = Maintenance::AssessmentSecurity
+    cache_class = Maintenance::AssessmentArchiveJarCache
+    policy = 'c' * 64
+    run = 'a' * 32
+    native = 'b' * 32
+    Dir.mktmpdir do |root|
+      root = File.realpath(root)
+      retained = File.join(root, '.maintenance', 'release-assessments', run)
+      store = File.join(root, '.maintenance', 'archive-jar-fallback')
+      FileUtils.mkdir_p(retained)
+      packet = { 'schema' => 1, 'kind' => 'local_release_assessment', 'run_id' => run, 'policy_sha256' => policy,
+        'adoption_authorized' => false, 'retirement_authorized' => false, 'pr_creation_authorized' => false,
+        'assessments' => [{ 'assessment_started' => true, 'stages' => { 'qualification' => { 'state' => 'complete', 'run_id' => native } } }] }
+      packet['packet_sha256'] = Maintenance.digest(packet)
+      Maintenance::RunStore.atomic(File.join(retained, 'report.json'), packet)
+      cache = cache_class.new(root, policy_sha256: policy, max_age_seconds: 3600)
+      values = %w[one two].map do |name|
+        body = "archive #{name}"
+        folder = "priority-#{name}"
+        output = File.join(store, folder)
+        FileUtils.mkdir_p(output)
+        claim = checksum_claim('a', name).merge('build_selected' => true,
+          'identity' => { 'sha256' => Digest::SHA256.hexdigest(body), 'bytes' => body.bytesize })
+        http = Maintenance::AssessmentHTTP.new(output, transport: lambda do |url|
+          raise Maintenance::Failure, 'provider_http_404' if url.end_with?('.sha256')
+
+          body
+        end)
+        result = security.paired_archive_references(http, { 'baseline' => [claim], 'candidate' => [claim] })
+        proof = { 'scope' => 'paired_build_selected_archive_priority_replay', 'retained_packet_sha256' => packet.fetch('packet_sha256'),
+          'native_run_id' => native, 'provider_receipts' => http.receipts, 'provider_failures' => http.failures,
+          'provider_requests' => http.requests, 'network_requests' => http.requests, 'charged_bytes' => http.charged_bytes,
+          'phases' => result.transform_values { |phase| phase.fetch('references') } }
+        proof['sha256'] = Maintenance.digest(proof)
+        Maintenance::RunStore.atomic(File.join(output, 'result.json'), proof)
+        reference = { 'run_id' => run, 'directory' => folder, 'proof_sha256' => proof.fetch('sha256') }
+        cache.remember(reference)
+        [claim, output, proof, reference]
+      end
+
+      claims = values.map(&:first)
+      offline = Maintenance::AssessmentHTTP.new(root, transport: ->(*) { raise 'unexpected archive transfer' })
+      replay = security.paired_archive_references(offline, { 'baseline' => claims, 'candidate' => claims }, acquire: false, archive_cache: cache)
+      assert(offline.requests.zero? && offline.charged_bytes.zero? && replay.values.all? { |phase| phase['retained_archive_publications'] == 2 })
+      assert(replay.values.all? { |phase| phase['references'].all? { |row| row['source'] == 'retained_archive_jar_fallback' && row.key?('retrieved_at') } })
+      assert(cache.load(now: Time.now.utc + 3601).empty?)
+      mismatched = claims.first.merge('identity' => claims.first.fetch('identity').merge('sha256' => 'd' * 64))
+      replay = security.paired_archive_references(offline, { 'baseline' => claims, 'candidate' => [mismatched, claims.last] }, acquire: false, archive_cache: cache)
+      assert(replay.values.all? { |phase| phase['retained_archive_publications'] == 1 })
+      claim, output, proof, ref = values.first
+      offline_proof = proof.merge('network_requests' => 0)
+      offline_proof['sha256'] = Maintenance.digest(offline_proof.reject { |key, _| key == 'sha256' })
+      Maintenance::RunStore.atomic(File.join(output, 'result.json'), offline_proof)
+      assert(cache.load(ref.merge('proof_sha256' => offline_proof.fetch('sha256'))).empty?)
+      Maintenance::RunStore.atomic(File.join(output, 'result.json'), proof)
+      File.binwrite(File.join(output, claim.dig('identity', 'sha256') + '.body'), 'changed')
+      assert(cache.load.size == 1 && cache.load(ref).empty?)
+    end
+  end
+
   test('published checksum references distinguish matched, changed and unavailable archive bytes') do
     component = { 'group' => 'example', 'name' => 'api', 'version' => '1.0.0' }
     claim = { 'component' => component, 'identity' => { 'sha256' => 'a' * 64, 'bytes' => 100 } }
