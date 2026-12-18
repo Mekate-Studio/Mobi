@@ -5,6 +5,7 @@ require 'fileutils'
 require 'json'
 require 'open3'
 require 'tmpdir'
+require_relative 'swift_export_archive_evidence'
 
 # IOS-10: Toolchain still owns KLib compilation and resolution. This small
 # producer supplies the missing export, native bridge and Swift module steps.
@@ -112,6 +113,11 @@ module MobiSwiftExport
       stamp = File.join(@output, 'native-cache.json')
       sdk = command('native-sdk', ['/usr/bin/xcrun', '--sdk', @platform, '--show-sdk-build-version']).strip
       files = inputs.map { |m| m.fetch('path') } + @modules.select { |m| m.fetch('kind') == 'bridge' }.map { |m| m.fetch('kotlin') }
+      if ENV['MOBI_SWIFT_ARCHIVE_EVIDENCE'] == '1' && @platform == 'iphonesimulator' && @configuration == 'Debug'
+        return ArchiveEvidence.build(args, files: files, native: @native, version: @compiler_version, sdk: sdk,
+          roots: [File.realpath(@root), File.realpath(@cache)], output: @output) { |actual| command('native', actual) }
+      end
+
       signature = Digest::SHA256.hexdigest(JSON.generate([args, sdk, files.map { |p| [p, Digest::SHA256.file(p).hexdigest] }]))
       cached = File.file?(stamp) ? JSON.parse(File.read(stamp)) : {}
       if cached['signature'] == signature && File.file?(archive) && cached['archive_sha256'] == Digest::SHA256.file(archive).hexdigest

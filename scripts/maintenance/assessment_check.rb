@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'kotlin_check'
+require_relative '../ios/swift_export_archive_evidence'
 require_relative 'lib/build_inputs'
 require_relative 'lib/assessment_ownership'
 require_relative 'lib/assessment_classpaths'
@@ -33,7 +34,7 @@ module Maintenance
       MOBI_ANDROID_SDK_JAR_PATH MOBI_ANDROID_SDK_JAR_OUTPUT MOBI_OUTPUT_DIRECTORY_WORK MOBI_OUTPUT_DIRECTORY_EVIDENCE].freeze
 
     def command(name, argv)
-      if @native && @resource_jar_agent && AssessmentLocalKlibs::COMMANDS.include?(name)
+      if @native && AssessmentLocalKlibs::COMMANDS.include?(name)
         return observe_local_klibs(name) { super }
       end
 
@@ -69,15 +70,19 @@ module Maintenance
     end
 
     def observe_local_klibs(name)
-      keys = %w[JAVA_TOOL_OPTIONS MOBI_KLIB_WORK MOBI_KLIB_CACHE MOBI_KLIB_HOME MOBI_KLIB_EVIDENCE]
+      keys = %w[JAVA_TOOL_OPTIONS MOBI_KLIB_WORK MOBI_KLIB_CACHE MOBI_KLIB_HOME MOBI_KLIB_EVIDENCE MOBI_SWIFT_ARCHIVE_EVIDENCE]
       prior = @env.slice(*keys)
-      output = File.join(@control, 'ios-klibs', name)
-      FileUtils.mkdir_p(output, mode: 0o700)
-      @env.merge!('JAVA_TOOL_OPTIONS' => [prior['JAVA_TOOL_OPTIONS'], "-javaagent:#{@resource_jar_agent}"].compact.join(' '),
-        'MOBI_KLIB_WORK' => @work, 'MOBI_KLIB_CACHE' => @cache, 'MOBI_KLIB_HOME' => @env.fetch('HOME'), 'MOBI_KLIB_EVIDENCE' => output)
+      @env['MOBI_SWIFT_ARCHIVE_EVIDENCE'] = '1'
+      if @resource_jar_agent
+        output = File.join(@control, 'ios-klibs', name)
+        FileUtils.mkdir_p(output, mode: 0o700)
+        @env.merge!('JAVA_TOOL_OPTIONS' => [prior['JAVA_TOOL_OPTIONS'], "-javaagent:#{@resource_jar_agent}"].compact.join(' '),
+          'MOBI_KLIB_WORK' => @work, 'MOBI_KLIB_CACHE' => @cache, 'MOBI_KLIB_HOME' => @env.fetch('HOME'), 'MOBI_KLIB_EVIDENCE' => output)
+      end
       start_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
       text = yield
       (@klib_command_windows ||= {})[name] = { 'start_ns' => start_ns, 'end_ns' => Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond) }
+      (@swift_archive_links ||= {})[name] = MobiSwiftExport::ArchiveEvidence.linked_archive(@work, name, start_ns)
       text
     ensure
       keys.each { |key| @env.delete(key) }
@@ -196,6 +201,14 @@ module Maintenance
       classpaths['android_output_directory_snapshots'] = output_snapshots if output_snapshots
       klib_snapshots = AssessmentLocalKlibs.capture(File.join(@control, 'ios-klibs'), @klib_command_windows)
       classpaths['ios_local_klib_snapshots'] = klib_snapshots if klib_snapshots
+      if @swift_archive_links
+        classpaths['swift_export_archive_links'] = @swift_archive_links
+        complete_archive_links = @swift_archive_links.keys.sort == AssessmentLocalKlibs::COMMANDS.sort &&
+          @swift_archive_links.values.all? { |row| row['state'] == 'app_linked_archive_bytes_matched' && row['kotlin'] == versions.first }
+        unless complete_archive_links
+          classpaths['gaps'] = Array(classpaths['gaps']) | ['swift_export_app_archive_bytes_unproven']
+        end
+      end
       write_evidence('compiler-classpaths', classpaths)
       { 'state' => 'collected', 'compiler_version' => versions.first, 'toolchain_version' => @version,
         'effective_settings' => settings, 'effective_settings_sha256' => Maintenance.digest(settings),
