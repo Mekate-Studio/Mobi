@@ -359,7 +359,10 @@ module Maintenance
             publisher = libraries&.dig('coverage', 'android_sdk_platform_publisher_matches') == 1 ? 'matched' : 'unproven'
             span_count = libraries&.dig('coverage', 'android_sdk_platform_window_spans').to_i
             windows = span_count.positive? ? "#{span_count} spans enclosed" : 'unproven'
-            "#{phase} #{publisher}, command-window coverage #{windows}"
+            exact_reads = libraries&.dig('coverage', 'android_sdk_platform_compiler_read_spans')
+            selected_spans = libraries&.dig('coverage', 'android_sdk_platform_selected_spans')
+            reads = exact_reads && selected_spans ? ", exact compiler reads #{exact_reads}/#{selected_spans}" : ''
+            "#{phase} #{publisher}, command-window coverage #{windows}#{reads}"
           end
           lines << "- Android SDK compiler input binding: #{bindings.join(', ')}."
         end

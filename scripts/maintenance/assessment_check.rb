@@ -29,17 +29,23 @@ module Maintenance
       end
     end
 
+    ARCHIVE_READ_ENV = %w[KOTLIN_CLI_JAVA_OPTIONS MOBI_RESOURCE_JAR_PATH MOBI_RESOURCE_JAR_OUTPUT
+      MOBI_ANDROID_SDK_JAR_PATH MOBI_ANDROID_SDK_JAR_OUTPUT].freeze
+
     def command(name, argv)
       sdk = @env['ANDROID_SDK_ROOT']
       return super unless @native && sdk && AssessmentAndroidSDKPlatform::ANDROID_COMMANDS.include?(name)
 
       if @resource_jar_agent
         output = File.join(File.dirname(@resource_jar_agent), name)
-        FileUtils.mkdir_p(output, mode: 0o700)
-        prior = @env.slice('KOTLIN_CLI_JAVA_OPTIONS', 'MOBI_RESOURCE_JAR_PATH', 'MOBI_RESOURCE_JAR_OUTPUT')
+        sdk_output = File.join(File.dirname(@resource_jar_agent), 'sdk-' + name)
+        FileUtils.mkdir_p([output, sdk_output], mode: 0o700)
+        prior = @env.slice(*ARCHIVE_READ_ENV)
         @env['KOTLIN_CLI_JAVA_OPTIONS'] = [prior['KOTLIN_CLI_JAVA_OPTIONS'], "-javaagent:#{@resource_jar_agent}"].compact.join(' ')
         @env['MOBI_RESOURCE_JAR_PATH'] = File.join(@work, AssessmentClasspaths::ANDROID_RESOURCE_JAR.delete_prefix('{work}/'))
         @env['MOBI_RESOURCE_JAR_OUTPUT'] = output
+        @env['MOBI_ANDROID_SDK_JAR_PATH'] = File.join(sdk, AssessmentAndroidSDKPlatform::SELECTED_JAR.delete_prefix('{sdk}/'))
+        @env['MOBI_ANDROID_SDK_JAR_OUTPUT'] = sdk_output
       end
       before = AssessmentAndroidSDKPlatform.command_sample(sdk)
       start_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
@@ -50,7 +56,7 @@ module Maintenance
       text
     ensure
       if prior
-        %w[KOTLIN_CLI_JAVA_OPTIONS MOBI_RESOURCE_JAR_PATH MOBI_RESOURCE_JAR_OUTPUT].each { |key| @env.delete(key) }
+        ARCHIVE_READ_ENV.each { |key| @env.delete(key) }
         @env.merge!(prior)
       end
     end
@@ -161,6 +167,8 @@ module Maintenance
         @sdk_command_windows, compiler_version: versions.first)
       resource_reads = AssessmentAndroidResourceJar.capture(@resource_jar_agent, @sdk_command_windows)
       classpaths['android_resource_jar_reads'] = resource_reads if resource_reads
+      sdk_reads = AssessmentAndroidResourceJar.capture(@resource_jar_agent, @sdk_command_windows, sdk: true)
+      classpaths['android_sdk_jar_reads'] = sdk_reads if sdk_reads
       write_evidence('compiler-classpaths', classpaths)
       { 'state' => 'collected', 'compiler_version' => versions.first, 'toolchain_version' => @version,
         'effective_settings' => settings, 'effective_settings_sha256' => Maintenance.digest(settings),

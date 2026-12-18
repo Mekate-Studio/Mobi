@@ -106,17 +106,19 @@ fingerprints and invocation-time byte limits remain explicit. See the
 The selected Android 37.0 SDK JAR and platform properties matched Google's
 published revision 2 archive in both retained Kotlin phases. New assessment
 packets collect the same proof with phase attribution under their existing
-provider budget. Wider SDK, invocation-time byte and security coverage remain
-open. The compiler report records the publisher match separately from Maven
-coverage. See the
+provider budget. The compiler report records the publisher match separately
+from Maven coverage. See the
 [SDK compiler input evidence](evidence/2026-12-13-sdk-compiler-input-binding.md).
 The owned Android jobs also sample the selected SDK JAR at their endpoints
 and check that every selected compiler span fits inside one command window.
-The report preserves the exact-read gap. See the
+The endpoint report counts the enclosed spans. See the
 [Android SDK command-window evidence](evidence/2026-12-13-sdk-command-windows.md).
 A bounded JFR probe observed SDK file reads, with no complete Kotlin caller
-stacks or payload digests. The exact-read gap remains open. See the
+stacks or payload digests. See the
 [SDK file-read feasibility evidence](evidence/2026-12-13-sdk-file-read-feasibility.md).
+The [paired SDK compiler-read evidence](evidence/2026-12-18-android-sdk-compiler-bytes.md)
+matched the published archive bytes in all 11 selected Kotlin invocations in
+each phase, including cached index lookups bound to their originating read.
 
 ## MNT-03
 

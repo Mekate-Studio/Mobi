@@ -242,6 +242,59 @@ module AndroidSDKPlatformTest
     stable
   end
 
+  def compiler_read_controls(root)
+    sdk = File.join(root, 'sdk-concurrent')
+    path = File.join(sdk, VERIFY::PLATFORM, 'android.jar')
+    FileUtils.mkdir_p(File.dirname(path))
+    File.binwrite(path, JAR)
+    spans = %w[1 2].map do |id|
+      span = BuildInputsTest.span('android-app', 'android').merge('spanId' => id * 16, 'traceId' => '3' * 32,
+        'startTimeUnixNano' => '150', 'endTimeUnixNano' => '175')
+      span.fetch('attributes').find { |a| a['key'] == 'compiler-version' }['value'] = { 'stringValue' => '2.5.0' }
+      args = span.fetch('attributes').find { |attribute| attribute['key'] == 'compiler-args' }
+      compiler_module = id == '1' ? 'android-app' : 'android-app_test'
+      args.dig('value', 'arrayValue', 'values').concat(['-classpath', VERIFY::SELECTED_JAR, "-module-name=#{compiler_module}"].map { |arg| { 'stringValue' => arg } })
+      span
+    end
+    traces = [{ 'source' => 'build/logs/amper_2026-12-18_09-00-00_59-58_test/telemetry/kotlin_cli_traces.jsonl', 'raw_sha256' => 'c' * 64,
+      'payloads' => [{ 'resourceSpans' => [{ 'scopeSpans' => [{ 'spans' => spans }] }] }] }]
+    capture = Maintenance::AssessmentClasspaths.capture(traces, { 'android-app' => { 'settings@android' => {} } },
+      { '{sdk}' => sdk }, compiler_version: '2.5.0')
+    identity = capture.dig('inputs', VERIFY::SELECTED_JAR, 'identity')
+    event = identity.slice('sha256', 'bytes').merge('pid' => 59, 'sequence' => 0,
+      'compiler_module' => 'android-app', 'type' => 'index', 'time_ns' => 160)
+    events = [event, event.merge('compiler_module' => 'android-app_test', 'sequence' => 1, 'time_ns' => 161),
+      event.merge('type' => 'entry', 'sequence' => 2, 'time_ns' => 162)]
+    capture['android_sdk_jar_reads'] = {
+      'android-test' => { 'start_ns' => 100, 'end_ns' => 200, 'events' => events },
+      'android-build-debug' => { 'start_ns' => 300, 'end_ns' => 400, 'events' => [] }
+    }
+    proof = VERIFY.compiler_reads(capture, traces, identity)
+    assert(proof['state'] == 'compiler_archive_bytes_matched' && proof['selected_spans'] == 2 &&
+      proof['matched_spans'].map { |span| span.values_at('span_id', 'index_reads', 'entry_reads') } == [['1' * 16, 1, 1], ['2' * 16, 1, 0]],
+      'overlapping compiler spans lost exact receipt attribution')
+
+    [
+      { 'pid' => 60 }, { 'compiler_module' => 'different-module' },
+      { 'time_ns' => 176 }, { 'bytes' => identity.fetch('bytes') + 1 }, { 'sha256' => 'f' * 64 }
+    ].each do |change|
+      altered = Marshal.load(Marshal.dump(capture))
+      altered.dig('android_sdk_jar_reads', 'android-test', 'events').last.merge!(change)
+      assert(!VERIFY.compiler_reads(altered, traces, identity), 'mismatched SDK receipt earned credit')
+    end
+    events[1] = events[1].merge('type' => 'cached', 'origin_sequence' => 0)
+    cached = VERIFY.compiler_reads(capture, traces, identity)
+    assert(cached['state'] == 'compiler_archive_bytes_matched' && cached.fetch('matched_spans').last['cached_indexes'] == 1,
+      'an exact earlier SDK index did not bind the cached root')
+    events[1]['origin_sequence'] = 2
+    assert(!VERIFY.compiler_reads(capture, traces, identity), 'a later or unrelated read backed a cached SDK root')
+
+    events.pop
+    events.pop
+    partial = VERIFY.compiler_reads(capture, traces, identity)
+    assert(partial['state'] == 'incomplete' && partial['unmatched_span_ids'] == ['2' * 16], 'one SDK read masked a missing overlapping read')
+  end
+
   def compiler_binding_refusals(root, body, baseline_stability)
 
     specs = {}
@@ -257,6 +310,16 @@ module AndroidSDKPlatformTest
     assert(bound.dig('coverage', 'android_sdk_platform_publisher_matches') == 1 &&
       bound.dig('coverage', 'android_sdk_platform_window_spans') == 1 && bound['gaps'].include?(VERIFY::TIMING_GAP),
       'command window coverage lost the SDK match or claimed exact reads')
+    read = Marshal.load(Marshal.dump(unbound))
+    input = read.fetch('bindings').first
+    input['compiler_reads'] = { 'state' => 'compiler_archive_bytes_matched', 'identity' => input['identity'],
+      'selected_spans' => 1, 'matched_spans' => [{ 'span_id' => '1' * 16 }], 'unmatched_span_ids' => [] }
+    complete = LIBRARIES.with_android_sdk_proof(read, proof, phase: 'baseline')
+    assert(complete.dig('coverage', 'android_sdk_platform_compiler_read_spans') == 1 &&
+      !complete['gaps'].include?(VERIFY::TIMING_GAP), 'exact observed SDK bytes did not discharge their timing gap')
+    input['compiler_reads']['matched_spans'].first['span_id'] = '2' * 16
+    assert(LIBRARIES.with_android_sdk_proof(read, proof, phase: 'baseline')['gaps'].include?(VERIFY::TIMING_GAP),
+      'same SDK read count from unrelated spans discharged the timing gap')
     candidate = LIBRARIES.with_android_sdk_proof(LIBRARIES.bind(specs.fetch('candidate'), []), proof, phase: 'candidate')
     assert(candidate.dig('coverage', 'android_sdk_platform_publisher_matches') == 1 &&
       candidate.dig('coverage', 'android_sdk_platform_window_spans') == 0,
@@ -283,6 +346,7 @@ module AndroidSDKPlatformTest
     Dir.mktmpdir do |directory|
       root = File.realpath(directory)
       paired_security(root, body)
+      compiler_read_controls(root)
       compiler_binding_refusals(root, body, command_windows(root))
       refs = fixture(root)
       result, requests = verify(root, body)

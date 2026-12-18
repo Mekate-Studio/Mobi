@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'assessment_packet'
+require_relative 'assessment_android_resource_jar'
 require 'digest/sha1'
 require 'rexml/document'
 
@@ -119,6 +120,96 @@ module Maintenance
         invocation.values_at('producer', 'platform', 'input_gaps') == ['kotlin-compilation', 'android', []] &&
           refs.all? { |input| input['role'] == 'classpath' }
       end
+    end
+
+    def compiler_reads(capture, traces, identity)
+      return unless capture['traces_sha256'] == Maintenance.digest(traces) &&
+        identity['kind'] == 'file' && identity['bytes'].is_a?(Integer) &&
+        identity['bytes'].between?(1, JAR_LIMIT) && AssessmentPacket::SHA.match?(identity.fetch('sha256'))
+
+      calls = selected_calls(capture.fetch('invocations'))
+      versions = calls.map { |call| call.fetch('version') }.uniq
+      return unless versions.one? && AssessmentAndroidResourceJar::VERSIONS.include?(versions.first)
+
+      windows = capture['android_sdk_jar_reads']
+      return unless windows.is_a?(Hash) && windows.keys.sort == ANDROID_COMMANDS.sort && windows.values.all? do |window|
+        window.values_at('start_ns', 'end_ns').all?(Integer) && window['start_ns'].positive? && window['start_ns'] < window['end_ns'] &&
+          window['events'].is_a?(Array) && window['events'].size <= AssessmentAndroidResourceJar::SDK_EVENTS_PER_COMMAND
+      end
+
+      test, build = windows.values_at(*ANDROID_COMMANDS)
+      return unless test.fetch('end_ns') <= build.fetch('start_ns')
+
+      timed = BuildInputs.invocations(traces, compiler_version: versions.first, include_arguments: true, include_timing: true).group_by { |span| span.fetch('span_id') }
+      spans = calls.map { |call| read_span(call, timed.fetch(call.fetch('span_id'), []), windows) }
+      return if spans.any?(&:nil?) || spans.map { |span| span.fetch('span_id') }.uniq.size != calls.size
+
+      scopes = spans.group_by { |span| span.values_at('command', 'pid', 'compiler_module') }
+      return unless scopes.values.all?(&:one?)
+
+      events = windows.flat_map do |command, window|
+        rows = window.fetch('events')
+        return unless rows.group_by { |row| row.fetch('pid') }.values.all? do |process|
+          ordered = process.sort_by { |row| row.fetch('sequence') }
+          ordered.map { |row| row['sequence'] } == (0...ordered.size).to_a &&
+            ordered.map { |row| row.fetch('time_ns') }.each_cons(2).all? { |before, after| before <= after }
+        end
+        by_mapping = rows.to_h { |row| [row.values_at('pid', 'sequence'), row] }
+        rows.map do |row|
+          span = scopes.fetch([command, *row.values_at('pid', 'compiler_module')], []).first
+          return unless span && %w[index entry cached].include?(row['type']) && row['time_ns'].is_a?(Integer) &&
+            row['time_ns'].between?(span.fetch('start_ns'), span.fetch('end_ns')) &&
+            row.values_at('sha256', 'bytes') == identity.values_at('sha256', 'bytes')
+
+          if row['type'] == 'cached'
+            origin = by_mapping[[row.fetch('pid'), row.fetch('origin_sequence')]]
+            return unless origin && origin['type'] == 'index' && origin['compiler_module'] != row['compiler_module'] &&
+              origin.fetch('sequence') < row.fetch('sequence') && origin['time_ns'] <= row['time_ns']
+          end
+          row.merge('span_id' => span.fetch('span_id'))
+        end
+      end
+      by_span = events.group_by { |row| row.fetch('span_id') }
+      matched = spans.filter_map do |span|
+        rows = by_span.fetch(span.fetch('span_id'), []).sort_by { |row| row.fetch('sequence') }
+        next unless %w[index cached].include?(rows.first&.fetch('type'))
+
+        span.slice('command', 'pid', 'compiler_module', 'trace_id', 'span_id').merge(
+          'index_reads' => rows.count { |row| row['type'] == 'index' }, 'entry_reads' => rows.count { |row| row['type'] == 'entry' },
+          'cached_indexes' => rows.count { |row| row['type'] == 'cached' })
+      end
+      { 'state' => matched.size == spans.size ? 'compiler_archive_bytes_matched' : 'incomplete',
+        'mechanism' => 'kotlin_fast_jar_unlinked_read_only_mapping', 'identity' => identity,
+        'selected_spans' => spans.size, 'matched_spans' => matched,
+        'unmatched_span_ids' => spans.map { |span| span.fetch('span_id') } - matched.map { |span| span.fetch('span_id') },
+        'evidence_sha256' => Maintenance.digest(windows) }
+    rescue Failure, ArgumentError, KeyError, TypeError, NoMethodError
+      nil
+    end
+
+    def read_span(call, candidates, windows)
+      return unless candidates.one?
+
+      span = candidates.first
+      return unless span.values_at('producer', 'module', 'arguments_sha256') == call.values_at('producer', 'module', 'arguments_sha256') &&
+        span['span_id'].to_s.match?(/\A(?!0{16}\z)[a-f0-9]{16}\z/) && span['trace_id'].to_s.match?(/\A(?!0{32}\z)[a-f0-9]{32}\z/)
+
+      times = span.values_at('span_start_ns', 'span_end_ns').map(&:to_s)
+      return unless times.all? { |time| time.match?(/\A[1-9]\d{0,19}\z/) }
+
+      start_ns, end_ns = times.map(&:to_i)
+      matches = windows.select { |_name, window| window.fetch('start_ns') <= start_ns && start_ns < end_ns && end_ns <= window.fetch('end_ns') }
+      return unless matches.one?
+
+      command = matches.keys.first
+      source = AssessmentAndroidResourceJar::TRACE_SOURCE.match(span['trace_source'].to_s)
+      return unless source && source[1].to_i > 1 && source[2] == (command == 'android-test' ? 'test' : 'build')
+
+      modules = span.fetch('arguments').grep(/\A-module-name=[a-z0-9][a-z0-9_-]{0,99}\z/).map { |arg| arg.delete_prefix('-module-name=') }
+      return unless modules.one? && [call.fetch('module'), call.fetch('module') + '_test'].include?(modules.first)
+
+      span.slice('trace_id', 'span_id').merge('command' => command, 'pid' => source[1].to_i,
+        'compiler_module' => modules.first, 'start_ns' => start_ns, 'end_ns' => end_ns)
     end
 
     def command_sample(sdk)
