@@ -333,7 +333,7 @@ module IOSBuilderTest
       FileUtils.mkdir_p(File.join(project, 'scripts/dev'))
       FileUtils.mkdir_p(File.join(project, 'scripts/ios'))
       %w[ios_open.sh common.sh].each { |name| FileUtils.cp(File.join(ROOT, 'scripts/dev', name), File.join(project, 'scripts/dev')) }
-      %w[build_swift_export.rb swift_export_archive_evidence.rb native_stdlib_evidence.rb].each do |name|
+      %w[build_swift_export.rb swift_export_archive_evidence.rb native_stdlib_evidence.rb skparagraph_evidence.rb].each do |name|
         FileUtils.cp(File.join(ROOT, 'scripts/ios', name), File.join(project, 'scripts/ios'))
       end
       FileUtils.rm(File.join(project, 'ios-app/module.xcodeproj/xcshareddata/xcschemes/app.xcscheme'))
@@ -454,7 +454,7 @@ module IOSBuilderTest
 
       stored = helper.read_record(stamp)
       receipt = stored.fetch('archive_receipt')
-      expected = receipt.reject { |key, _value| %w[archive implicit_stdlib_observation platform_klib_observation].include?(key) }
+      expected = receipt.reject { |key, _value| helper::OBSERVATIONS.include?(key) }
       platform_inputs = stdlib.platform_snapshot(native)
       receipt['platform_klib_observation']['libraries'].first['sha256'] = '0' * 64
       assert(!helper.reuse?(stored, expected, archive, platforms: platform_inputs))

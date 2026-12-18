@@ -4,10 +4,15 @@ import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassHierarchyResolver;
 import java.lang.classfile.ClassTransform;
 import java.lang.classfile.MethodTransform;
+import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.classfile.instruction.ReturnInstruction;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.MethodTypeDesc;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -22,6 +27,9 @@ public final class MobiNativeStdlibTrace {
     private static final String DAG = "org/jetbrains/kotlin/backend/konan/library/KlibDAG";
     private static final String CACHES = "org/jetbrains/kotlin/backend/konan/CachedLibraries";
     private static final String LINK = "org/jetbrains/kotlin/backend/konan/ResolvedCacheBinaries";
+    private static final String COMMAND = "org/jetbrains/kotlin/konan/exec/Command";
+    private static final int MAX_SKPARAGRAPH = 4 * 1024 * 1024;
+    private static final int MAX_FILELIST = 256 * 1024;
     private static final String PLATFORM_PREFIX = "org.jetbrains.kotlin.native.platform.";
     private static final String PLATFORM_ROOT = "klib/platform/ios_simulator_arm64";
     private static final int MAX_PLATFORMS = 256;
@@ -29,7 +37,8 @@ public final class MobiNativeStdlibTrace {
     private static final Map<String, String> CLASSES = Map.of(
             DAG, "0dbdb53ae9fa57456872e4542c40b91754bf39d9c76a13f42f5ad714020c3b5a",
             CACHES, "3d63585d1bf2dc8cca002cd815021830f0439a2cb3b00b1263e932db56f7adad",
-            LINK, "04a1cdd88f2a3e004d17f195cf8d109b6af8afd997069521a403039888b38f74");
+            LINK, "04a1cdd88f2a3e004d17f195cf8d109b6af8afd997069521a403039888b38f74",
+            COMMAND, "4ce3964248093899d56dd124e02f132861544fdfb0b1471ad0d5d9af3462a210");
     private static final Map<String, String> CONSTRUCTORS = Map.of(
             DAG, "(Ljava/util/Map;)V",
             CACHES, "(Lorg/jetbrains/kotlin/config/CompilerConfiguration;Lorg/jetbrains/kotlin/konan/target/KonanTarget;"
@@ -52,6 +61,8 @@ public final class MobiNativeStdlibTrace {
         if (!digest.equals(CLASSES.get(name))) return null;
 
         var file = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(ClassHierarchyResolver.ofResourceParsing(loader).cached()));
+        if (COMMAND.equals(name)) return instrumentArchiver(file, bytes);
+
         int[] matched = {0};
         byte[] updated = file.transformClass(file.parse(bytes), ClassTransform.transformingMethods(
                 method -> method.methodName().equalsString("<init>") && method.methodType().equalsString(CONSTRUCTORS.get(name)),
@@ -74,6 +85,70 @@ public final class MobiNativeStdlibTrace {
                     code.with(element);
                 })));
         return matched[0] == 1 && file.verify(updated).isEmpty() ? updated : null;
+    }
+
+    private static byte[] instrumentArchiver(ClassFile file, byte[] bytes) {
+        int[] matched = {0, 0};
+        byte[] updated = file.transformClass(file.parse(bytes), ClassTransform.transformingMethods(
+                method -> method.methodName().equalsString("runProcess") && method.methodType().equalsString("()I"),
+                MethodTransform.transformingCode((code, element) -> {
+                    boolean before = element instanceof InvokeInstruction call
+                            && call.owner().name().equalsString("java/lang/ProcessBuilder")
+                            && call.name().equalsString("start") && call.type().equalsString("()Ljava/lang/Process;");
+                    if (before || element instanceof ReturnInstruction) {
+                        matched[before ? 0 : 1]++;
+                        code.aload(0).invokevirtual(ClassDesc.ofInternalName(COMMAND), "getArgsWithExecutable",
+                                MethodTypeDesc.ofDescriptor("()Ljava/util/List;"));
+                        if (before) code.iconst_1();
+                        else code.iconst_0();
+                        code.invokestatic(TRACE, "skparagraph", MethodTypeDesc.ofDescriptor("(Ljava/util/List;Z)V"));
+                    }
+                    code.with(element);
+                })));
+        return matched[0] == 1 && matched[1] == 1 && file.verify(updated).isEmpty() ? updated : null;
+    }
+
+    public static void skparagraph(List<String> args, boolean before) {
+        if (args.isEmpty() || !args.get(0).endsWith("/bin/libtool")) return;
+        try {
+            // The guarded compiler supplies one object and one static-library
+            // file list to libtool. Require the exact architecture and output.
+            if (args.size() != 10 || !args.subList(1, 4).equals(List.of("-D", "-static", "-o"))
+                    || !args.subList(5, 7).equals(List.of("-arch_only", "arm64")) || !args.get(8).equals("-filelist")
+                    || !Path.of(args.get(4)).getFileName().toString().equals("libMobiNative.a")) {
+                throw new IllegalArgumentException();
+            }
+            byte[] listBytes = readRegular(Path.of(args.get(9)), MAX_FILELIST);
+            List<String> selected = new String(listBytes, java.nio.charset.StandardCharsets.UTF_8).lines()
+                    .filter(line -> line.endsWith("/libskparagraph.a")).limit(2).toList();
+            if (selected.size() != 1) throw new IllegalArgumentException();
+
+            var input = Path.of(selected.getFirst());
+            byte[] body = readRegular(input, MAX_SKPARAGRAPH);
+            var sha256 = MessageDigest.getInstance("SHA-256");
+            emit(before ? "skparagraph-before" : "skparagraph-after",
+                    HexFormat.of().formatHex(sha256.digest(body)) + "\t" + body.length + "\t"
+                            + HexFormat.of().formatHex(sha256.digest(listBytes)) + "\t" + args.get(4));
+        } catch (IOException | NoSuchAlgorithmException | RuntimeException unavailable) {
+            emit("skparagraph-error", "archiver-selection-unavailable");
+        }
+    }
+
+    private static byte[] readRegular(Path path, int limit) throws IOException {
+        if (!path.isAbsolute() || !path.normalize().equals(path)) throw new IOException("Unexpected archive path");
+        Path logical = path;
+        path = path.toRealPath();
+        var before = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        if (!before.isRegularFile() || before.size() < 1 || before.size() > limit) throw new IOException("Archive size limit");
+
+        try (var stream = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] bytes = stream.readNBytes(limit + 1);
+            var after = Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (bytes.length == before.size() && after.isRegularFile() && before.size() == after.size()
+                    && before.lastModifiedTime().equals(after.lastModifiedTime()) && before.fileKey().equals(after.fileKey())
+                    && path.equals(logical.toRealPath())) return bytes;
+        }
+        throw new IOException("Archive input changed");
     }
 
     private static Class<?> libraryInterface(Object library, String name) throws ClassNotFoundException {

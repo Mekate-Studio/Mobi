@@ -105,6 +105,9 @@ cached archive's stdlib identity before reuse.
 The [platform KLib evidence](evidence/2026-12-18-swift-export-platform-klibs.md)
 binds the resolved iOS simulator platform libraries and their observed compiler
 cache state to the same archive receipt.
+The [SkParagraph member evidence](evidence/2026-12-18-swift-export-skparagraph-members.md)
+binds one native archive from the selected Skiko KLib to its exact objects in
+the app-linked `libMobiNative.a`.
 
 The adopted Android Debug capture matched the selected resource JAR to its
 executed delegated task. The [paired Kotlin replay](evidence/2026-12-18-android-resource-jar-compiler-bytes.md)

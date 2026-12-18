@@ -214,6 +214,9 @@ module Maintenance
         unless complete_archive_links && @swift_archive_links.values.all? { |row| row.dig('platform_klibs', 'state') == 'matched' }
           classpaths['gaps'] = Array(classpaths['gaps']) | ['swift_export_platform_klib_bytes_unproven']
         end
+        unless complete_archive_links && @swift_archive_links.values.all? { |row| row.dig('skparagraph', 'state') == 'matched' }
+          classpaths['gaps'] = Array(classpaths['gaps']) | ['swift_export_skparagraph_members_unproven']
+        end
       end
       write_evidence('compiler-classpaths', classpaths)
       { 'state' => 'collected', 'compiler_version' => versions.first, 'toolchain_version' => @version,
