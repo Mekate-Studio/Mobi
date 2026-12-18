@@ -7,12 +7,14 @@ import java.lang.classfile.MethodTransform;
 import java.lang.classfile.instruction.ReturnInstruction;
 import java.lang.constant.ClassDesc;
 import java.lang.constant.MethodTypeDesc;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /** The Swift export archive proof only enables these hooks on its own konanc process. */
@@ -20,6 +22,9 @@ public final class MobiNativeStdlibTrace {
     private static final String DAG = "org/jetbrains/kotlin/backend/konan/library/KlibDAG";
     private static final String CACHES = "org/jetbrains/kotlin/backend/konan/CachedLibraries";
     private static final String LINK = "org/jetbrains/kotlin/backend/konan/ResolvedCacheBinaries";
+    private static final String PLATFORM_PREFIX = "org.jetbrains.kotlin.native.platform.";
+    private static final String PLATFORM_ROOT = "klib/platform/ios_simulator_arm64";
+    private static final int MAX_PLATFORMS = 256;
     // Both reviewed Kotlin/Native distributions have these exact class bodies.
     private static final Map<String, String> CLASSES = Map.of(
             DAG, "0dbdb53ae9fa57456872e4542c40b91754bf39d9c76a13f42f5ad714020c3b5a",
@@ -75,34 +80,65 @@ public final class MobiNativeStdlibTrace {
         return Class.forName("org.jetbrains.kotlin.library." + name, false, library.getClass().getClassLoader());
     }
 
-    private static boolean isStdlib(Object library) throws ReflectiveOperationException {
+    private static String uniqueName(Object library) throws ReflectiveOperationException {
         var type = libraryInterface(library, "BaseKotlinLibrary");
         var manifest = (Properties) type.getMethod("getManifestProperties").invoke(library);
-        return "stdlib".equals(manifest.getProperty("unique_name"));
+        return manifest.getProperty("unique_name", "");
+    }
+
+    private static Path libraryPath(Object library) throws ReflectiveOperationException {
+        var type = libraryInterface(library, "Klib");
+        return Path.of(type.getMethod("getCanonicalPath").invoke(library).toString());
     }
 
     public static void resolved(Map<?, ?> libraries) {
         try {
             if (libraries.size() > 2048) throw new IllegalArgumentException();
-            for (Object library : libraries.keySet()) {
-                if (!isStdlib(library)) continue;
 
-                var type = libraryInterface(library, "Klib");
-                emit("source", type.getMethod("getCanonicalPath").invoke(library).toString());
+            Path stdlib = null;
+            var platforms = new TreeSet<Path>();
+            for (Object library : libraries.keySet()) {
+                String name = uniqueName(library);
+                Path path = libraryPath(library);
+                if ("stdlib".equals(name)) {
+                    if (stdlib != null) throw new IllegalArgumentException();
+                    stdlib = path;
+                } else if (name.startsWith(PLATFORM_PREFIX) || path.toString().contains("/klib/platform/")) {
+                    if (!name.matches("org\\.jetbrains\\.kotlin\\.native\\.platform\\.[A-Za-z0-9_]{1,80}")
+                            || !path.getFileName().toString().equals(name) || !platforms.add(path)
+                            || platforms.size() > MAX_PLATFORMS) {
+                        throw new IllegalArgumentException();
+                    }
+                }
             }
+            if (stdlib == null || !stdlib.endsWith("klib/common/stdlib")) throw new IllegalArgumentException();
+
+            emit("source", stdlib.toString());
+            Path platformRoot = stdlib.getParent().getParent().getParent().resolve(PLATFORM_ROOT);
+            if (platforms.stream().anyMatch(path -> !platformRoot.equals(path.getParent()))) {
+                emit("platform-error", "unexpected-platform-root");
+                return;
+            }
+            emit("platform-sources", String.join("\t", platforms.stream().map(path -> path.getFileName().toString()).toList()));
         } catch (ReflectiveOperationException | RuntimeException unavailable) {
-            emit("error", "stdlib-graph");
+            emit("error", "native-library-graph");
         }
     }
 
     public static void selectedCaches(Map<?, ?> caches) {
         try {
             if (caches.size() > 2048) throw new IllegalArgumentException();
-            int selected = 0;
+            int stdlib = 0;
+            int platforms = 0;
             for (var entry : caches.entrySet()) {
-                if (entry.getValue() != null && isStdlib(entry.getKey())) selected++;
+                if (entry.getValue() == null) continue;
+
+                String name = uniqueName(entry.getKey());
+                if ("stdlib".equals(name)) stdlib++;
+                if (name.startsWith(PLATFORM_PREFIX)) platforms++;
             }
-            emit("stdlib-cache-count", Integer.toString(selected));
+            emit("stdlib-cache-count", Integer.toString(stdlib));
+            emit("platform-cache-count", Integer.toString(platforms));
         } catch (ReflectiveOperationException | RuntimeException unavailable) {
             emit("error", "stdlib-cache-selection");
         }
@@ -118,7 +154,8 @@ public final class MobiNativeStdlibTrace {
             if (count == 17) System.err.println("MOBI_NATIVE_STDLIB " + TOKEN + " error overflow");
             return;
         }
-        if (value.length() > 4096 || value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0 || value.indexOf(0) >= 0) {
+        int maxLength = "platform-sources".equals(kind) ? MAX_PLATFORMS * (PLATFORM_PREFIX.length() + 81) : 4096;
+        if (value.length() > maxLength || value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0 || value.indexOf(0) >= 0) {
             System.err.println("MOBI_NATIVE_STDLIB " + TOKEN + " error invalid-value");
             return;
         }
