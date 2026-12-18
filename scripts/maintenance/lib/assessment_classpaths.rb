@@ -3,6 +3,7 @@
 require_relative 'assessment_ownership'
 require_relative 'assessment_android_outputs'
 require_relative 'assessment_android_sdk_platform'
+require_relative 'assessment_android_resource_jar'
 
 module Maintenance
   module AssessmentClasspaths
@@ -348,7 +349,9 @@ module Maintenance
         if id['kind'] == 'file' && id['bytes'].is_a?(Integer) && id['bytes'].positive?
           resource = traces && path == ANDROID_RESOURCE_JAR && android_resource_producer(owners, calls, id)
           if resource
-            gaps << 'android_resource_jar_compile_time_bytes_unproven'
+            read = AssessmentAndroidResourceJar.compiler_read(capture, traces, id, resource)
+            gaps << 'android_resource_jar_compile_time_bytes_unproven' unless read
+            resource = resource.merge('compiler_read' => read) if read
             charge.call({ 'path' => path, 'identity' => id, 'state' => 'selected_android_resource_task_output_observed', 'producer' => resource })
           elsif local.key?(path)
             gaps << 'local_klib_compile_time_bytes_unproven'
