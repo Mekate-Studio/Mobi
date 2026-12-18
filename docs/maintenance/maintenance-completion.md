@@ -94,8 +94,9 @@ The observations bind the post-build fingerprint and retain invocation-time
 byte uncertainty. See the [local KLib evidence](evidence/2026-12-12-local-klib-producers.md).
 
 The adopted Android Debug capture matched the selected resource JAR to its
-executed delegated task. Its invocation-time bytes still need evidence. See the
-[selected Android R.jar evidence](evidence/2026-12-12-selected-android-r-jar.md).
+executed delegated task. The [paired Kotlin replay](evidence/2026-12-18-android-resource-jar-compiler-bytes.md)
+then matched the bytes parsed during app compilation in both phases. See the
+[original Android R.jar producer evidence](evidence/2026-12-12-selected-android-r-jar.md).
 
 The retained Kotlin captures also bind all six selected Android compiler
 output directories per phase to their executed compile tasks. Post-build

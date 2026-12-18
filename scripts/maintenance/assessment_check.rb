@@ -33,6 +33,14 @@ module Maintenance
       sdk = @env['ANDROID_SDK_ROOT']
       return super unless @native && sdk && AssessmentAndroidSDKPlatform::ANDROID_COMMANDS.include?(name)
 
+      if @resource_jar_agent
+        output = File.join(File.dirname(@resource_jar_agent), name)
+        FileUtils.mkdir_p(output, mode: 0o700)
+        prior = @env.slice('KOTLIN_CLI_JAVA_OPTIONS', 'MOBI_RESOURCE_JAR_PATH', 'MOBI_RESOURCE_JAR_OUTPUT')
+        @env['KOTLIN_CLI_JAVA_OPTIONS'] = [prior['KOTLIN_CLI_JAVA_OPTIONS'], "-javaagent:#{@resource_jar_agent}"].compact.join(' ')
+        @env['MOBI_RESOURCE_JAR_PATH'] = File.join(@work, AssessmentClasspaths::ANDROID_RESOURCE_JAR.delete_prefix('{work}/'))
+        @env['MOBI_RESOURCE_JAR_OUTPUT'] = output
+      end
       before = AssessmentAndroidSDKPlatform.command_sample(sdk)
       start_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
       text = super
@@ -40,6 +48,11 @@ module Maintenance
       after = AssessmentAndroidSDKPlatform.command_sample(sdk)
       (@sdk_command_windows ||= {})[name] = { 'before' => before, 'after' => after, 'start_ns' => start_ns, 'end_ns' => end_ns }
       text
+    ensure
+      if prior
+        %w[KOTLIN_CLI_JAVA_OPTIONS MOBI_RESOURCE_JAR_PATH MOBI_RESOURCE_JAR_OUTPUT].each { |key| @env.delete(key) }
+        @env.merge!(prior)
+      end
     end
 
     def classify_command(name, text, code)
@@ -97,6 +110,7 @@ module Maintenance
       init = File.join(@env.fetch('GRADLE_USER_HOME'), 'init.d')
       FileUtils.mkdir_p(init)
       FileUtils.cp(File.join(@work, 'scripts/maintenance/adapters/delegated_resolution.gradle'), File.join(init, 'mobi-evidence.gradle'))
+      @resource_jar_agent = AssessmentAndroidResourceJar.prepare(@control, @env.fetch('JAVA_HOME'))
       capture = AssessmentProviderTrace.start(@control, @env.fetch('JAVA_HOME'), @assessment_host['provider_targets'])
       options = capture.delete('java_tool_options')
       @provider_capture = capture
@@ -145,6 +159,8 @@ module Maintenance
       classpaths = AssessmentClasspaths.capture(traces, settings, { '{work}' => @work, '{cache}' => @cache, '{home}' => @env.fetch('HOME') }.merge(extra), compiler_version: versions.first)
       classpaths['android_sdk_command_stability'] = AssessmentAndroidSDKPlatform.command_stability(classpaths, traces,
         @sdk_command_windows, compiler_version: versions.first)
+      resource_reads = AssessmentAndroidResourceJar.capture(@resource_jar_agent, @sdk_command_windows)
+      classpaths['android_resource_jar_reads'] = resource_reads if resource_reads
       write_evidence('compiler-classpaths', classpaths)
       { 'state' => 'collected', 'compiler_version' => versions.first, 'toolchain_version' => @version,
         'effective_settings' => settings, 'effective_settings_sha256' => Maintenance.digest(settings),

@@ -1,0 +1,122 @@
+# frozen_string_literal: true
+
+require_relative 'build_inputs'
+
+module Maintenance
+  module AssessmentAndroidResourceJar
+    SOURCES = %w[MobiResourceJarAgent.java MobiResourceJarRead.java].freeze
+    VERSIONS = %w[2.5.0-RC 2.5.0].freeze
+    MAX_BYTES = 64 * 1024
+    MAX_EVENTS = 8
+    COMMANDS = %w[android-test android-build-debug].freeze
+    module_function
+
+    def prepare(control, java)
+      return if control.match?(/[\s"'\\]/)
+
+      tools = %w[javac jar].to_h { |name| [name, File.join(java, 'bin', name)] }
+      return unless tools.values.all? { |path| File.executable?(path) }
+
+      root = File.join(control, 'android-resource-jar')
+      classes = File.join(root, 'classes')
+      FileUtils.mkdir_p(classes, mode: 0o700)
+      manifest = File.join(root, 'manifest')
+      File.write(manifest, "Premain-Class: mobi.maintenance.MobiResourceJarAgent\nBoot-Class-Path: reader.jar\n")
+      agent = File.join(root, 'agent.jar')
+      compile = [tools.fetch('javac'), '--release', '25', '-d', classes, *SOURCES.map { |name| File.expand_path('../' + name, __dir__) }]
+      packaging = [
+        [tools.fetch('jar'), '--create', '--file', agent, '--manifest', manifest, '-C', classes, 'mobi/maintenance/MobiResourceJarAgent.class'],
+        [tools.fetch('jar'), '--create', '--file', File.join(root, 'reader.jar'), '-C', classes, 'mobi/maintenance/MobiResourceJarRead.class']
+      ]
+      commands = [compile, *packaging]
+      env = { 'PATH' => '/usr/bin:/bin', 'JAVA_HOME' => java, 'LANG' => 'C', 'LC_ALL' => 'C' }
+      return unless commands.each_with_index.all? do |argv, index|
+        Maintenance.run(argv, cwd: root, env: env, log: File.join(root, "setup-#{index}.log"), timeout: 10).success?
+      end
+
+      agent
+    rescue Failure, SystemCallError
+      nil
+    end
+
+    def capture(agent, windows)
+      return unless agent && windows && windows.keys.sort == COMMANDS.sort
+
+      COMMANDS.to_h do |name|
+        dir = File.join(File.dirname(agent), name)
+        files = Dir.children(dir).sort
+        return unless files.size <= MAX_EVENTS
+
+        events = files.map do |file|
+          match = /\Acompiler-([1-9]\d{0,8})-([0-7])\.tsv\z/.match(file)
+          return unless match
+
+          path = File.join(dir, file)
+          BuildInputs.safe_file!(path, dir)
+          body = File.binread(path, 160)
+          row = /\A(index|entry)\t([1-9]\d{0,19})\t([a-f0-9]{64})\t([1-9]\d{0,5})\n\z/.match(body)
+          return unless row && File.size(path) == body.bytesize
+
+          { 'pid' => match[1].to_i, 'sequence' => match[2].to_i, 'type' => row[1],
+            'time_ns' => row[2].to_i, 'sha256' => row[3], 'bytes' => row[4].to_i }
+        end
+        [name, windows.fetch(name).slice('start_ns', 'end_ns').merge('events' => events)]
+      end
+    rescue Failure, SystemCallError
+      nil
+    end
+
+    def compiler_read(capture, traces, identity, producer)
+      calls = capture.fetch('invocations').select { |call| producer.fetch('consumer_span_ids').include?(call['span_id']) }
+      # This scope qualifies a single app compilation. Additional consumers
+      # require independent, non-overlapping read and process bindings.
+      return unless calls.one? && VERSIONS.include?(calls.first['version'])
+
+      call = calls.first
+      observed = BuildInputs.invocations(traces, compiler_version: call['version'], include_timing: true)
+      spans = observed.select { |span| span['span_id'] == call['span_id'] }
+      return unless spans.one?
+
+      span = spans.first
+      return unless span.values_at('producer', 'module', 'arguments_sha256') == call.values_at('producer', 'module', 'arguments_sha256')
+      start_ns, end_ns = span.values_at('span_start_ns', 'span_end_ns').map(&:to_s)
+      return unless start_ns.match?(/\A[1-9]\d{0,19}\z/) && end_ns.match?(/\A[1-9]\d{0,19}\z/) &&
+        start_ns.to_i < end_ns.to_i && span['trace_id'].to_s.match?(/\A(?!0{32}\z)[a-f0-9]{32}\z/) &&
+        span['span_id'].to_s.match?(/\A(?!0{16}\z)[a-f0-9]{16}\z/)
+
+      windows = capture['android_resource_jar_reads']
+      return unless windows.is_a?(Hash) && windows.keys.sort == COMMANDS.sort && windows.values.all? do |window|
+        window.values_at('start_ns', 'end_ns').all?(Integer) && window['start_ns'].positive? && window['start_ns'] < window['end_ns'] &&
+          window['events'].is_a?(Array) && window['events'].size <= MAX_EVENTS
+      end
+
+      test, build = windows.values_at(*COMMANDS)
+      return unless test.fetch('end_ns') <= build.fetch('start_ns')
+
+      matches = windows.select { |_name, window| window['start_ns'] <= start_ns.to_i && end_ns.to_i <= window['end_ns'] }
+      return unless matches.one? && (windows.keys - matches.keys).all? { |name| windows.fetch(name).fetch('events').empty? }
+
+      command, window = matches.first
+      source = %r{\Abuild/logs/amper_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_([1-9]\d{0,8})-[1-9]\d{0,8}_(test|build)/telemetry/kotlin_cli_traces\.jsonl\z}.match(span['trace_source'].to_s)
+      return unless source && source[1].to_i > 1 && source[2] == (command == 'android-test' ? 'test' : 'build')
+
+      events = window.fetch('events').sort_by { |row| row.fetch('sequence') }
+      return unless events.count { |row| row['type'] == 'index' } == 1 && events.map { |row| row['sequence'] } == (0...events.size).to_a &&
+        events.all? do |row|
+          %w[index entry].include?(row['type']) && row['pid'] == source[1].to_i &&
+            row['bytes'].is_a?(Integer) && row['bytes'].between?(1, MAX_BYTES) &&
+            row.values_at('sha256', 'bytes') == identity.values_at('sha256', 'bytes') &&
+            row['time_ns'].is_a?(Integer) && row['time_ns'].between?(start_ns.to_i, end_ns.to_i)
+        end
+
+      return unless events.first['type'] == 'index' && events.map { |row| row['time_ns'] }.each_cons(2).all? { |before, after| before <= after }
+
+      { 'state' => 'compiler_archive_bytes_matched', 'mechanism' => 'kotlin_fast_jar_unlinked_read_only_mapping',
+        'command' => command, 'pid' => source[1].to_i, 'trace_id' => span.fetch('trace_id'), 'span_id' => span.fetch('span_id'),
+        'identity' => identity, 'evidence_sha256' => Maintenance.digest(window),
+        'index_reads' => 1, 'entry_reads' => events.size - 1 }
+    rescue Failure, ArgumentError, KeyError, TypeError, NoMethodError
+      nil
+    end
+  end
+end

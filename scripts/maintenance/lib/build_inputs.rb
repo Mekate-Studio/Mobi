@@ -98,7 +98,8 @@ module Maintenance
                           'span_id' => span.fetch('spanId'), 'plugins' => plugins, 'arguments_sha256' => Maintenance.digest(args) }
                 row['arguments'] = args if include_arguments
                 if include_timing
-                  row.merge!('trace_id' => span['traceId'], 'span_start_ns' => span['startTimeUnixNano'], 'span_end_ns' => span['endTimeUnixNano'])
+                  row.merge!('trace_id' => span['traceId'], 'trace_source' => file['source'],
+                    'span_start_ns' => span['startTimeUnixNano'], 'span_end_ns' => span['endTimeUnixNano'])
                 end
                 rows << row
               end

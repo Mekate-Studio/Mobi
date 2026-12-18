@@ -343,18 +343,21 @@ module CompilerClasspathsTest
     end
   end
 
-  def self.android_resource_fixture(roots, name: 'android-app', option: '-classpath')
+  def self.android_resource_fixture(roots, name: 'android-app', option: '-classpath', version: '2.4.10')
     path = MOD::ANDROID_RESOURCE_JAR
     file = File.join(roots['{work}'], path.delete_prefix('{work}/'))
     FileUtils.mkdir_p(File.dirname(file))
     File.write(file, 'resource classes')
     trace = traces([option + '=' + path], name: name)
     config = settings(name, 'android')
-    capture = MOD.capture(trace, config, roots, compiler_version: '2.4.10')
+    config.fetch(name).fetch('settings@android').fetch('kotlin')['version'] = version
+    attribute = trace.first.dig('payloads', 0, 'resourceSpans', 0, 'scopeSpans', 0, 'spans', 0, 'attributes').find { |item| item['key'] == 'compiler-version' }
+    attribute['value'] = { 'stringValue' => version }
+    capture = MOD.capture(trace, config, roots, compiler_version: version)
     identity = capture.dig('inputs', path, 'identity')
     receipt = BuildInputsTest.delegated.merge('generated_task' => MOD::ANDROID_RESOURCE_BUILD,
       'generated_resource_jar' => { 'state' => 'observed', 'task' => MOD::ANDROID_RESOURCE_TASK, 'path' => path, 'identity' => identity })
-    owner = { 'state' => 'collected', 'compiler_version' => '2.4.10', 'effective_settings' => config,
+    owner = { 'state' => 'collected', 'compiler_version' => version, 'effective_settings' => config,
       'effective_settings_sha256' => Maintenance.digest(config), 'compiler_traces_sha256' => Maintenance.digest(trace),
       'compiler_classpaths' => capture, 'invocations' => capture['invocations'], 'selected_plugin_artifacts' => {},
       'delegated_graphs' => [{ 'raw_sha256' => 'b' * 64, 'data' => receipt }] }
@@ -375,6 +378,44 @@ module CompilerClasspathsTest
       assert(row.dig('producer', 'task') == MOD::ANDROID_RESOURCE_TASK && row.dig('producer', 'receipt_sha256') == Maintenance.digest(receipt))
       assert(inputs['gaps'].include?('android_resource_jar_compile_time_bytes_unproven'))
       assert(MOD.analyze(owners, [])['coverage']['android_resource_task_observations'].zero?)
+    end
+  end
+
+  test('the resource JAR closes its byte gap only for complete reads in the selected Kotlin process and span') do
+    fixture do |roots|
+      owners, trace = android_resource_fixture(roots, version: '2.5.0')
+      trace.first['source'] = 'build/logs/amper_2026-12-18_07-40-00_59-58_build/telemetry/kotlin_cli_traces.jsonl'
+      span = trace.first.dig('payloads', 0, 'resourceSpans', 0, 'scopeSpans', 0, 'spans', 0)
+      span.merge!('traceId' => 'a' * 32, 'spanId' => 'b' * 16, 'startTimeUnixNano' => '31', 'endTimeUnixNano' => '39')
+      capture = MOD.capture(trace, owners.fetch('effective_settings'), roots, compiler_version: '2.5.0')
+      owners.merge!('compiler_traces_sha256' => Maintenance.digest(trace), 'compiler_classpaths' => capture, 'invocations' => capture.fetch('invocations'))
+      identity = capture.dig('inputs', MOD::ANDROID_RESOURCE_JAR, 'identity')
+      event = identity.slice('sha256', 'bytes').merge('pid' => 59, 'sequence' => 0, 'type' => 'index', 'time_ns' => 33)
+      capture['android_resource_jar_reads'] = {
+        'android-test' => { 'start_ns' => 1, 'end_ns' => 20, 'events' => [] },
+        'android-build-debug' => { 'start_ns' => 30, 'end_ns' => 40, 'events' => [event, event.merge('sequence' => 1, 'type' => 'entry', 'time_ns' => 35)] }
+      }
+      analysis = MOD.analyze(owners, [], traces: trace)
+      verified = analysis['bindings'].first.dig('producer', 'compiler_read')
+      assert(verified.values_at('state', 'pid', 'span_id', 'index_reads', 'entry_reads') == ['compiler_archive_bytes_matched', 59, 'b' * 16, 1, 1])
+      assert(!analysis['gaps'].include?('android_resource_jar_compile_time_bytes_unproven') && !analysis['selected_classpath_proven'])
+
+      untrusted = [
+        ->(rows) { rows.clear },
+        ->(rows) { rows.first['pid'] = 60 },
+        ->(rows) { rows.first['time_ns'] = 30 },
+        ->(rows) { rows.last['sha256'] = 'f' * 64 },
+        ->(rows) { rows.last['bytes'] += 1 },
+        ->(rows) { rows.last['type'] = 'unavailable' },
+        ->(rows) { rows.last['sequence'] = 2 }
+      ]
+      untrusted.each do |mutate|
+        copy = Marshal.load(Marshal.dump(owners))
+        mutate.call(copy.dig('compiler_classpaths', 'android_resource_jar_reads', 'android-build-debug', 'events'))
+        result = MOD.analyze(copy, [], traces: trace)
+        assert(result.dig('bindings', 0, 'producer', 'compiler_read').nil?)
+        assert(result['gaps'].include?('android_resource_jar_compile_time_bytes_unproven'))
+      end
     end
   end
 
