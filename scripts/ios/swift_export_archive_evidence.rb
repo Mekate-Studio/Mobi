@@ -6,6 +6,7 @@ require 'json'
 require 'tempfile'
 require 'tmpdir'
 require_relative 'native_stdlib_evidence'
+require_relative 'skparagraph_evidence'
 
 module MobiSwiftExport
   module ArchiveEvidence
@@ -16,6 +17,7 @@ module MobiSwiftExport
     MAX_INPUT_BYTES = 256 * 1024 * 1024
     MAX_INPUTS = 96
     MAX_RECORD = 1024 * 1024
+    OBSERVATIONS = %w[archive implicit_stdlib_observation platform_klib_observation skparagraph_observation].freeze
     OUTPUT = 'build/swift-export/Debug-iphonesimulator'
     DERIVED = { 'ios-test' => 'build/xcode-derived-data-cli-tests', 'ios-build-debug' => 'build/xcode-derived-data-cli-debug' }.freeze
     DEPENDENCY_INFO = 'Build/Intermediates.noindex/module.build/Debug-iphonesimulator/app.build/Objects-normal/arm64/ios-app_dependency_info.dat'
@@ -116,13 +118,14 @@ module MobiSwiftExport
     def reuse?(cached, expected, archive, platforms: nil)
       body = cached && cached['archive_receipt']
       return false unless body.is_a?(Hash) &&
-                          body.reject { |key, _value| %w[archive implicit_stdlib_observation platform_klib_observation].include?(key) } == expected &&
+                          body.reject { |key, _value| OBSERVATIONS.include?(key) } == expected &&
                           (!expected.key?('implicit_stdlib_input') || NativeStdlibEvidence.verified?(body)) &&
                           (!expected.key?('platform_klib_inventory') || platforms && NativeStdlibEvidence.verified_platforms?(body, platforms)) &&
                           cached['archive_sha256'] == body.dig('archive', 'sha256') &&
                           File.file?(archive) && !File.symlink?(archive) && (File.stat(archive).mode & 0o222).zero?
 
-      read_file(archive, MAX_FILE).first == body['archive']
+      read_file(archive, MAX_FILE).first == body['archive'] &&
+        (!expected.key?('skparagraph_input') || SkparagraphEvidence.recheck(body, archive))
     rescue Unavailable, SystemCallError
       false
     end
@@ -142,6 +145,8 @@ module MobiSwiftExport
         platforms = NativeStdlibEvidence.platform_snapshot(native)
         expected['implicit_stdlib_input'] = stdlib && stdlib.fetch('identity')
         expected['platform_klib_inventory'] = platforms && platforms.fetch('identity')
+        skiko = SkparagraphEvidence.selected(rows)
+        expected['skparagraph_input'] = skiko.fetch('path') if skiko
       end
       cached = read_record(stamp)
       reused = reuse?(cached, expected, archive, platforms: platforms) &&
@@ -178,12 +183,14 @@ module MobiSwiftExport
           end
 
           product = File.join(temporary, 'libMobiNative.a')
+          skparagraph = SkparagraphEvidence.confirm(log, token, actual.fetch(skiko.fetch('argument_index')), product) if skiko && token
           identity = read_file(product, MAX_FILE).first
           File.chmod(0o444, product)
           File.rename(product, archive)
           result = expected.merge('archive' => identity)
           result['implicit_stdlib_observation'] = stdlib_observation if stdlib_observation
           result['platform_klib_observation'] = platform_observation if platform_observation
+          result['skparagraph_observation'] = skparagraph if skparagraph
           result
         end
         atomic_record(stamp, { 'signature' => signature, 'archive_sha256' => receipt.dig('archive', 'sha256'),
@@ -253,6 +260,10 @@ module MobiSwiftExport
       end
       if NativeStdlibEvidence.verified_platforms?(stored)
         result['platform_klibs'] = stored.fetch('platform_klib_observation').merge('state' => 'matched')
+      end
+      if SkparagraphEvidence.verified?(stored)
+        result['skparagraph'] = stored.fetch('skparagraph_observation').merge('state' => 'matched',
+          'klib' => SkparagraphEvidence.selected(stored.fetch('inputs')).fetch('identity'))
       end
       result
     rescue Unavailable, SystemCallError, KeyError, TypeError, NoMethodError => error

@@ -3117,6 +3117,56 @@ module ReleaseAssessmentTest
     Maintenance::AssessmentCompletion.build(value, components: Maintenance::ReleaseAssessment::COMPONENTS)
   end
 
+  test('SkParagraph proof binds the selected arm64 objects and refuses stale or ambiguous archive evidence') do
+    helper = MobiSwiftExport::SkparagraphEvidence
+    Dir.mktmpdir('mobi-skparagraph-') do |dir|
+      klib = File.join(dir, '.m2.cache/org/jetbrains/skiko/skiko-iossimulatorarm64/1.0/skiko-iossimulatorarm64-1.0.klib')
+      output = File.join(dir, 'libMobiNative.a')
+      FileUtils.mkdir_p(File.dirname(klib))
+      source = <<~'PYTHON'
+        import hashlib, struct, sys, zipfile
+        cpu = 0x0100000C
+        name = b"libskparagraph.Proof.o\0"
+        def member(subtype, payload):
+            body = name + struct.pack("<III", 0xFEEDFACF, cpu, subtype) + payload
+            return (f"#1/{len(name):<13}" + "0".ljust(12) + "0".ljust(6) * 2 + "0".ljust(8)
+                    + str(len(body)).ljust(10) + "`\n").encode() + body + (b"\n" if len(body) % 2 else b"")
+        object_file = member(0, b"point")
+        arm = b"!<arch>\n" + object_file
+        arme = b"!<arch>\n" + member(2, b"wrong")
+        embedded = struct.pack(">12I", 0xCAFEBABE, 2, cpu, 2, 48, len(arme), 0,
+                               cpu, 0, 48 + len(arme), len(arm), 0) + arme + arm
+        with zipfile.ZipFile(sys.argv[1], "w") as archive:
+            archive.writestr("default/targets/ios_simulator_arm64/included/libskparagraph.a", embedded)
+        with open(sys.argv[2], "wb") as output:
+            output.write(arm)
+        print(hashlib.sha256(embedded).hexdigest(), len(embedded))
+      PYTHON
+      # Single-quoted fixture keeps the byte escapes for the Python interpreter.
+      identity, status = Open3.capture2('/usr/bin/python3', '-c', source, klib, output)
+      assert(status.success?)
+      sha256, size = identity.split
+      token = MobiSwiftExport::NativeStdlibEvidence.token
+      row = [sha256, size, 'a' * 64, output].join("\t")
+      before = "MOBI_NATIVE_STDLIB #{token} skparagraph-before #{row}\n"
+      after = "MOBI_NATIVE_STDLIB #{token} skparagraph-after #{row}\n"
+      observation = helper.confirm(before + after, token, klib, output)
+      assert(observation && observation.fetch('members').map { |member| member['name'] } == ['libskparagraph.Proof.o'])
+      assert(helper.confirm(before, token, klib, output).nil?)
+      assert(helper.confirm(before + before + after, token, klib, output).nil?)
+      assert(helper.confirm(before + after.sub('a' * 64, 'b' * 64), token, klib, output).nil?)
+
+      receipt = { 'inputs' => [{ 'role' => 'library', 'path' => klib }], 'skparagraph_input' => klib,
+                  'skparagraph_observation' => observation }
+      assert(helper.recheck(receipt, output))
+      original = File.binread(output)
+      File.binwrite(output, original.sub('point', 'Point'))
+      assert(!helper.recheck(receipt, output))
+      File.binwrite(output, original + original.byteslice(8..-1))
+      assert(!helper.recheck(receipt, output))
+    end
+  end
+
   test('completion reporting separates complete evidence from unimplemented adoption and preserves decisions') do
     report = completion_report
     report['assessments'][0]['stages']['security']['blocking_findings'] = [{ 'id' => 'GHSA-observed' }]
@@ -3132,10 +3182,11 @@ module ReleaseAssessmentTest
   test('completion reporting keeps provenance unknowns and provider gaps despite complete query subsets') do
     report = completion_report; security = report['assessments'][0]['stages']['security']
     security.merge!('state' => 'incomplete', 'gaps' => %w[complete_selected_classpaths_unproven provider_network_failure publication_archive_size_hint_insufficient publication_compact_checksum_response_limit publication_total_byte_budget future_unknown_requirement])
-    security.dig('provenance', 'candidate', 'gaps') << 'swift_export_platform_klib_bytes_unproven'
+    security.dig('provenance', 'candidate', 'gaps').concat(%w[swift_export_platform_klib_bytes_unproven swift_export_skparagraph_members_unproven])
     result = completion(report); provenance = result['milestones'][1]; providers = result['milestones'][2]
     assert(provenance['state'] == 'incomplete' && providers['state'] == 'incomplete')
-    assert(provenance['blockers'][0]['gaps'] == %w[complete_selected_classpaths_unproven swift_export_platform_klib_bytes_unproven])
+    assert(provenance['blockers'][0]['gaps'] ==
+      %w[complete_selected_classpaths_unproven swift_export_platform_klib_bytes_unproven swift_export_skparagraph_members_unproven])
     assert(provenance['blockers'][0]['unmapped_gaps'] == ['future_unknown_requirement'])
     assert(providers['blockers'][0]['gaps'] == %w[provider_network_failure publication_archive_size_hint_insufficient publication_compact_checksum_response_limit publication_total_byte_budget])
     assert(providers['blocked_by'] == ['MNT-02'])

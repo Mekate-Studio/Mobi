@@ -58,7 +58,7 @@ module MobiSwiftExport
       SecureRandom.hex(16)
     end
 
-    def observation_rows(output, token)
+    def observation_rows(output, token, unique: true)
       return unless output.is_a?(String) && token
 
       prefix = "MOBI_NATIVE_STDLIB #{token} "
@@ -69,7 +69,7 @@ module MobiSwiftExport
 
         rows << line.delete_prefix(prefix).chomp
       end
-      rows.uniq unless rows.any? { |row| row.start_with?('error ') }
+      (unique ? rows.uniq : rows) unless rows.any? { |row| row.start_with?('error ') }
     end
 
     def confirm(output, token, native, before)
