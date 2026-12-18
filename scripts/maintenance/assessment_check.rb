@@ -30,7 +30,7 @@ module Maintenance
     end
 
     ARCHIVE_READ_ENV = %w[KOTLIN_CLI_JAVA_OPTIONS MOBI_RESOURCE_JAR_PATH MOBI_RESOURCE_JAR_OUTPUT
-      MOBI_ANDROID_SDK_JAR_PATH MOBI_ANDROID_SDK_JAR_OUTPUT].freeze
+      MOBI_ANDROID_SDK_JAR_PATH MOBI_ANDROID_SDK_JAR_OUTPUT MOBI_OUTPUT_DIRECTORY_WORK MOBI_OUTPUT_DIRECTORY_EVIDENCE].freeze
 
     def command(name, argv)
       sdk = @env['ANDROID_SDK_ROOT']
@@ -39,13 +39,16 @@ module Maintenance
       if @resource_jar_agent
         output = File.join(File.dirname(@resource_jar_agent), name)
         sdk_output = File.join(File.dirname(@resource_jar_agent), 'sdk-' + name)
-        FileUtils.mkdir_p([output, sdk_output], mode: 0o700)
+        dirs_output = File.join(File.dirname(@resource_jar_agent), 'directories-' + name)
+        FileUtils.mkdir_p([output, sdk_output, dirs_output], mode: 0o700)
         prior = @env.slice(*ARCHIVE_READ_ENV)
         @env['KOTLIN_CLI_JAVA_OPTIONS'] = [prior['KOTLIN_CLI_JAVA_OPTIONS'], "-javaagent:#{@resource_jar_agent}"].compact.join(' ')
         @env['MOBI_RESOURCE_JAR_PATH'] = File.join(@work, AssessmentClasspaths::ANDROID_RESOURCE_JAR.delete_prefix('{work}/'))
         @env['MOBI_RESOURCE_JAR_OUTPUT'] = output
         @env['MOBI_ANDROID_SDK_JAR_PATH'] = File.join(sdk, AssessmentAndroidSDKPlatform::SELECTED_JAR.delete_prefix('{sdk}/'))
         @env['MOBI_ANDROID_SDK_JAR_OUTPUT'] = sdk_output
+        @env['MOBI_OUTPUT_DIRECTORY_WORK'] = @work
+        @env['MOBI_OUTPUT_DIRECTORY_EVIDENCE'] = dirs_output
       end
       before = AssessmentAndroidSDKPlatform.command_sample(sdk)
       start_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
@@ -169,6 +172,8 @@ module Maintenance
       classpaths['android_resource_jar_reads'] = resource_reads if resource_reads
       sdk_reads = AssessmentAndroidResourceJar.capture(@resource_jar_agent, @sdk_command_windows, sdk: true)
       classpaths['android_sdk_jar_reads'] = sdk_reads if sdk_reads
+      output_snapshots = AssessmentAndroidOutputs.capture(@resource_jar_agent, @sdk_command_windows)
+      classpaths['android_output_directory_snapshots'] = output_snapshots if output_snapshots
       write_evidence('compiler-classpaths', classpaths)
       { 'state' => 'collected', 'compiler_version' => versions.first, 'toolchain_version' => @version,
         'effective_settings' => settings, 'effective_settings_sha256' => Maintenance.digest(settings),

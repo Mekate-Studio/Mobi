@@ -6,6 +6,7 @@ import java.lang.classfile.CodeElement;
 import java.lang.classfile.CodeTransform;
 import java.lang.classfile.ClassHierarchyResolver;
 import java.lang.classfile.ClassTransform;
+import java.lang.classfile.Label;
 import java.lang.classfile.MethodModel;
 import java.lang.classfile.MethodTransform;
 import java.lang.classfile.Opcode;
@@ -31,6 +32,7 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
     private static final String HANDLER_SHA = "130a006ecc08bba13c209979fc52b0920999774fe191f36a849616c9c623f8a2";
     private static final String CACHE_SHA = "afe373dd3194ee50f7c966e2917aa9bad82b60f92cde6fb2998e85bdf22a22a7";
     private static final ClassDesc READER = ClassDesc.of("mobi.maintenance.MobiResourceJarRead");
+    private static final ClassDesc DIRECTORIES = ClassDesc.of("mobi.maintenance.MobiOutputDirectoryRead");
 
     public static void premain(String unused, Instrumentation instrumentation) {
         instrumentation.addTransformer(new MobiResourceJarAgent());
@@ -39,6 +41,8 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
     private static byte[] scopeCompiler(ClassFile file, byte[] bytes) {
         int[] matched = {0};
         var scoped = new CodeTransform() {
+            private Label start;
+
             @Override
             public void atStart(CodeBuilder code) {
                 matched[0]++;
@@ -46,11 +50,27 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
                 code.aload(1).invokevirtual(JVM_ARGUMENTS, "getModuleName", string)
                         .aload(1).invokevirtual(JVM_ARGUMENTS, "getClasspath", string)
                         .invokestatic(READER, "beginCompiler", MethodTypeDesc.ofDescriptor("(Ljava/lang/String;Ljava/lang/String;)V"));
+                code.aload(1).invokestatic(DIRECTORIES, "supply", MethodTypeDesc.ofDescriptor("(Ljava/lang/Object;)Ljava/lang/Object;"))
+                        .checkcast(JVM_ARGUMENTS).astore(1);
+                start = code.newLabel();
+                code.labelBinding(start);
+            }
+
+            @Override
+            public void atEnd(CodeBuilder code) {
+                Label end = code.newLabel();
+                Label handler = code.newLabel();
+                code.labelBinding(end).labelBinding(handler)
+                        .invokestatic(DIRECTORIES, "aborted", MethodTypeDesc.ofDescriptor("()V"))
+                        .invokestatic(READER, "endCompiler", MethodTypeDesc.ofDescriptor("()V")).athrow()
+                        .exceptionCatchAll(start, end, handler);
             }
 
             @Override
             public void accept(CodeBuilder code, CodeElement element) {
                 if (element instanceof ReturnInstruction) {
+
+                    code.dup().invokestatic(DIRECTORIES, "finished", MethodTypeDesc.ofDescriptor("(Ljava/lang/Object;)V"));
                     code.invokestatic(READER, "endCompiler", MethodTypeDesc.ofDescriptor("()V"));
                 }
                 code.with(element);

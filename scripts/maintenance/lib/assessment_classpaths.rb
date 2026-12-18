@@ -330,6 +330,7 @@ module Maintenance
       _scopes, index = AssessmentOwnership.references(owners)
       local = traces ? local_klib_producers(owners, capture, traces) : {}
       android_outputs = traces ? AssessmentAndroidOutputs.producers(calls, traces) : {}
+      android_snapshots = traces ? AssessmentAndroidOutputs.compiler_snapshots(capture, traces, android_outputs) : {}
       gaps = calls.flat_map { |call| call.fetch('input_gaps') } + Array(capture['gaps'])
       bytes = 0
       charge = lambda do |row|
@@ -367,9 +368,12 @@ module Maintenance
             charge.call({ 'path' => path, 'identity' => id }.merge(binding))
           end
         elsif id['kind'] == 'directory' && id['entries'].positive? && id['bytes'].positive? && android_outputs.key?(path)
-          gaps << 'android_output_directory_compile_time_bytes_unproven'
+          producer = android_outputs.fetch(path)
+          snapshot = android_snapshots[path]
+          gaps << 'android_output_directory_compile_time_bytes_unproven' unless snapshot
+          producer = producer.merge('compiler_input_snapshots' => snapshot) if snapshot
           charge.call({ 'path' => path, 'identity' => id, 'state' => 'selected_android_output_directory_producer_observed',
-            'producer' => android_outputs.fetch(path) })
+            'producer' => producer })
         else
           gaps << 'compiler_directory_or_empty_input_owner_unproven'
           charge.call({ 'path' => path, 'identity' => id, 'state' => 'owner_unproven' })

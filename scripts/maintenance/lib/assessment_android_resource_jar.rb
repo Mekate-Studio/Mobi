@@ -4,7 +4,7 @@ require_relative 'build_inputs'
 
 module Maintenance
   module AssessmentAndroidResourceJar
-    SOURCES = %w[MobiResourceJarAgent.java MobiResourceJarRead.java].freeze
+    SOURCES = %w[MobiResourceJarAgent.java MobiResourceJarRead.java MobiOutputDirectoryRead.java].freeze
     VERSIONS = %w[2.5.0-RC 2.5.0].freeze
     MAX_BYTES = 64 * 1024
     MAX_EVENTS = 8
@@ -30,6 +30,8 @@ module Maintenance
         [tools.fetch('jar'), '--create', '--file', agent, '--manifest', manifest, '-C', classes, 'mobi/maintenance/MobiResourceJarAgent.class', '-C', classes, 'mobi/maintenance/MobiResourceJarAgent$1.class'],
         [tools.fetch('jar'), '--create', '--file', File.join(root, 'reader.jar'), *%w[
           MobiResourceJarRead MobiResourceJarRead$Target MobiResourceJarRead$Read MobiResourceJarRead$Index MobiResourceJarRead$CachedIndex
+          MobiOutputDirectoryRead MobiOutputDirectoryRead$FileValue MobiOutputDirectoryRead$Identity
+          MobiOutputDirectoryRead$Input MobiOutputDirectoryRead$Session MobiOutputDirectoryRead$Budget
         ].flat_map { |name| ['-C', classes, "mobi/maintenance/#{name}.class"] }]
       ]
       commands = [compile, *packaging]
@@ -72,6 +74,31 @@ module Maintenance
       end
     rescue Failure, SystemCallError
       nil
+    end
+
+    def compiler_span(call, candidates, windows)
+      return unless candidates.one?
+
+      span = candidates.first
+      return unless span.values_at('producer', 'module', 'arguments_sha256') == call.values_at('producer', 'module', 'arguments_sha256') &&
+        span['span_id'].to_s.match?(/\A(?!0{16}\z)[a-f0-9]{16}\z/) && span['trace_id'].to_s.match?(/\A(?!0{32}\z)[a-f0-9]{32}\z/)
+
+      times = span.values_at('span_start_ns', 'span_end_ns').map(&:to_s)
+      return unless times.all? { |time| time.match?(/\A[1-9]\d{0,19}\z/) }
+
+      start_ns, end_ns = times.map(&:to_i)
+      matches = windows.select { |_name, window| window.fetch('start_ns') <= start_ns && start_ns < end_ns && end_ns <= window.fetch('end_ns') }
+      return unless matches.one?
+
+      command = matches.keys.first
+      source = TRACE_SOURCE.match(span['trace_source'].to_s)
+      return unless source && source[1].to_i > 1 && source[2] == (command == 'android-test' ? 'test' : 'build')
+
+      modules = span.fetch('arguments').grep(/\A-module-name=[a-z0-9][a-z0-9_-]{0,99}\z/).map { |arg| arg.delete_prefix('-module-name=') }
+      return unless modules.one? && [call.fetch('module'), call.fetch('module') + '_test'].include?(modules.first)
+
+      span.slice('trace_id', 'span_id').merge('command' => command, 'pid' => source[1].to_i,
+        'compiler_module' => modules.first, 'start_ns' => start_ns, 'end_ns' => end_ns)
     end
 
     def compiler_read(capture, traces, identity, producer)
