@@ -77,7 +77,7 @@ module Maintenance
           next row.merge('state' => binding['state'], 'producer' => binding.fetch('producer'))
         end
         if binding['state'] == AssessmentAndroidSDKPlatform::SELECTED_INPUT
-          next row.merge('state' => binding['state'], 'reason' => AssessmentAndroidSDKPlatform::PUBLISHER_GAP)
+          next row.merge(binding.slice('compiler_reads')).merge('state' => binding['state'], 'reason' => AssessmentAndroidSDKPlatform::PUBLISHER_GAP)
         end
         begin
           raise Failure, 'compiler_library_input_fingerprint_unavailable' unless row.dig('identity', 'kind') == 'file' && row['identity']['bytes'].positive?
@@ -348,10 +348,20 @@ module Maintenance
                      0
                    end
       match = input.reject { |key, _| key == 'reason' }.merge('state' => AssessmentAndroidSDKPlatform::BOUND_INPUT, 'publisher_reference' => reference)
+      read = input.fetch('compiler_reads', {})
+      matched = read.fetch('matched_spans', []).map { |span| span.fetch('span_id') }.sort
+      selected = AssessmentAndroidSDKPlatform.selected_calls(result.fetch('invocations', [])).map { |invocation| invocation.fetch('span_id') }.sort
+      # Compiler reads already bind the exact process, span and command window.
+      # Endpoint stability is useful independent evidence, rather than a proxy
+      # for the archive bytes supplied to Kotlin.
+      timing_proven = read['state'] == 'compiler_archive_bytes_matched' && read['identity'] == input['identity'] &&
+        selected.any? && read['selected_spans'] == selected.size && matched == selected && read['unmatched_span_ids'] == []
+      gaps = result.fetch('gaps') - [AssessmentAndroidSDKPlatform::PUBLISHER_GAP, AssessmentAndroidSDKPlatform::TIMING_GAP]
+      gaps << AssessmentAndroidSDKPlatform::TIMING_GAP unless timing_proven
       result.merge('bindings' => bindings.map { |binding| binding.equal?(input) ? match : binding },
-        'gaps' => (result.fetch('gaps') - [AssessmentAndroidSDKPlatform::PUBLISHER_GAP] + [AssessmentAndroidSDKPlatform::TIMING_GAP]).uniq.sort,
-        'coverage' => result.fetch('coverage').merge('android_sdk_platform_publisher_matches' => 1,
-          'android_sdk_platform_window_spans' => span_count))
+        'gaps' => gaps.uniq.sort, 'coverage' => result.fetch('coverage').merge('android_sdk_platform_publisher_matches' => 1,
+          'android_sdk_platform_window_spans' => span_count, 'android_sdk_platform_compiler_read_spans' => matched.size,
+          'android_sdk_platform_selected_spans' => selected.size))
     end
 
     def bind(spec, references)

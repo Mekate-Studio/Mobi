@@ -8,6 +8,8 @@ module Maintenance
     VERSIONS = %w[2.5.0-RC 2.5.0].freeze
     MAX_BYTES = 64 * 1024
     MAX_EVENTS = 8
+    SDK_EVENTS_PER_COMMAND = 64
+    TRACE_SOURCE = %r{\Abuild/logs/amper_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_([1-9]\d{0,8})-[1-9]\d{0,8}_(test|build)/telemetry/kotlin_cli_traces\.jsonl\z}
     COMMANDS = %w[android-test android-build-debug].freeze
     module_function
 
@@ -25,8 +27,10 @@ module Maintenance
       agent = File.join(root, 'agent.jar')
       compile = [tools.fetch('javac'), '--release', '25', '-d', classes, *SOURCES.map { |name| File.expand_path('../' + name, __dir__) }]
       packaging = [
-        [tools.fetch('jar'), '--create', '--file', agent, '--manifest', manifest, '-C', classes, 'mobi/maintenance/MobiResourceJarAgent.class'],
-        [tools.fetch('jar'), '--create', '--file', File.join(root, 'reader.jar'), '-C', classes, 'mobi/maintenance/MobiResourceJarRead.class']
+        [tools.fetch('jar'), '--create', '--file', agent, '--manifest', manifest, '-C', classes, 'mobi/maintenance/MobiResourceJarAgent.class', '-C', classes, 'mobi/maintenance/MobiResourceJarAgent$1.class'],
+        [tools.fetch('jar'), '--create', '--file', File.join(root, 'reader.jar'), *%w[
+          MobiResourceJarRead MobiResourceJarRead$Target MobiResourceJarRead$Read MobiResourceJarRead$Index MobiResourceJarRead$CachedIndex
+        ].flat_map { |name| ['-C', classes, "mobi/maintenance/#{name}.class"] }]
       ]
       commands = [compile, *packaging]
       env = { 'PATH' => '/usr/bin:/bin', 'JAVA_HOME' => java, 'LANG' => 'C', 'LC_ALL' => 'C' }
@@ -39,26 +43,30 @@ module Maintenance
       nil
     end
 
-    def capture(agent, windows)
+    def capture(agent, windows, sdk: false)
       return unless agent && windows && windows.keys.sort == COMMANDS.sort
 
       COMMANDS.to_h do |name|
-        dir = File.join(File.dirname(agent), name)
+        dir = File.join(File.dirname(agent), sdk ? 'sdk-' + name : name)
         files = Dir.children(dir).sort
-        return unless files.size <= MAX_EVENTS
+        return unless files.size <= (sdk ? SDK_EVENTS_PER_COMMAND : MAX_EVENTS)
 
         events = files.map do |file|
-          match = /\Acompiler-([1-9]\d{0,8})-([0-7])\.tsv\z/.match(file)
-          return unless match
+          match = /\Acompiler-([1-9]\d{0,8})-(0|[1-9]\d?)\.tsv\z/.match(file)
+          return unless match && match[2].to_i < (sdk ? 32 : MAX_EVENTS)
 
           path = File.join(dir, file)
           BuildInputs.safe_file!(path, dir)
-          body = File.binread(path, 160)
-          row = /\A(index|entry)\t([1-9]\d{0,19})\t([a-f0-9]{64})\t([1-9]\d{0,5})\n\z/.match(body)
-          return unless row && File.size(path) == body.bytesize
+          body = File.binread(path, 224)
+          row = /\A(index|entry|cached)\t([1-9]\d{0,19})\t([a-f0-9]{64})\t([1-9]\d{0,7})(?:\t([a-z0-9][a-z0-9_-]{0,99}))?(?:\t(0|[1-9]\d?))?\n\z/.match(body)
+          return unless row && File.size(path) == body.bytesize && sdk == !row[5].nil? &&
+            (row[1] == 'cached' ? sdk && row[6] : row[6].nil?)
 
-          { 'pid' => match[1].to_i, 'sequence' => match[2].to_i, 'type' => row[1],
+          event = { 'pid' => match[1].to_i, 'sequence' => match[2].to_i, 'type' => row[1],
             'time_ns' => row[2].to_i, 'sha256' => row[3], 'bytes' => row[4].to_i }
+          event['compiler_module'] = row[5] if sdk
+          event['origin_sequence'] = row[6].to_i if row[6]
+          event
         end
         [name, windows.fetch(name).slice('start_ns', 'end_ns').merge('events' => events)]
       end
@@ -97,7 +105,7 @@ module Maintenance
       return unless matches.one? && (windows.keys - matches.keys).all? { |name| windows.fetch(name).fetch('events').empty? }
 
       command, window = matches.first
-      source = %r{\Abuild/logs/amper_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_([1-9]\d{0,8})-[1-9]\d{0,8}_(test|build)/telemetry/kotlin_cli_traces\.jsonl\z}.match(span['trace_source'].to_s)
+      source = TRACE_SOURCE.match(span['trace_source'].to_s)
       return unless source && source[1].to_i > 1 && source[2] == (command == 'android-test' ? 'test' : 'build')
 
       events = window.fetch('events').sort_by { |row| row.fetch('sequence') }
