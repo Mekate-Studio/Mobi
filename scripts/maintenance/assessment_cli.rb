@@ -366,6 +366,16 @@ module Maintenance
           end
           lines << "- Android SDK compiler input binding: #{bindings.join(', ')}."
         end
+        directory_coverage = %w[baseline candidate].filter_map do |phase|
+          coverage = row.dig('stages', 'security', 'advisories', phase, 'compiler_library_ownership', 'coverage')
+          selected = coverage&.fetch('android_output_directory_producer_observations', 0).to_i
+          next unless selected.positive?
+
+          verified = coverage.fetch('android_output_directory_snapshot_matches', 0)
+          consumers = coverage.fetch('android_output_directory_snapshot_consumer_pairs', 0)
+          "#{phase} #{verified}/#{selected} directory snapshots across #{consumers} consumer pairs"
+        end
+        lines << "- Android compiler output directories: #{directory_coverage.join(', ')}." if directory_coverage.any?
         queue = row.dig('stages', 'security', 'advisories', 'baseline', 'compiler_library_ownership', 'publication_queue')
         if queue
           lines << "- Library publications: #{queue.fetch('finished_publications')} processed, #{queue.fetch('pending_publications')} pending, " +

@@ -98,10 +98,11 @@ executed delegated task. The [paired Kotlin replay](evidence/2026-12-18-android-
 then matched the bytes parsed during app compilation in both phases. See the
 [original Android R.jar producer evidence](evidence/2026-12-12-selected-android-r-jar.md).
 
-The retained Kotlin captures also bind all six selected Android compiler
-output directories per phase to their executed compile tasks. Post-build
-fingerprints and invocation-time byte limits remain explicit. See the
-[Android directory producer evidence](evidence/2026-12-13-android-output-directory-producers.md).
+The retained Kotlin captures bind all six selected Android compiler output
+directories per phase to their executed compile tasks. The paired
+[Android directory byte replay](evidence/2026-12-18-android-output-directory-bytes.md)
+matched those directories at all 26 classpath and friend consumer pairs in
+each phase. See the [original producer evidence](evidence/2026-12-13-android-output-directory-producers.md).
 
 The selected Android 37.0 SDK JAR and platform properties matched Google's
 published revision 2 archive in both retained Kotlin phases. New assessment

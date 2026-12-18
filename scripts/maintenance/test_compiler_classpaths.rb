@@ -243,6 +243,63 @@ module CompilerClasspathsTest
     end
   end
 
+  test('Android directory evidence requires the correct bytes, selection roles and every consumer') do
+    fixture do |roots|
+      write_android_output(roots)
+      raw = android_output_traces
+      first = raw.fetch(1)
+      first['source'] = 'build/logs/amper_2026-12-18_14-00-00_59-58_test/telemetry/kotlin_cli_traces.jsonl'
+      first_span = spans(raw, 1).first
+      args = first_span.fetch('attributes').find { |attribute| attribute['key'] == 'compiler-args' }
+      args.dig('value', 'arrayValue', 'values') << { 'stringValue' => '-module-name=consumer' }
+      second = Marshal.load(Marshal.dump(first))
+      second_span = spans([second]).first
+      second_span.merge!('spanId' => '8' * 16)
+      second_args = second_span.fetch('attributes').find { |attribute| attribute['key'] == 'compiler-args' }
+      second_args.dig('value', 'arrayValue', 'values').last['stringValue'] = '-module-name=consumer_test'
+      raw << second
+      raw.each_index do |i|
+        spans(raw, i).each do |span|
+          version = span['attributes'].find { |attribute| attribute['key'] == 'compiler-version' }
+          version['value']['stringValue'] = '2.5.0' if version
+        end
+      end
+
+      owners = local_capture(raw, roots, version: '2.5.0')
+      capture = owners.fetch('compiler_classpaths')
+      identity = capture.dig('inputs', ANDROID_OUTPUT, 'identity')
+      output = Maintenance::AssessmentAndroidOutputs
+      line = ['consumer', 26, 29, 'shared-core', 'classpath,friend', *identity.values_at('sha256', 'bytes', 'entries')].join("\t") + "\n"
+      snapshot = output.parse_receipt(line, 59)
+      assert(snapshot.dig('inputs', ANDROID_OUTPUT, 'identity') == identity)
+      assert(output.parse_receipt(line.sub('shared-core', '../escape'), 59).nil?)
+      receipts = [snapshot, snapshot.merge('compiler_module' => 'consumer_test')]
+      capture['android_output_directory_snapshots'] = {
+        'android-test' => { 'start_ns' => 1, 'end_ns' => 40, 'receipts' => receipts },
+        'android-build-debug' => { 'start_ns' => 41, 'end_ns' => 50, 'receipts' => [] }
+      }
+      analysis = MOD.analyze(owners, [], traces: raw)
+      proof = analysis['bindings'].first.dig('producer', 'compiler_input_snapshots')
+      assert(proof['state'] == 'compiler_directory_bytes_matched' && proof['consumers'].map { |row| row['span_id'] } == ['7' * 16, '8' * 16])
+      assert(!analysis['gaps'].include?('android_output_directory_compile_time_bytes_unproven') && !analysis['selected_classpath_proven'])
+
+      [
+        ->(rows) { rows.pop },
+        ->(rows) { rows.last['pid'] += 1 },
+        ->(rows) { rows.last['end_ns'] = 35 },
+        ->(rows) { rows.last.dig('inputs', ANDROID_OUTPUT)['roles'] = ['classpath'] },
+        ->(rows) { rows.last.dig('inputs', ANDROID_OUTPUT, 'identity')['sha256'] = 'f' * 64 },
+        ->(rows) { rows << rows.first }
+      ].each do |mutate|
+        copy = Marshal.load(Marshal.dump(owners))
+        mutate.call(copy.dig('compiler_classpaths', 'android_output_directory_snapshots', 'android-test', 'receipts'))
+        result = MOD.analyze(copy, [], traces: raw)
+        assert(result['bindings'].first.dig('producer', 'compiler_input_snapshots').nil?)
+        assert(result['gaps'].include?('android_output_directory_compile_time_bytes_unproven'))
+      end
+    end
+  end
+
   test('Android directory ownership refuses bad output declarations, execution and consumer timing') do
     fixture do |roots|
       write_android_output(roots)
@@ -278,10 +335,11 @@ module CompilerClasspathsTest
     data
   end
 
-  def self.local_capture(raw, roots)
+  def self.local_capture(raw, roots, version: '2.4.10')
     config = settings('shared-core').merge(settings('consumer'))
-    capture = MOD.capture(raw, config, roots, compiler_version: '2.4.10')
-    { 'state' => 'collected', 'compiler_version' => '2.4.10', 'invocations' => capture['invocations'],
+    config.each_value { |fragments| fragments.each_value { |fragment| fragment.fetch('kotlin')['version'] = version } }
+    capture = MOD.capture(raw, config, roots, compiler_version: version)
+    { 'state' => 'collected', 'compiler_version' => version, 'invocations' => capture['invocations'],
       'effective_settings' => config, 'compiler_classpaths' => capture, 'compiler_traces_sha256' => Maintenance.digest(raw),
       'effective_settings_sha256' => Maintenance.digest(config), 'selected_plugin_artifacts' => {},
       'delegated_graphs' => [{ 'data' => BuildInputsTest.delegated }] }

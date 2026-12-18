@@ -88,7 +88,7 @@ module Maintenance
       @code_files += %w[assessment_services.py lib/assessment_services.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files += %w[assessment_provider_trace.java lib/assessment_provider_trace.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files << File.join(root, 'scripts/maintenance/lib/assessment_kotlin_tuple.rb')
-      @code_files += %w[MobiResourceJarAgent.java MobiResourceJarRead.java lib/assessment_android_resource_jar.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
+      @code_files += %w[MobiResourceJarAgent.java MobiResourceJarRead.java MobiOutputDirectoryRead.java lib/assessment_android_resource_jar.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files += %w[javac jar].map { |name| File.join(java, 'bin', name) }.select { |path| File.executable?(path) }
       @code_files += %w[java jfr].map { |name| File.join(java, 'bin', name) }.select { |path| File.executable?(path) }
       @code_files << '/usr/bin/python3' if File.executable?('/usr/bin/python3')

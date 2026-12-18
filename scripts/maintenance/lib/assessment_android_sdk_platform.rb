@@ -141,7 +141,7 @@ module Maintenance
       return unless test.fetch('end_ns') <= build.fetch('start_ns')
 
       timed = BuildInputs.invocations(traces, compiler_version: versions.first, include_arguments: true, include_timing: true).group_by { |span| span.fetch('span_id') }
-      spans = calls.map { |call| read_span(call, timed.fetch(call.fetch('span_id'), []), windows) }
+      spans = calls.map { |call| AssessmentAndroidResourceJar.compiler_span(call, timed.fetch(call.fetch('span_id'), []), windows) }
       return if spans.any?(&:nil?) || spans.map { |span| span.fetch('span_id') }.uniq.size != calls.size
 
       scopes = spans.group_by { |span| span.values_at('command', 'pid', 'compiler_module') }
@@ -185,31 +185,6 @@ module Maintenance
         'evidence_sha256' => Maintenance.digest(windows) }
     rescue Failure, ArgumentError, KeyError, TypeError, NoMethodError
       nil
-    end
-
-    def read_span(call, candidates, windows)
-      return unless candidates.one?
-
-      span = candidates.first
-      return unless span.values_at('producer', 'module', 'arguments_sha256') == call.values_at('producer', 'module', 'arguments_sha256') &&
-        span['span_id'].to_s.match?(/\A(?!0{16}\z)[a-f0-9]{16}\z/) && span['trace_id'].to_s.match?(/\A(?!0{32}\z)[a-f0-9]{32}\z/)
-
-      times = span.values_at('span_start_ns', 'span_end_ns').map(&:to_s)
-      return unless times.all? { |time| time.match?(/\A[1-9]\d{0,19}\z/) }
-
-      start_ns, end_ns = times.map(&:to_i)
-      matches = windows.select { |_name, window| window.fetch('start_ns') <= start_ns && start_ns < end_ns && end_ns <= window.fetch('end_ns') }
-      return unless matches.one?
-
-      command = matches.keys.first
-      source = AssessmentAndroidResourceJar::TRACE_SOURCE.match(span['trace_source'].to_s)
-      return unless source && source[1].to_i > 1 && source[2] == (command == 'android-test' ? 'test' : 'build')
-
-      modules = span.fetch('arguments').grep(/\A-module-name=[a-z0-9][a-z0-9_-]{0,99}\z/).map { |arg| arg.delete_prefix('-module-name=') }
-      return unless modules.one? && [call.fetch('module'), call.fetch('module') + '_test'].include?(modules.first)
-
-      span.slice('trace_id', 'span_id').merge('command' => command, 'pid' => source[1].to_i,
-        'compiler_module' => modules.first, 'start_ns' => start_ns, 'end_ns' => end_ns)
     end
 
     def command_sample(sdk)

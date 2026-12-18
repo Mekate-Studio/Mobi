@@ -414,6 +414,7 @@ module Maintenance
         gaps << state unless state == 'published_library_archive_bytes_match'
         archive.merge('published_components' => components, 'publication_state' => state)
       end
+      directory_snapshots = bindings.filter_map { |binding| binding.dig('producer', 'compiler_input_snapshots') }
       result = { 'state' => 'incomplete', 'scope' => 'explicit_input_publication_correspondence_not_resolver_graph_or_shading',
         'requirements_sha256' => Maintenance.digest(spec), 'capture_sha256' => spec.fetch('capture_sha256'),
         'invocations' => spec.fetch('invocations'), 'bindings' => bindings, 'archives' => archives,
@@ -422,6 +423,8 @@ module Maintenance
           'local_klib_producer_observations' => bindings.count { |row| row['state'] == 'selected_local_klib_producer_observed' },
           'android_resource_task_observations' => bindings.count { |row| row['state'] == 'selected_android_resource_task_output_observed' },
           'android_output_directory_producer_observations' => bindings.count { |row| row['state'] == 'selected_android_output_directory_producer_observed' },
+          'android_output_directory_snapshot_matches' => directory_snapshots.size,
+          'android_output_directory_snapshot_consumer_pairs' => directory_snapshots.sum { |snapshot| snapshot.fetch('consumers').size },
           'android_sdk_platform_publisher_matches' => 0, 'android_sdk_platform_window_spans' => 0,
           'verified_inputs' => bindings.count { |row| row['verified'] }, 'verified_archive_matches' => archives.count { |row| row['publication_state'] == 'published_library_archive_bytes_match' } },
         'selected_classpath_proven' => false, 'adoption_authorized' => false, 'retirement_authorized' => false }
