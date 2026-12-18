@@ -208,6 +208,9 @@ module Maintenance
         unless complete_archive_links
           classpaths['gaps'] = Array(classpaths['gaps']) | ['swift_export_app_archive_bytes_unproven']
         end
+        unless complete_archive_links && @swift_archive_links.values.all? { |row| row.dig('implicit_stdlib', 'state') == 'matched' }
+          classpaths['gaps'] = Array(classpaths['gaps']) | ['swift_export_native_stdlib_bytes_unproven']
+        end
       end
       write_evidence('compiler-classpaths', classpaths)
       { 'state' => 'collected', 'compiler_version' => versions.first, 'toolchain_version' => @version,

@@ -140,6 +140,13 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
 
     @Override
     public byte[] transform(ClassLoader loader, String name, Class<?> previous, ProtectionDomain origin, byte[] bytes) {
+        if (loader != null && previous == null && MobiNativeStdlibTrace.enabled(name)) {
+            try {
+                return MobiNativeStdlibTrace.instrument(loader, name, bytes);
+            } catch (Exception unsupported) {
+                return null;
+            }
+        }
         boolean cache = CACHE.equals(name);
         boolean compiler = JVM_COMPILER.equals(name);
         boolean nativeMain = NATIVE_MAIN.equals(name);

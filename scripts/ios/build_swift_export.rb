@@ -34,10 +34,10 @@ module MobiSwiftExport
       FileUtils.mkdir_p(@output)
     end
 
-    def command(name, args)
+    def command(name, args, extra_env: {})
       puts '[swift-export] ' + name
       $stdout.flush
-      text, status = Open3.capture2e(@environment || {}, *args, chdir: @root)
+      text, status = Open3.capture2e((@environment || {}).merge(extra_env), *args, chdir: @root)
       File.write(File.join(@output, name + '.log'), text)
       @commands ||= []
       @commands << { 'name' => name, 'argv' => args, 'exit' => status.exitstatus }
@@ -115,7 +115,9 @@ module MobiSwiftExport
       files = inputs.map { |m| m.fetch('path') } + @modules.select { |m| m.fetch('kind') == 'bridge' }.map { |m| m.fetch('kotlin') }
       if ENV['MOBI_SWIFT_ARCHIVE_EVIDENCE'] == '1' && @platform == 'iphonesimulator' && @configuration == 'Debug'
         return ArchiveEvidence.build(args, files: files, native: @native, version: @compiler_version, sdk: sdk,
-          roots: [File.realpath(@root), File.realpath(@cache)], output: @output) { |actual| command('native', actual) }
+          roots: [File.realpath(@root), File.realpath(@cache)], output: @output, observe_stdlib: true) do |actual, token|
+          command('native', actual, extra_env: { 'MOBI_SWIFT_STDLIB_OBSERVATION' => token })
+        end
       end
 
       signature = Digest::SHA256.hexdigest(JSON.generate([args, sdk, files.map { |p| [p, Digest::SHA256.file(p).hexdigest] }]))
