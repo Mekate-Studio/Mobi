@@ -4,7 +4,7 @@ require_relative 'build_inputs'
 
 module Maintenance
   module AssessmentAndroidResourceJar
-    SOURCES = %w[MobiResourceJarAgent.java MobiResourceJarRead.java MobiOutputDirectoryRead.java MobiLocalKlibRead.java].freeze
+    SOURCES = %w[MobiResourceJarAgent.java MobiResourceJarRead.java MobiOutputDirectoryRead.java MobiLocalKlibRead.java MobiNativeStdlibTrace.java].freeze
     VERSIONS = %w[2.5.0-RC 2.5.0].freeze
     MAX_BYTES = 64 * 1024
     MAX_EVENTS = 8
@@ -31,7 +31,7 @@ module Maintenance
           '-C', classes, 'mobi/maintenance/MobiResourceJarAgent$2.class'],
         [tools.fetch('jar'), '--create', '--file', File.join(root, 'reader.jar'), *%w[
           MobiResourceJarRead MobiResourceJarRead$Target MobiResourceJarRead$Read MobiResourceJarRead$Index MobiResourceJarRead$CachedIndex
-          MobiLocalKlibRead MobiLocalKlibRead$Identity MobiLocalKlibRead$Session
+          MobiLocalKlibRead MobiLocalKlibRead$Identity MobiLocalKlibRead$Session MobiNativeStdlibTrace
           MobiOutputDirectoryRead MobiOutputDirectoryRead$FileValue MobiOutputDirectoryRead$Identity
           MobiOutputDirectoryRead$Input MobiOutputDirectoryRead$Session MobiOutputDirectoryRead$Budget
         ].flat_map { |name| ['-C', classes, "mobi/maintenance/#{name}.class"] }]

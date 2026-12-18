@@ -5,6 +5,7 @@ require 'fileutils'
 require 'json'
 require 'tempfile'
 require 'tmpdir'
+require_relative 'native_stdlib_evidence'
 
 module MobiSwiftExport
   module ArchiveEvidence
@@ -38,13 +39,14 @@ module MobiSwiftExport
       end
     end
 
-    def read_file(path, limit, copy: nil)
+    def read_file(path, limit, copy: nil, allow_empty: false)
       hash = Digest::SHA256.new
       size = 0
       state = nil
       File.open(path, File::RDONLY | File::NOFOLLOW) do |file|
         before = file.stat
-        raise Unavailable, 'swift_archive_file_size_limit' unless before.file? && before.size.between?(1, limit)
+        minimum = allow_empty ? 0 : 1
+        raise Unavailable, 'swift_archive_file_size_limit' unless before.file? && before.size.between?(minimum, limit)
 
         state = file_state(before)
         while (chunk = file.read(128 * 1024))
@@ -113,7 +115,9 @@ module MobiSwiftExport
 
     def reuse?(cached, expected, archive)
       body = cached && cached['archive_receipt']
-      return false unless body.is_a?(Hash) && body.reject { |key, _value| key == 'archive' } == expected &&
+      return false unless body.is_a?(Hash) &&
+                          body.reject { |key, _value| %w[archive implicit_stdlib_observation].include?(key) } == expected &&
+                          (!expected.key?('implicit_stdlib_input') || NativeStdlibEvidence.verified?(body)) &&
                           cached['archive_sha256'] == body.dig('archive', 'sha256') &&
                           File.file?(archive) && !File.symlink?(archive) && (File.stat(archive).mode & 0o222).zero?
 
@@ -122,7 +126,7 @@ module MobiSwiftExport
       false
     end
 
-    def build(args, files:, native:, version:, sdk:, roots:, output:)
+    def build(args, files:, native:, version:, sdk:, roots:, output:, observe_stdlib: false)
       archive = File.join(output, 'Package/libMobiNative.a')
       stamp = File.join(output, 'native-cache.json')
       use = File.join(output, 'native-use.json')
@@ -132,8 +136,10 @@ module MobiSwiftExport
       expected = { 'schema' => SCHEMA, 'kotlin' => version, 'target' => 'ios_simulator_arm64', 'sdk' => sdk,
                    'inputs' => rows, 'compiler' => compiler_identity(native),
                    'argv_sha256' => Digest::SHA256.hexdigest(JSON.generate(args)) }
+      stdlib = NativeStdlibEvidence.snapshot(native) if observe_stdlib
+      expected['implicit_stdlib_input'] = stdlib && stdlib.fetch('identity') if observe_stdlib
       cached = read_record(stamp)
-      reused = reuse?(cached, expected, archive)
+      reused = reuse?(cached, expected, archive) && (!observe_stdlib || NativeStdlibEvidence.stable?(stdlib))
       if reused
         puts '[swift-export] Reusing native archive receipt for unchanged inputs'
         receipt = cached.fetch('archive_receipt')
@@ -156,7 +162,9 @@ module MobiSwiftExport
             [copy, observed]
           end
           actual[args.index('-o') + 1] = File.join(temporary, 'MobiNative')
-          yield actual
+          token = NativeStdlibEvidence.token if stdlib
+          log = yield actual, token
+          stdlib_observation = NativeStdlibEvidence.confirm(log, token, native, stdlib) if token
           unless copies.all? { |file, identity| read_file(file, MAX_FILE).first == identity } &&
                  compiler_identity(native) == expected.fetch('compiler')
             raise Unavailable, 'swift_archive_compiler_inputs_changed'
@@ -166,7 +174,9 @@ module MobiSwiftExport
           identity = read_file(product, MAX_FILE).first
           File.chmod(0o444, product)
           File.rename(product, archive)
-          expected.merge('archive' => identity)
+          result = expected.merge('archive' => identity)
+          result['implicit_stdlib_observation'] = stdlib_observation if stdlib_observation
+          result
         end
         atomic_record(stamp, { 'signature' => signature, 'archive_sha256' => receipt.dig('archive', 'sha256'),
           'argv' => args, 'sdk' => sdk, 'archive_receipt' => receipt })
@@ -225,10 +235,15 @@ module MobiSwiftExport
         raise Unavailable, 'swift_archive_output_changed'
       end
 
-      { 'state' => 'app_linked_archive_bytes_matched', 'mode' => use.fetch('mode'), 'kotlin' => stored.fetch('kotlin'),
+      result = { 'state' => 'app_linked_archive_bytes_matched', 'mode' => use.fetch('mode'), 'kotlin' => stored.fetch('kotlin'),
         'inputs' => stored.fetch('inputs').group_by { |row| row.fetch('role') }.transform_values(&:size),
         'archive' => identity, 'receipt_sha256' => use.fetch('receipt_sha256'),
         'linker_dependency_sha256' => dependency_sha256, 'linked_product' => read_file(product, MAX_FILE).first }
+      if NativeStdlibEvidence.verified?(stored)
+        result['implicit_stdlib'] = { 'state' => 'matched', 'identity' => stored.fetch('implicit_stdlib_input'),
+          'fresh_compiler_cache' => 'none_selected' }
+      end
+      result
     rescue Unavailable, SystemCallError, KeyError, TypeError, NoMethodError => error
       { 'state' => 'incomplete', 'reason' => error.is_a?(Unavailable) ? error.message : 'swift_archive_link_evidence_unavailable' }
     end

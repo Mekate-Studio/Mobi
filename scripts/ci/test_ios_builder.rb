@@ -333,7 +333,7 @@ module IOSBuilderTest
       FileUtils.mkdir_p(File.join(project, 'scripts/dev'))
       FileUtils.mkdir_p(File.join(project, 'scripts/ios'))
       %w[ios_open.sh common.sh].each { |name| FileUtils.cp(File.join(ROOT, 'scripts/dev', name), File.join(project, 'scripts/dev')) }
-      %w[build_swift_export.rb swift_export_archive_evidence.rb].each do |name|
+      %w[build_swift_export.rb swift_export_archive_evidence.rb native_stdlib_evidence.rb].each do |name|
         FileUtils.cp(File.join(ROOT, 'scripts/ios', name), File.join(project, 'scripts/ios'))
       end
       FileUtils.rm(File.join(project, 'ios-app/module.xcodeproj/xcshareddata/xcschemes/app.xcscheme'))
@@ -397,6 +397,10 @@ module IOSBuilderTest
         FileUtils.mkdir_p(File.dirname(file))
         File.binwrite(file, name)
       end
+      stdlib = MobiSwiftExport::NativeStdlibEvidence
+      manifest = File.join(native, stdlib::PATH, 'default/manifest')
+      FileUtils.mkdir_p(File.dirname(manifest))
+      File.binwrite(manifest, "unique_name=stdlib\n")
       bridge = File.join(root, 'bridge.kt')
       library = File.join(root, 'input.klib')
       File.binwrite(bridge, 'generated Kotlin')
@@ -407,12 +411,14 @@ module IOSBuilderTest
       compilations = 0
       build = lambda do
         helper.build(args, files: [library, bridge], native: native, version: '2.5.0', sdk: 'fixture-sdk',
-          roots: [root], output: output) do |actual|
+          roots: [root], output: output, observe_stdlib: true) do |actual, token|
           assert(actual[5] != bridge && actual[7] != library)
           assert(actual.values_at(5, 7).map { |file| File.binread(file) } == [File.binread(bridge), File.binread(library)])
           assert(actual.values_at(5, 7).all? { |file| (File.stat(file).mode & 0o222).zero? })
           File.binwrite(actual.fetch(4).sub(/MobiNative\z/, 'libMobiNative.a'), 'archive payload')
           compilations += 1
+          ["source #{native}/#{stdlib::PATH}", 'stdlib-cache-count 0', 'link-cache-counts 0,0']
+            .map { |row| "MOBI_NATIVE_STDLIB #{token} #{row}\n" }.join
         end
       end
       ld_record = lambda do |linked|
@@ -426,6 +432,8 @@ module IOSBuilderTest
       first = helper.linked_archive(root, 'ios-test', start)
       assert(first.values_at('state', 'mode') == %w[app_linked_archive_bytes_matched built], first.inspect)
       assert(first['inputs'] == { 'bridge_source' => 1, 'library' => 1 })
+      assert(first['implicit_stdlib'] == { 'state' => 'matched', 'identity' => stdlib.snapshot(native).fetch('identity'),
+        'fresh_compiler_cache' => 'none_selected' })
       assert(helper.linked_archive(root, 'ios-test', helper.now_ns)['reason'] == 'swift_archive_receipt_or_link_stale')
       ld_record.call(File.join(root, 'different', 'libMobiNative.a'))
       assert(helper.linked_archive(root, 'ios-test', start)['reason'] == 'swift_archive_app_link_selection_mismatch')
@@ -449,6 +457,41 @@ module IOSBuilderTest
       File.utime(age, age, library)
       build.call
       assert(compilations == 3 && File.binread(stamp) != initial)
+
+      stamp_before_stdlib_change = File.binread(stamp)
+      age = File.mtime(manifest)
+      File.binwrite(manifest, "unique_name=stdliB\n")
+      File.utime(age, age, manifest)
+      build.call
+      assert(compilations == 4 && File.binread(stamp) != stamp_before_stdlib_change)
+    end
+  end
+
+  test('stdlib proof requires the resolved bundled source and an observed empty compiler-cache selection') do
+    helper = MobiSwiftExport::NativeStdlibEvidence
+    Dir.mktmpdir('mobi-implicit-stdlib-') do |dir|
+      root = File.realpath(dir)
+      source = File.join(root, helper::PATH)
+      FileUtils.mkdir_p(source)
+      File.binwrite(File.join(source, 'manifest'), 'stdlib')
+      File.binwrite(File.join(source, 'valid-empty-entry'), '')
+      before = helper.snapshot(root)
+      token = helper.token
+      render = ->(rows) { rows.map { |row| "MOBI_NATIVE_STDLIB #{token} #{row}\n" }.join }
+      rows = ["source #{source}", 'stdlib-cache-count 0', 'link-cache-counts 0,0']
+      assert(helper.confirm(render.call(rows), token, root, before) == helper::OBSERVATION)
+      [
+        ["source #{source}2", rows[1], rows[2]],
+        [rows[0], 'stdlib-cache-count 1', rows[2]],
+        [rows[0], rows[1], 'link-cache-counts 1,0'],
+        rows.take(2),
+        rows + ['error overflow']
+      ].each { |refused| assert(helper.confirm(render.call(refused), token, root, before).nil?) }
+      assert(helper.confirm(render.call(rows), helper.token, root, before).nil?)
+      File.binwrite(File.join(source, 'manifest'), 'stdliB')
+      assert(helper.confirm(render.call(rows), token, root, before).nil?)
+      File.symlink(File.join(source, 'manifest'), File.join(source, 'alias'))
+      assert(helper.snapshot(root).nil?)
     end
   end
   failures = @tests.count do |name, block|

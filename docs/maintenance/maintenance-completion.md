@@ -99,6 +99,9 @@ The simulator Debug assessment also binds the explicit KLib and bridge inputs
 to the Swift export archive that Apple’s linker selects for the app. A warm
 build must validate the archive receipt before reuse. See the
 [Swift export archive evidence](evidence/2026-12-18-swift-export-app-archive.md).
+The [implicit stdlib receipt](evidence/2026-12-18-kotlin-native-stdlib-bytes.md)
+also binds the bundled stdlib selected by that archive compiler and checks the
+cached archive's stdlib identity before reuse.
 
 The adopted Android Debug capture matched the selected resource JAR to its
 executed delegated task. The [paired Kotlin replay](evidence/2026-12-18-android-resource-jar-compiler-bytes.md)
