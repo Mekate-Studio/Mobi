@@ -55,7 +55,7 @@ module Maintenance
       end
       %w[planned_count action_count].each { |key| count!(transforms.fetch(key)) }
       if transforms['state'] == 'observed'
-        raise Failure, 'Unreviewed Jetifier observer version' unless %w[9.5.0 9.6.1].include?(transforms['gradle']) && transforms['reason'].nil?
+        raise Failure, 'Unreviewed Jetifier observer version' unless %w[9.5.0 9.6.1 9.8.0].include?(transforms['gradle']) && transforms['reason'].nil?
       else
         raise Failure, 'Incomplete Jetifier observer has no reason' if transforms['reason'].to_s.empty?
         reasons << 'transform_observer_incomplete'

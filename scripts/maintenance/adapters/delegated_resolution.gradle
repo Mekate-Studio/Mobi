@@ -108,7 +108,8 @@ def containerIdentity = { clazz ->
     }
     identity(file)
 }
-if (gradle.gradleVersion in ['9.5.0', '9.6.1']) {
+// Gradle 9.8.0 still emits the same planned, identity and action events.
+if (gradle.gradleVersion in ['9.5.0', '9.6.1', '9.8.0']) {
     try {
         def loader = gradle.class.classLoader
         def managerType = loader.loadClass('org.gradle.internal.operations.BuildOperationListenerManager')

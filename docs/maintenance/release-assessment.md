@@ -431,9 +431,14 @@ coverage and the derived receipt digest; stored coverage flags are rederived.
 Interpretation caps are 32 MiB of input/output text, 4,096 delegated scopes,
 8,192 artifact references, 768 archives, 512 plugins and 2,048 invocations.
 Overflow credits no partial bindings and makes no additional provider requests.
-The complete selected classpath flag remains false. Existing
-unsupported AGP/transform APIs and unrehearsed target scopes remain gaps. Published
-compiler-plugin references use scoped executed effective settings as leads,
+The complete selected classpath flag remains false. The private observer supports
+the delegated Gradle 9.8.0 and AGP 9.3.1 combination. The assessment validates
+effective Jetifier option coverage and planned, identity and action events with
+the same reader as the compatibility report. A bounded disabled result covers
+the captured Android Debug builds. Artifact-transform input and output bytes,
+parser reachability and advisory decisions require their own evidence. Unsupported
+APIs and unrehearsed target scopes remain gaps. Published compiler-plugin
+references use scoped executed effective settings as leads,
 including the implicit Compose coordinate read from official Toolchain source
 at the executed version's immutable Git commit. The narrow source reader
 verifies Git blob/body identities; unfamiliar mappings remain incomplete.
