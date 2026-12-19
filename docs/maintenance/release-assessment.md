@@ -483,6 +483,14 @@ producer completion before every selected consumer. It attaches the post-build
 fingerprint and retains the invocation-time byte gap. Publication leads come
 from Maven inputs. See the [local KLib evidence](evidence/2026-12-12-local-klib-producers.md).
 
+The ARM64 simulator test executable also carries a scoped implicit stdlib proof.
+The pinned compiler observer fingerprints the resolved stdlib directory and
+matches stdlib-owned cache binaries against the file lists passed to the actual
+Apple linker. It checks every selected cache binary before and after the
+successful link and binds the receipt to the exact test-link span and compiler
+version. The report retains the cache count, total bytes and inventory digest.
+This local proof adds zero provider requests.
+
 Selected Android Debug compiler output directories can carry an observed
 local producer. The assessor checks the exact task output declaration and
 compiler execution in the bound trace, requires an unambiguous producer, and

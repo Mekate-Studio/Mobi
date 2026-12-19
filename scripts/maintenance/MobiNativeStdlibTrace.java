@@ -22,7 +22,7 @@ import java.util.Properties;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** The Swift export archive proof only enables these hooks on its own konanc process. */
+/** Native backend hooks shared by the Swift export and simulator test-link proofs. */
 public final class MobiNativeStdlibTrace {
     private static final String DAG = "org/jetbrains/kotlin/backend/konan/library/KlibDAG";
     private static final String CACHES = "org/jetbrains/kotlin/backend/konan/CachedLibraries";
@@ -45,6 +45,7 @@ public final class MobiNativeStdlibTrace {
                     + "Lorg/jetbrains/kotlin/backend/konan/library/KlibDAG;Ljava/util/Map;Ljava/util/List;Ljava/nio/file/Path;"
                     + "Ljava/util/List;Lorg/jetbrains/kotlin/library/KotlinLibrary;)V",
             LINK, "(Ljava/util/List;Ljava/util/List;)V");
+    private static final ClassDesc SIMULATOR = ClassDesc.of("mobi.maintenance.MobiSimulatorStdlibRead");
     private static final ClassDesc TRACE = ClassDesc.of("mobi.maintenance.MobiNativeStdlibTrace");
     private static final ClassDesc MAP = ClassDesc.of("java.util.Map");
     private static final String TOKEN = System.getenv("MOBI_SWIFT_STDLIB_OBSERVATION");
@@ -53,7 +54,7 @@ public final class MobiNativeStdlibTrace {
     private MobiNativeStdlibTrace() {}
 
     public static boolean enabled(String name) {
-        return TOKEN != null && TOKEN.matches("[0-9a-f]{32}") && name != null && CLASSES.containsKey(name);
+        return (TOKEN != null && TOKEN.matches("[0-9a-f]{32}") || MobiSimulatorStdlibRead.enabled()) && name != null && CLASSES.containsKey(name);
     }
 
     public static byte[] instrument(ClassLoader loader, String name, byte[] bytes) throws NoSuchAlgorithmException {
@@ -61,7 +62,7 @@ public final class MobiNativeStdlibTrace {
         if (!digest.equals(CLASSES.get(name))) return null;
 
         var file = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(ClassHierarchyResolver.ofResourceParsing(loader).cached()));
-        if (COMMAND.equals(name)) return instrumentArchiver(file, bytes);
+        if (COMMAND.equals(name)) return instrumentCommand(file, bytes);
 
         int[] matched = {0};
         byte[] updated = file.transformClass(file.parse(bytes), ClassTransform.transformingMethods(
@@ -87,7 +88,7 @@ public final class MobiNativeStdlibTrace {
         return matched[0] == 1 && file.verify(updated).isEmpty() ? updated : null;
     }
 
-    private static byte[] instrumentArchiver(ClassFile file, byte[] bytes) {
+    private static byte[] instrumentCommand(ClassFile file, byte[] bytes) {
         int[] matched = {0, 0};
         byte[] updated = file.transformClass(file.parse(bytes), ClassTransform.transformingMethods(
                 method -> method.methodName().equalsString("runProcess") && method.methodType().equalsString("()I"),
@@ -102,6 +103,11 @@ public final class MobiNativeStdlibTrace {
                         if (before) code.iconst_1();
                         else code.iconst_0();
                         code.invokestatic(TRACE, "skparagraph", MethodTypeDesc.ofDescriptor("(Ljava/util/List;Z)V"));
+                        if (before) code.iconst_m1();
+                        else code.dup();
+                        code.aload(0).invokevirtual(ClassDesc.ofInternalName(COMMAND), "getArgsWithExecutable",
+                                MethodTypeDesc.ofDescriptor("()Ljava/util/List;"));
+                        code.invokestatic(SIMULATOR, "command", MethodTypeDesc.ofDescriptor("(ILjava/util/List;)V"));
                     }
                     code.with(element);
                 })));
@@ -134,7 +140,7 @@ public final class MobiNativeStdlibTrace {
         }
     }
 
-    private static byte[] readRegular(Path path, int limit) throws IOException {
+    static byte[] readRegular(Path path, int limit) throws IOException {
         if (!path.isAbsolute() || !path.normalize().equals(path)) throw new IOException("Unexpected archive path");
         Path logical = path;
         path = path.toRealPath();
@@ -188,6 +194,7 @@ public final class MobiNativeStdlibTrace {
             }
             if (stdlib == null || !stdlib.endsWith("klib/common/stdlib")) throw new IllegalArgumentException();
 
+            MobiSimulatorStdlibRead.resolved(stdlib);
             emit("source", stdlib.toString());
             Path platformRoot = stdlib.getParent().getParent().getParent().resolve(PLATFORM_ROOT);
             if (platforms.stream().anyMatch(path -> !platformRoot.equals(path.getParent()))) {
@@ -196,6 +203,7 @@ public final class MobiNativeStdlibTrace {
             }
             emit("platform-sources", String.join("\t", platforms.stream().map(path -> path.getFileName().toString()).toList()));
         } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            MobiSimulatorStdlibRead.unavailable();
             emit("error", "native-library-graph");
         }
     }
@@ -203,27 +211,36 @@ public final class MobiNativeStdlibTrace {
     public static void selectedCaches(Map<?, ?> caches) {
         try {
             if (caches.size() > 2048) throw new IllegalArgumentException();
+            Object stdlibCache = null;
             int stdlib = 0;
             int platforms = 0;
             for (var entry : caches.entrySet()) {
                 if (entry.getValue() == null) continue;
 
                 String name = uniqueName(entry.getKey());
-                if ("stdlib".equals(name)) stdlib++;
+                if ("stdlib".equals(name)) {
+                    stdlib++;
+                    stdlibCache = entry.getValue();
+                }
                 if (name.startsWith(PLATFORM_PREFIX)) platforms++;
             }
+            if (stdlib <= 1) MobiSimulatorStdlibRead.cacheResolved(stdlibCache);
+            else MobiSimulatorStdlibRead.unavailable();
             emit("stdlib-cache-count", Integer.toString(stdlib));
             emit("platform-cache-count", Integer.toString(platforms));
         } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            MobiSimulatorStdlibRead.unavailable();
             emit("error", "stdlib-cache-selection");
         }
     }
 
     public static void linkCaches(List<?> statics, List<?> dynamics) {
+        MobiSimulatorStdlibRead.linkCaches(statics, dynamics);
         emit("link-cache-counts", statics.size() + "," + dynamics.size());
     }
 
     private static void emit(String kind, String value) {
+        if (TOKEN == null) return;
         int count = RECORDS.incrementAndGet();
         if (count > 16) {
             if (count == 17) System.err.println("MOBI_NATIVE_STDLIB " + TOKEN + " error overflow");

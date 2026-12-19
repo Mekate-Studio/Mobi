@@ -9,6 +9,7 @@ require_relative 'assessment_compiler_plugins'
 require_relative 'assessment_classpaths'
 require_relative 'assessment_compiler_libraries'
 require_relative 'assessment_android_transform'
+require_relative 'assessment_simulator_stdlib'
 require_relative 'assessment_archive_jar_cache'
 
 module Maintenance
@@ -32,6 +33,8 @@ module Maintenance
       gaps.concat(classpaths.fetch('gaps'))
       gaps << 'non_jar_downloaded_artifact_owner_provenance_unassigned' unless provenance.fetch('uninspected_downloaded_artifact_kinds', {}).empty?
       owners = provenance.fetch('owner_inputs', {})
+      stdlib = AssessmentSimulatorStdlib.derive(owners.fetch('compiler_classpaths', {}), compiler_traces, owners['compiler_version'])
+      gaps << AssessmentSimulatorStdlib::GAP unless stdlib['state'] == 'test_link_stdlib_bytes_matched'
       plugin_requirements = AssessmentCompilerPlugins.requirements(owners, authority: plugin_authority)
       gaps.concat(plugin_requirements.fetch('gaps'))
       plugin_requirements.fetch('roots').each do |component|
@@ -113,6 +116,7 @@ module Maintenance
         'plugin_requirements' => plugin_requirements, 'library_requirements' => library_requirements,
         'observed_owner_inputs' => owners.slice('state', 'compiler_version', 'complete_target_graph').merge('selected_plugin_count' => owners.fetch('selected_plugin_artifacts', {}).size,
           'maplibre_native_transform' => transform,
+          'simulator_test_stdlib' => stdlib,
           'byte_bindings' => ownership.slice('state', 'authority', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(ownership)),
           'compiler_classpaths' => classpaths.slice('state', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(classpaths))) }
     rescue KeyError, TypeError, NoMethodError, URI::InvalidURIError
