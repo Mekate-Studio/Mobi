@@ -3,6 +3,7 @@
 require_relative 'advisory_review'
 require_relative 'upgrade_graph'
 require_relative 'build_inputs'
+require_relative 'jetifier_conditions'
 require_relative 'assessment_ownership'
 require_relative 'assessment_compiler_plugins'
 require_relative 'assessment_classpaths'
@@ -44,11 +45,9 @@ module Maintenance
         (origins[Maintenance.digest(query)] ||= []) << 'compiler_library_publication_lead_unverified'
       end
       if owners['state'] == 'collected'
-        owners.fetch('delegated_graphs').each do |packet|
-          conditions = packet.fetch('data')['jetifier_conditions']
-          unless conditions.is_a?(Hash) && conditions.dig('transforms', 'state') == 'observed' && Array(conditions['projects']).all? { |project| project['state'] == 'collected' }
-            gaps << 'delegated_transform_or_agp_conditions_unproven'
-          end
+        delegated = owners.fetch('delegated_graphs')
+        gaps << 'delegated_transform_or_agp_conditions_unproven' unless measured_android_conditions?(delegated)
+        delegated.each do |packet|
           BuildInputs.delegated!(packet.fetch('data')).each do |scope|
             gaps << 'delegated_uncollected_configurations' if scope['state'] == 'not_collected'
             Array(scope['nodes']).each do |node|
@@ -114,6 +113,14 @@ module Maintenance
           'compiler_classpaths' => classpaths.slice('state', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(classpaths))) }
     rescue KeyError, TypeError, NoMethodError, URI::InvalidURIError
       raise Failure, 'Malformed assessment security provenance'
+    end
+
+    def measured_android_conditions?(delegated)
+      # A listener's own observed flag cannot establish complete project scope
+      # or consistent identity and action counts. Advisory queries still run.
+      %w[bounded_disabled review_required].include?(JetifierConditions.read(delegated).fetch('state'))
+    rescue Failure
+      false
     end
 
     def archive_claims(provenance, ownership:, classpaths:)

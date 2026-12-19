@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative 'lib/jetifier_conditions'
+require_relative 'lib/assessment_security'
 require_relative 'test_build_inputs'
 
 module JetifierConditionsTest
@@ -24,6 +24,26 @@ module JetifierConditionsTest
   test('bounded disabled observation never clears the advisory or authorizes adoption') do
     r = Maintenance::JetifierConditions.read([packet])
     assert(r['state'] == 'bounded_disabled' && r['advisory_state'] == 'review_required' && !r['mitigation_verified'] && !r['adoption_authorized'])
+  end
+  test('Gradle 9.8 evidence requires full project scope and consistent transform counts') do
+    p = packet
+    p['data']['gradle'] = '9.8.0'
+    conditions = p['data']['jetifier_conditions']
+    transforms = conditions['transforms']
+    transforms.merge!('gradle' => '9.8.0', 'identified_count' => 3, 'action_count' => 2)
+    result = Maintenance::JetifierConditions.read([p])
+    assert(result['state'] == 'bounded_disabled' && !result['mitigation_verified'])
+    assert(Maintenance::AssessmentSecurity.measured_android_conditions?([p]))
+
+    transforms['identified_count'] = 0
+    assert(!Maintenance::AssessmentSecurity.measured_android_conditions?([p]))
+    transforms['identified_count'] = 3
+    conditions['projects'].clear
+    assert(!Maintenance::AssessmentSecurity.measured_android_conditions?([p]))
+
+    transforms['gradle'] = p['data']['gradle'] = '9.8.1'
+    reject { Maintenance::JetifierConditions.read([p]) }
+    assert(!Maintenance::AssessmentSecurity.measured_android_conditions?([p]))
   end
   test('historical missing null and incomplete settings never become disabled') do
     p = packet; p['data'].delete('jetifier_conditions')
