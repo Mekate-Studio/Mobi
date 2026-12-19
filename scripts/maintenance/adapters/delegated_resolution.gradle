@@ -5,6 +5,152 @@ import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import java.security.MessageDigest
 import java.nio.file.Files
 
+// The transform identity is the immutable workspace key in Gradle 9.8.0.
+// Join its private input File to the produced result and the app task's
+// declared JNI directory. Neither the artifact name nor a cache scan is a join.
+class MobiMapLibreTransform {
+    static final String BUILD = '_android-app_buildAndroidDebug'
+    static final String TASK = ':android-app:mergeDebugNativeLibs'
+    static final String AAR = 'android-sdk-13.3.0.aar'
+    static final String ARTIFACT = 'android-sdk-13.3.0'
+    static final String MEMBER = 'jni/arm64-v8a/libmaplibre.so'
+    static final String MERGE_DIR = 'build/_android-app/intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out'
+    static final String MERGED_MEMBER = 'lib/arm64-v8a/libmaplibre.so'
+    static final String ACTION = 'com.android.build.gradle.internal.dependency.ExtractAarTransform'
+    static final String DETAILS = 'org.gradle.api.internal.artifacts.transform.AbstractTransformExecution$DefaultIdentifyTransformExecutionProgressDetails'
+    static final long AAR_LIMIT = 18 * 1024 * 1024
+    static final long MEMBER_LIMIT = 16 * 1024 * 1024
+    private final Map inputs = [:]
+    private String failure
+    private Map selectedInput
+    Map evidence = [state: 'incomplete', reason: 'native_merge_task_unobserved']
+
+    static Map fingerprint(input, long maximum) {
+        def digest = MessageDigest.getInstance('SHA-256')
+        byte[] buffer = new byte[65536]
+        long bytes = 0
+        int count
+        while ((count = input.read(buffer)) != -1) {
+            bytes += count
+            if (bytes > maximum) { throw new IOException('Transform evidence byte limit') }
+            digest.update(buffer, 0, count)
+        }
+        if (bytes == 0) { throw new IOException('Empty transform input') }
+        [kind: 'file', sha256: digest.digest().encodeHex().toString(), bytes: bytes]
+    }
+
+    static Map fileIdentity(file, long maximum) {
+        if (file.toRealPath() != file || !Files.isRegularFile(file)) { throw new IOException('Invalid transform file') }
+        def before = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes)
+        if (before.size() <= 0 || before.size() > maximum) { throw new IOException('Transform file byte limit') }
+        def result = Files.newInputStream(file).withCloseable { input -> fingerprint(input, maximum) }
+        def after = Files.readAttributes(file, java.nio.file.attribute.BasicFileAttributes)
+        if (file.toRealPath() != file || result.bytes != before.size() || before.size() != after.size() ||
+            before.lastModifiedTime() != after.lastModifiedTime() || before.fileKey() != after.fileKey()) {
+            throw new IOException('Transform file changed during capture')
+        }
+        result
+    }
+
+    synchronized void observe(details) {
+        if (details.artifactName != AAR || details.transformActionClass.name != ACTION || failure != null) { return }
+        try {
+            def id = details.identity
+            if (details.class.name != DETAILS || !(id ==~ /[0-9a-f]{32}/) || (!inputs.containsKey(id) && inputs.size() >= 4)) {
+                throw new IllegalStateException('Unsupported transform identity')
+            }
+            def action = details.transformActionClass
+            def agp = action.classLoader.loadClass('com.android.Version').getField('ANDROID_GRADLE_PLUGIN_VERSION').get(null)
+            def field = details.class.getDeclaredField('inputArtifact')
+            if (agp != '9.3.1' || field.type != File || !field.trySetAccessible()) {
+                throw new IllegalStateException('Unsupported transform input')
+            }
+            def path = ((File) field.get(details)).toPath().toAbsolutePath().normalize()
+            def kotlinHome = new File(System.getenv('KOTLIN_CLI_USER_HOME')).toPath().toRealPath()
+            def relative = "Library/Caches/JetBrains/Kotlin/.m2.cache/org/maplibre/gl/android-sdk/13.3.0/$AAR"
+            if (path != kotlinHome.resolve(relative)) { throw new IllegalStateException('Transform input is outside the owned Kotlin cache') }
+            if (!inputs.containsKey(id)) {
+                inputs[id] = [path: path, identity: fileIdentity(path, AAR_LIMIT), token: "{home}/$relative".toString()]
+            }
+        } catch (Exception ignored) {
+            failure = 'exact_transform_input_unavailable'
+        }
+    }
+
+    void beforeMerge(task, File gradleHome) {
+        if (task.path != TASK) { return }
+        try {
+            def gradleRoot = gradleHome.toPath().toRealPath()
+            def declared = task.inputs.files.files
+            if (declared.size() > 4096) { throw new IllegalStateException('Native merge input limit') }
+            def paths = declared.collect { file -> file.toPath().toAbsolutePath().normalize() } as Set
+            Map observed
+            synchronized (this) { observed = inputs.clone() }
+            def selected = observed.keySet().findAll { id ->
+                paths.contains(gradleRoot.resolve("caches/9.8.0/transforms/$id/transformed/$ARTIFACT/jni"))
+            }
+            if (selected.size() != 1) {
+                evidence = [state: 'incomplete', reason: 'selected_transform_workspace_unbound']
+                return
+            }
+            def id = selected.first()
+            def relative = "caches/9.8.0/transforms/$id"
+            def workspace = gradleRoot.resolve(relative)
+            def output = workspace.resolve("transformed/$ARTIFACT/$MEMBER")
+            selectedInput = [id: id, relative: relative, workspace: workspace, input: observed.get(id),
+                             output: output, before: fileIdentity(output, MEMBER_LIMIT)]
+        } catch (Exception ignored) {
+            evidence = [state: 'incomplete', reason: 'selected_transform_bytes_unavailable']
+        }
+    }
+
+    synchronized void afterMerge(task, state, File projectDir) {
+        if (task.path != TASK) { return }
+        if (failure != null || state.failure != null || state.skipped || !state.executed || !state.didWork) {
+            evidence = [state: 'incomplete', reason: failure ?: 'native_merge_execution_unproven']
+            return
+        }
+        if (selectedInput == null) { return }
+        try {
+            def workspace = selectedInput.workspace
+            def marker = ("o/" + ARTIFACT + "\n").getBytes('UTF-8')
+            def resultIdentity = fileIdentity(workspace.resolve('results.bin'), marker.length)
+            def expected = MessageDigest.getInstance('SHA-256').digest(marker).encodeHex().toString()
+            if (resultIdentity.sha256 != expected) { throw new IllegalStateException('Gradle did not declare this produced directory') }
+
+            def input = selectedInput.input
+            def member
+            new java.util.zip.ZipFile(input.path.toFile()).withCloseable { archive ->
+                def entries = archive.stream().filter { entry -> entry.name == MEMBER }.limit(2).toList()
+                if (entries.size() != 1 || entries.first().isDirectory()) { throw new IllegalStateException('Exact AAR member unavailable') }
+                member = archive.getInputStream(entries.first()).withCloseable { stream -> fingerprint(stream, MEMBER_LIMIT) }
+                if (member.bytes != entries.first().size) { throw new IllegalStateException('AAR member differs from its declared size') }
+            }
+            def selectedIdentity = fileIdentity(selectedInput.output, MEMBER_LIMIT)
+            def mergedDir = projectDir.toPath().toRealPath().resolve(MERGE_DIR)
+            def outputs = task.outputs.files.files
+            if (outputs.size() > 16 || !outputs.any { file -> file.toPath().toAbsolutePath().normalize() == mergedDir }) {
+                throw new IllegalStateException('Native merge output is undeclared')
+            }
+            def merged = fileIdentity(mergedDir.resolve(MERGED_MEMBER), MEMBER_LIMIT)
+            if (input.identity != fileIdentity(input.path, AAR_LIMIT) || member != selectedInput.before ||
+                member != selectedIdentity || member != merged) {
+                evidence = [state: 'incomplete', reason: 'transform_input_or_member_bytes_differ']
+                return
+            }
+            def relative = selectedInput.relative
+            evidence = [state: 'observed', action: ACTION, task: TASK, workspace: selectedInput.id,
+                        input: [path: input.token, identity: input.identity], member: [path: MEMBER, identity: member],
+                        output: [path: "{gradle-home}/$relative/transformed/$ARTIFACT/$MEMBER".toString(),
+                                 before: selectedInput.before, after: selectedIdentity],
+                        merged: [path: "{work}/build/tasks/$BUILD/gradle-project/$MERGE_DIR/$MERGED_MEMBER".toString(), identity: merged],
+                        result_identity: resultIdentity]
+        } catch (Exception ignored) {
+            evidence = [state: 'incomplete', reason: 'selected_transform_bytes_unavailable']
+        }
+    }
+}
+
 // Installed only in an executor-owned Gradle home. Observe actual Tooling API
 // builds; resolving configurations is evidence collection, not an app default.
 def digest = { file ->
@@ -98,6 +244,7 @@ def identifiedCount = new java.util.concurrent.atomic.AtomicInteger()
 def observerState = [state: 'incomplete', reason: 'unsupported_gradle_api']
 def listenerManager
 def listener
+def mapLibreTransform = gradle.gradleVersion == '9.8.0' && System.getenv('MOBI_ASSESS_ANDROID_TRANSFORM') == '1' ? new MobiMapLibreTransform() : null
 def containerIdentity = { clazz ->
     while (clazz.name.endsWith('_Decorated')) { clazz = clazz.superclass }
     def file = new File(clazz.protectionDomain.codeSource.location.toURI())
@@ -156,6 +303,7 @@ if (gradle.gradleVersion in ['9.5.0', '9.6.1', '9.8.0']) {
                 if (!identifyType.isInstance(event.details)) { return }
                 identifiedCount.incrementAndGet()
                 def details = event.details
+                mapLibreTransform?.observe(details)
                 def clazz = details.transformActionClass
                 if (!clazz.name.contains('Jetif')) { return }
                 def id = operationId.toString()
@@ -232,8 +380,17 @@ def resourceBuild = '_android-app_prepareAndroidDebug'
 def resourceTask = ':android-app:generateDebugRFile'
 def resourceOutput = 'build/_android-app/intermediates/compile_r_class_jar/debug/generateDebugRFile/R.jar'
 def resourceEvidence = [state: 'incomplete', reason: 'task_not_observed']
+gradle.taskGraph.beforeTask { task ->
+    def root = gradle.rootProject.projectDir
+    if (ownedProjectRoot != null && root.parentFile.name == MobiMapLibreTransform.BUILD) {
+        mapLibreTransform?.beforeMerge(task, gradle.gradleUserHomeDir)
+    }
+}
 gradle.taskGraph.afterTask { task, state ->
     def root = gradle.rootProject.projectDir
+    if (ownedProjectRoot != null && root.parentFile.name == MobiMapLibreTransform.BUILD) {
+        mapLibreTransform?.afterMerge(task, state, root)
+    }
     if (ownedProjectRoot == null || root.parentFile.name != resourceBuild || task.path != resourceTask) { return }
     if (state.failure != null || state.skipped || !state.executed || !state.didWork) {
         resourceEvidence = [state: 'incomplete', reason: 'task_run_unproven']
@@ -309,6 +466,9 @@ gradle.buildFinished { result ->
                     build_outcome: result.failure == null ? 'passed' : 'failed', configurations: rows,
                     jetifier_conditions: conditions]
     if (evidence.generated_task == resourceBuild) { evidence.generated_resource_jar = resourceEvidence }
+    if (mapLibreTransform != null && evidence.generated_task == MobiMapLibreTransform.BUILD) {
+        evidence.maplibre_native_transform = mapLibreTransform.evidence
+    }
     file.text = JsonOutput.toJson(evidence)
     println('MOBI_DELEGATED_EVIDENCE=' + id)
     if (rows.any { it.state == 'incomplete' }) { throw new GradleException('Mobi delegated resolution is incomplete') }

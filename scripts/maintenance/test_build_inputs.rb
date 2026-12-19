@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'lib/build_inputs'
+require_relative 'lib/assessment_android_transform'
 require_relative 'test_compatibility'
 
 module BuildInputsTest
@@ -207,6 +208,51 @@ module BuildInputsTest
     base['configurations'][0]['state'] = 'incomplete'
     reject { Maintenance::BundledInputs.match([{ 'data' => base }], [{ 'data' => candidate }]) }
   end
+  def self.maplibre_transform_packet
+    transform = Maintenance::AssessmentAndroidTransform
+    workspace = 'a' * 32
+    artifact = { 'kind' => 'file', 'sha256' => 'b' * 64, 'bytes' => 80 }
+    library = { 'kind' => 'file', 'sha256' => 'c' * 64, 'bytes' => 40 }
+    data = delegated.merge('gradle' => '9.8.0')
+    graph = data['configurations'].find { |item| item['configuration'] == 'debugRuntimeClasspath' }
+    graph['project'] = ':android-app'
+    graph['artifacts'] = [{ 'component' => { 'kind' => 'opaque', 'id' => 'e' * 64 }, 'name' => "#{transform::ARTIFACT}.aar",
+      'variant' => { 'name' => 'local file', 'attributes' => { 'artifactType' => 'aar' } }, 'identity' => artifact.dup }]
+    data['maplibre_native_transform'] = { 'state' => 'observed', 'action' => transform::ACTION, 'task' => transform::TASK,
+      'workspace' => workspace, 'input' => { 'path' => transform::INPUT, 'identity' => artifact },
+      'member' => { 'path' => transform::MEMBER, 'identity' => library },
+      'output' => { 'path' => "{gradle-home}/caches/9.8.0/transforms/#{workspace}/transformed/#{transform::ARTIFACT}/#{transform::MEMBER}",
+        'before' => library.dup, 'after' => library.dup },
+      'merged' => { 'path' => transform::MERGED, 'identity' => library.dup },
+      'result_identity' => { 'kind' => 'file', 'sha256' => Digest::SHA256.hexdigest(transform::MARKER), 'bytes' => transform::MARKER.bytesize } }
+    { 'raw_sha256' => 'd' * 64, 'data' => data }
+  end
+
+  test('selected MapLibre input, transform output and merged bytes bind one Gradle workspace') do
+    packet = maplibre_transform_packet
+    transform = Maintenance::AssessmentAndroidTransform
+    result = transform.derive([packet])
+    assert(result['state'] == 'selected_transform_member_matches' && result['source_raw_sha256'] == packet['raw_sha256'])
+    assert(result['receipt_sha256'] == Maintenance.digest(packet.dig('data', 'maplibre_native_transform')))
+    assert(transform.derive([packet, packet])['state'] == 'incomplete')
+  end
+
+  test('changed bytes, wrong workspace or result and unselected AARs refuse transform credit') do
+    [
+      ->(row) { row['output']['before']['sha256'] = '0' * 64 },
+      ->(row) { row['output']['after']['bytes'] += 1 },
+      ->(row) { row['merged']['identity']['sha256'] = '0' * 64 },
+      ->(row) { row['workspace'] = '1' * 32 },
+      ->(row) { row['result_identity']['sha256'] = '0' * 64 },
+      ->(row) { row['input']['identity']['sha256'] = '0' * 64 }
+    ].each do |change|
+      packet = maplibre_transform_packet
+      change.call(packet.dig('data', 'maplibre_native_transform'))
+      result = Maintenance::AssessmentAndroidTransform.derive([packet])
+      assert(result['state'] == 'incomplete' && result['reason'] == 'transform_receipt_unbound')
+    end
+  end
+
   if $PROGRAM_NAME == __FILE__
     failures = 0
     @tests.each do |name, block|
