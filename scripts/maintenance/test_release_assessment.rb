@@ -2994,7 +2994,21 @@ module ReleaseAssessmentTest
     assert(Maintenance::AssessmentAuthorities.collect(http, baseline_published: nil, candidate_published: NOW.iso8601)['state'] == 'incomplete')
   end
 
-  test('hosted evidence bundle retains hashes and excludes disposable workspaces') do
+  test('qualification provenance uses the final SDK evidence for each phase') do
+    sdk = Maintenance::AssessmentAndroidSDKPlatform
+    qualifier = Maintenance::AssessmentQualification
+    input = { 'gaps' => [sdk::PUBLISHER_GAP, 'implicit_compiler_inputs_not_enumerated'], 'provenance_sha256' => 'f' * 64 }
+    matched = { 'coverage' => { 'android_sdk_platform_publisher_matches' => 1 }, 'gaps' => [] }
+    complete = qualifier.phase_provenance(input, matched)
+    assert(complete == { 'gaps' => ['implicit_compiler_inputs_not_enumerated'], 'provenance_sha256' => 'f' * 64 })
+    assert(qualifier.phase_provenance(input, matched.merge('gaps' => [sdk::TIMING_GAP]))['gaps'] ==
+      [sdk::TIMING_GAP, 'implicit_compiler_inputs_not_enumerated'])
+    assert(qualifier.phase_provenance(input, { 'gaps' => [] })['gaps'] ==
+      [sdk::PUBLISHER_GAP, 'implicit_compiler_inputs_not_enumerated'])
+    assert(qualifier.phase_provenance(input, matched.reject { |key| key == 'gaps' })['gaps'].include?(sdk::PUBLISHER_GAP))
+  end
+
+  test('hosted evidence bundle retains bound files and excludes native recorder scratch trees') do
     Dir.mktmpdir do |root|
       root = File.realpath(root)
       id = 'a' * 32
@@ -3004,17 +3018,28 @@ module ReleaseAssessmentTest
       output = File.join(root, 'report')
       FileUtils.mkdir_p([step, work, output])
       File.write(File.join(store, id + '.result.json'), '{}')
-      File.write(File.join(step, 'evidence.json'), '{}')
+      capture = File.join(step, 'compiler-classpaths.json')
+      evidence = File.join(step, 'evidence.json')
+      File.write(capture, '{}')
+      File.write(evidence, JSON.generate('compiler-classpaths' => { 'file' => File.basename(capture), 'sha256' => Maintenance.file_sha(capture) }))
+      %w[android-resource-jar ios-klibs].each do |name|
+        scratch = File.join(step, name)
+        FileUtils.mkdir_p(scratch)
+        File.write(File.join(scratch, 'raw.json'), 'recorder scratch')
+      end
       File.write(File.join(work, 'disposable-cache'), 'not evidence')
-      qualification = { 'run_id' => id, 'result_sha256' => Maintenance.file_sha(File.join(store, id + '.result.json')) }
+      qualification = { 'run_id' => id, 'result_sha256' => Maintenance.file_sha(File.join(store, id + '.result.json')),
+                        'evidence_refs' => [{ 'file' => evidence.delete_prefix(root + '/'), 'sha256' => Maintenance.file_sha(evidence) }] }
       bundle = Maintenance::AssessmentBundle.export(root, output, qualification)
-      assert(bundle['state'] == 'complete' && bundle['files'].size == 2)
-      assert(bundle['files'].all? { |path, sha| Maintenance.file_sha(File.join(output, path)) == sha && !path.include?('/work/') })
+      assert(bundle['state'] == 'complete' && bundle['files'].keys.map { |path| File.basename(path) }.sort ==
+        %w[compiler-classpaths.json evidence.json result.json])
+      assert(bundle['files'].all? { |path, sha| Maintenance.file_sha(File.join(output, path)) == sha })
       File.write(File.join(store, id + '.result.json'), 'changed result')
       drift = Maintenance::AssessmentBundle.export(root, output, qualification)
       assert(drift['state'] == 'incomplete' && drift['gaps'].include?('Bound qualification evidence drift'))
       File.write(File.join(store, id + '.result.json'), '{}')
-      File.symlink(File.join(work, 'disposable-cache'), File.join(step, 'unsafe.log'))
+      FileUtils.remove_entry(File.join(step, 'android-resource-jar'))
+      File.symlink(work, File.join(step, 'android-resource-jar'))
       assert(Maintenance::AssessmentBundle.export(root, output, qualification)['state'] == 'incomplete')
     end
   end

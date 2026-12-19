@@ -164,6 +164,21 @@ module Maintenance
       'not_attempted'
     end
 
+    def self.phase_provenance(inputs, libraries)
+      sdk = AssessmentAndroidSDKPlatform
+      sdk_gaps = [sdk::PUBLISHER_GAP, sdk::TIMING_GAP]
+      # Use the final publisher/reader binding for this phase. The pre-provider
+      # input gaps cannot describe the result of that later check.
+      library_gaps = libraries['gaps']
+      unresolved = if libraries.dig('coverage', 'android_sdk_platform_publisher_matches') == 1 && library_gaps.is_a?(Array)
+                     library_gaps & sdk_gaps
+                   else
+                     [sdk::PUBLISHER_GAP]
+                   end
+      inputs.slice('provenance_sha256', 'downloaded_archive_count', 'swift_locked_package_count', 'observed_owner_inputs')
+        .merge('gaps' => ((inputs.fetch('gaps') - sdk_gaps) | unresolved).sort)
+    end
+
     def self.security(root, _source, store, result, http:)
       return { 'state' => 'incomplete', 'gaps' => ['passing_resolution_pair_unavailable'] } unless result['state'] == 'checks_passed'
       id = result.fetch('run_id')
@@ -250,10 +265,7 @@ module Maintenance
           'compiler_library_ownership' => libraries.slice('state', 'coverage', 'gaps', 'selected_classpath_proven', 'publication_queue').merge('sha256' => Maintenance.digest(libraries)))]
       end
       provenance = phase_inputs.to_h do |phase, inputs|
-        sdk_matches = summaries.fetch(phase).dig('compiler_library_ownership', 'coverage', 'android_sdk_platform_publisher_matches')
-        sdk_gap = sdk_matches == 1 ? AssessmentAndroidSDKPlatform::TIMING_GAP : AssessmentAndroidSDKPlatform::PUBLISHER_GAP
-        row = inputs.slice('provenance_sha256', 'downloaded_archive_count', 'swift_locked_package_count', 'observed_owner_inputs')
-        [phase, row.merge('gaps' => (inputs.fetch('gaps') + [sdk_gap]).uniq.sort)]
+        [phase, phase_provenance(inputs, summaries.fetch(phase).fetch('compiler_library_ownership'))]
       end
       gaps = provenance.values.flat_map { |inputs| inputs['gaps'] }
       gaps += summaries.values.flat_map { |summary| summary['reasons'] }
