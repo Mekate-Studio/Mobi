@@ -8,6 +8,7 @@ require_relative 'assessment_ownership'
 require_relative 'assessment_compiler_plugins'
 require_relative 'assessment_classpaths'
 require_relative 'assessment_compiler_libraries'
+require_relative 'assessment_android_transform'
 require_relative 'assessment_archive_jar_cache'
 
 module Maintenance
@@ -44,6 +45,8 @@ module Maintenance
         queries << query
         (origins[Maintenance.digest(query)] ||= []) << 'compiler_library_publication_lead_unverified'
       end
+      transform = AssessmentAndroidTransform.derive(owners.fetch('delegated_graphs', []))
+      gaps << AssessmentAndroidTransform::GAP unless transform['state'] == 'selected_transform_member_matches'
       if owners['state'] == 'collected'
         delegated = owners.fetch('delegated_graphs')
         gaps << 'delegated_transform_or_agp_conditions_unproven' unless measured_android_conditions?(delegated)
@@ -109,6 +112,7 @@ module Maintenance
         'gaps' => gaps.uniq.sort, 'archive_claims' => claims.uniq, 'downloaded_archive_count' => archives.size, 'swift_locked_package_count' => swift.size,
         'plugin_requirements' => plugin_requirements, 'library_requirements' => library_requirements,
         'observed_owner_inputs' => owners.slice('state', 'compiler_version', 'complete_target_graph').merge('selected_plugin_count' => owners.fetch('selected_plugin_artifacts', {}).size,
+          'maplibre_native_transform' => transform,
           'byte_bindings' => ownership.slice('state', 'authority', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(ownership)),
           'compiler_classpaths' => classpaths.slice('state', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(classpaths))) }
     rescue KeyError, TypeError, NoMethodError, URI::InvalidURIError

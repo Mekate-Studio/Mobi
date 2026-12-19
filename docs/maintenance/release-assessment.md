@@ -581,6 +581,16 @@ inspecting the member. An unconfirmed attempt keeps its request and byte
 reservation. The [paired MapLibre evidence](evidence/2026-12-16-maplibre-aar.md)
 records the match.
 
+The delegated Android Debug build also observes the exact MapLibre AAR input to
+AGP's `ExtractAarTransform` on Gradle 9.8.0. The transform identity binds the
+input to its immutable workspace. The producer checks Gradle's output record,
+joins the exact JNI directory declared by the app native merge, and compares
+the ARM64 library's SHA-256 and length before and after the task. The AAR member
+and the native merge's declared output must match those bytes. The assessment
+also checks the input against the same build's selected runtime AAR.
+Missing or contradictory evidence remains an explicit gap. This check is scoped
+to one selected ABI and requires zero additional provider requests.
+
 For the exact ICU4J 79.1 JAR, the queue still checks the SHA-256 sidecar first.
 When the usual fallback conditions apply and both phases agree on the captured
 whole-file identity, it can reserve up to the captured size under the

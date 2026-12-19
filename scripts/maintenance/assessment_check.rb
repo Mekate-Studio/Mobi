@@ -144,6 +144,7 @@ module Maintenance
       init = File.join(@env.fetch('GRADLE_USER_HOME'), 'init.d')
       FileUtils.mkdir_p(init)
       FileUtils.cp(File.join(@work, 'scripts/maintenance/adapters/delegated_resolution.gradle'), File.join(init, 'mobi-evidence.gradle'))
+      @env['MOBI_ASSESS_ANDROID_TRANSFORM'] = '1'
       @resource_jar_agent = AssessmentAndroidResourceJar.prepare(@control, @env.fetch('JAVA_HOME'))
       capture = AssessmentProviderTrace.start(@control, @env.fetch('JAVA_HOME'), @assessment_host['provider_targets'])
       options = capture.delete('java_tool_options')
