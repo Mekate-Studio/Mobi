@@ -7,6 +7,7 @@ module Maintenance
   # caches. The same digest manifest travels with local and hosted packets.
   module AssessmentBundle
     MAX_BYTES = 256 * 1024 * 1024
+    RECORDER_DIRECTORIES = %r{\Asteps/(?:baseline|candidate)-toolchain-mobile/(?:android-resource-jar|ios-klibs)\z}
     module_function
 
     def export(root, directory, qualification, security: {})
@@ -33,10 +34,16 @@ module Maintenance
         Dir.glob(File.join(store, id, 'assessment-advisories-*.json'))
       files = {}; bytes = 0
       sources.sort.each do |source|
-        raise Failure, 'Unsafe qualification bundle source' unless File.file?(source) && !File.symlink?(source) && File.realpath(source) == source
         relative = source.delete_prefix(store + '/').delete_prefix(id + '/')
         relative = 'result.json' if relative == id + '.result.json'
         raise Failure, 'Unsafe qualification bundle path' unless relative.match?(%r{\A(?:steps/(?:baseline|candidate)-toolchain-mobile/[a-zA-Z0-9_.-]+|result\.json|assessment-advisories-(?:baseline|candidate)\.json)\z})
+        raise Failure, 'Unsafe qualification bundle source' unless !File.symlink?(source) && File.realpath(source) == source
+        # The recorder scratch trees feed the bound top-level compiler capture.
+        # Export the capture and leave the private recorder contents in the run store.
+        next if RECORDER_DIRECTORIES.match?(relative) && File.directory?(source)
+
+        raise Failure, 'Unsafe qualification bundle source' unless File.file?(source)
+
         bytes += File.size(source)
         raise Failure, 'qualification_evidence_bundle_size_limit' if bytes > MAX_BYTES
         relative = 'native/' + id + '/' + relative
