@@ -5,6 +5,11 @@ require_relative 'assessment_local_klibs'
 module Maintenance
   module AssessmentSimulatorStdlib
     GAP = 'simulator_test_link_stdlib_bytes_unproven'
+    PLATFORM_GAP = 'simulator_test_link_platform_klib_bytes_unproven'
+    PLATFORM_ROOT = 'platform/ios_simulator_arm64'
+    PLATFORM_NAME = /\Aorg\.jetbrains\.kotlin\.native\.platform\.[A-Za-z0-9_]{1,80}\z/
+    MAX_PLATFORMS = 256
+    MAX_PLATFORM_FILES = 8192
     OUTPUT = '{work}/build/tasks/_shared-ios-app_linkIosSimulatorArm64TestDebug/shared-ios-app_test.kexe'
     MAX_FILES = 2048
     MAX_SOURCE_BYTES = 64 * 1024 * 1024
@@ -34,23 +39,38 @@ module Maintenance
 
     def parse(body, pid)
       header, source, *files = body.lines(chomp: true)
-      return unless header && source && files.size <= MAX_FILES
+      return unless header && source && files.size <= MAX_FILES + MAX_PLATFORMS
 
       head = /\A([1-9]\d{0,8})\t([1-9]\d{0,19})\t([1-9]\d{0,19})\t([a-f0-9]{64})\t([a-f0-9]{64})\z/.match(header)
-      return unless head
+      library = library_row(source)
+      return unless head && library
 
-      source_path, sha, bytes, entries = source.split("\t", -1)
-      return unless source.count("\t") == 3 && /\A[1-9]\d{0,3}\z/.match?(entries.to_s)
+      platforms, archives = files.partition { |line| line.start_with?("platform-source\t") }
+      platform_cache, stdlib_cache = archives.partition { |line| line.start_with?("platform-cache\t") }
+      return if platforms.size > MAX_PLATFORMS || archives.size > MAX_FILES
 
-      library = byte_row([source_path, sha, bytes].join("\t"), MAX_SOURCE_BYTES)
-      return unless library && entries.to_i <= MAX_FILES
+      cached = stdlib_cache.map { |line| byte_row(line, MAX_CACHE_BYTES) }
+      selected = platforms.map { |line| library_row(line.delete_prefix("platform-source\t")) }
+      linked = platform_cache.map do |line|
+        owner, input = line.delete_prefix("platform-cache\t").split("\t", 2)
+        row = input && byte_row(input, MAX_CACHE_BYTES)
+        row.merge('owner' => owner) if row && PLATFORM_NAME.match?(owner.to_s)
+      end
+      return if [cached, selected, linked].any? { |rows| rows.any?(&:nil?) }
 
-      cached = files.map { |line| byte_row(line, MAX_CACHE_BYTES) }
-      return if cached.any?(&:nil?)
-
-      { 'pid' => pid, 'parent_pid' => head[1].to_i, 'start_ns' => head[2].to_i, 'end_ns' => head[3].to_i,
+      event = { 'pid' => pid, 'parent_pid' => head[1].to_i, 'start_ns' => head[2].to_i, 'end_ns' => head[3].to_i,
         'arguments_sha256' => head[4], 'link_command_sha256' => head[5],
-        'stdlib' => library.merge('files' => entries.to_i), 'linker_caches' => cached }
+        'stdlib' => library, 'linker_caches' => cached }
+      event.merge!('platform_libraries' => selected, 'platform_linker_caches' => linked) unless selected.empty? && linked.empty?
+      event
+    end
+
+    def library_row(line)
+      return unless line.count("\t") == 3
+
+      path, sha, bytes, files = line.split("\t", -1)
+      identity = byte_row([path, sha, bytes].join("\t"), MAX_SOURCE_BYTES)
+      identity.merge('files' => files.to_i) if identity && /\A[1-9]\d{0,3}\z/.match?(files) && files.to_i <= MAX_PLATFORM_FILES
     end
 
     def byte_row(line, max)
@@ -67,6 +87,10 @@ module Maintenance
     def valid_bytes?(row, maximum)
       row.is_a?(Hash) && token_path?(row['path']) && DIGEST.match?(row['sha256'].to_s) &&
         row['bytes'].is_a?(Integer) && row['bytes'].between?(1, maximum)
+    end
+
+    def archive_inventory(rows)
+      { 'count' => rows.size, 'bytes' => rows.sum { |row| row.fetch('bytes') }, 'inventory_sha256' => Maintenance.digest(rows) }
     end
 
     def stdlib_path?(path, version)
@@ -113,10 +137,50 @@ module Maintenance
 
       result.merge('state' => 'test_link_stdlib_bytes_matched', 'version' => version, 'command' => 'ios-test',
         'span_id' => span.fetch('span_id'), 'trace_id' => span.fetch('trace_id'), 'receipt_sha256' => Maintenance.digest(event),
-        'stdlib' => stdlib, 'linker_caches' => { 'count' => cached.size, 'bytes' => cached.sum { |row| row.fetch('bytes') },
-                                              'inventory_sha256' => Maintenance.digest(cached) })
+        'stdlib' => stdlib, 'linker_caches' => archive_inventory(cached))
     rescue Failure, ArgumentError, KeyError, TypeError, NoMethodError
       result.merge('reason' => 'test_link_observation_invalid')
+    end
+
+    def derive_platforms(capture, bound_link)
+      result = { 'scope' => 'ios_simulator_arm64_test_executable_platform_klibs', 'state' => 'incomplete' }
+      return result.merge('reason' => 'test_link_observation_unbound') unless bound_link['state'] == 'test_link_stdlib_bytes_matched'
+
+      event = capture.fetch('ios_simulator_test_stdlib').fetch('event')
+      return result.merge('reason' => 'platform_observation_missing') unless Maintenance.digest(event) == bound_link['receipt_sha256']
+
+      libraries, caches = event.values_at('platform_libraries', 'platform_linker_caches')
+      return result.merge('reason' => 'platform_observation_missing') unless libraries.is_a?(Array) && libraries.size.between?(1, MAX_PLATFORMS) &&
+        caches.is_a?(Array) && caches.size <= MAX_FILES
+
+      root = bound_link.fetch('stdlib').fetch('path').delete_suffix('common/stdlib') + PLATFORM_ROOT
+      names = libraries.filter_map do |row|
+        next unless valid_bytes?(row, MAX_SOURCE_BYTES) && row['files'].is_a?(Integer) &&
+          row['files'].between?(1, MAX_PLATFORM_FILES) && row['path'].start_with?(root + '/')
+
+        name = row['path'].delete_prefix(root + '/')
+        name if PLATFORM_NAME.match?(name)
+      end
+      source_bytes = libraries.sum { |row| row.fetch('bytes') }
+      source_files = libraries.sum { |row| row.fetch('files') }
+      return result.merge('reason' => 'platform_klib_identities_unbound') unless names.size == libraries.size && names.uniq == names &&
+        source_bytes <= MAX_SOURCE_BYTES && source_files <= MAX_PLATFORM_FILES
+
+      other = event.fetch('linker_caches')
+      return result.merge('reason' => 'platform_cache_identities_unbound') unless caches.all? do |row|
+        valid_bytes?(row, MAX_CACHE_BYTES) && row['path'].end_with?('.a', '.dylib') && names.include?(row['owner'])
+      end
+      paths = (other + caches).map { |row| row.fetch('path') }
+      cache_inventory = archive_inventory(caches)
+      return result.merge('reason' => 'platform_cache_identities_unbound') unless paths.size <= MAX_FILES && paths.uniq == paths &&
+        cache_inventory.fetch('bytes') + bound_link.fetch('linker_caches').fetch('bytes') <= MAX_CACHE_BYTES
+
+      result.merge(bound_link.slice('version', 'command', 'span_id', 'trace_id', 'receipt_sha256'),
+        'state' => 'test_link_platform_klib_bytes_matched',
+        'platform_libraries' => archive_inventory(libraries).merge('files' => source_files),
+        'linker_caches' => cache_inventory.merge('owners' => caches.map { |row| row.fetch('owner') }.uniq.size))
+    rescue Failure, ArgumentError, KeyError, TypeError, NoMethodError
+      result.merge('reason' => 'platform_observation_invalid')
     end
   end
 end

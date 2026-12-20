@@ -13,7 +13,7 @@ module Maintenance
       swift_export_platform_klib_bytes_unproven swift_export_skparagraph_members_unproven
       local_klib_compile_time_bytes_unproven local_klib_trace_binding_mismatch
       maplibre_android_transform_bytes_unproven
-      simulator_test_link_stdlib_bytes_unproven
+      simulator_test_link_stdlib_bytes_unproven simulator_test_link_platform_klib_bytes_unproven
       non_jar_downloaded_artifact_owner_provenance_unassigned
       selected_build_owner_classpaths_unproven selected_maven_owner_unassigned unassigned_archive_metadata
       unsupported_library_cache_layout unsupported_library_classifier_or_member unverified_maven_reference_bytes].freeze

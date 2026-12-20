@@ -3,6 +3,9 @@ package mobi.maintenance;
 import java.lang.classfile.ClassFile;
 import java.lang.classfile.ClassHierarchyResolver;
 import java.lang.classfile.ClassTransform;
+import java.lang.classfile.CodeBuilder;
+import java.lang.classfile.CodeElement;
+import java.lang.classfile.CodeTransform;
 import java.lang.classfile.MethodTransform;
 import java.lang.classfile.instruction.InvokeInstruction;
 import java.lang.classfile.instruction.ReturnInstruction;
@@ -27,6 +30,10 @@ public final class MobiNativeStdlibTrace {
     private static final String DAG = "org/jetbrains/kotlin/backend/konan/library/KlibDAG";
     private static final String CACHES = "org/jetbrains/kotlin/backend/konan/CachedLibraries";
     private static final String LINK = "org/jetbrains/kotlin/backend/konan/ResolvedCacheBinaries";
+    private static final String NATIVE_LINKER = "org/jetbrains/kotlin/backend/konan/Linker";
+    private static final ClassDesc CONFIG = ClassDesc.of("org.jetbrains.kotlin.backend.konan.NativeSecondStageCompilationConfig");
+    private static final ClassDesc CACHED_LIBRARIES = ClassDesc.ofInternalName(CACHES);
+    private static final ClassDesc RESOLVED_BINARIES = ClassDesc.ofInternalName(LINK);
     private static final String COMMAND = "org/jetbrains/kotlin/konan/exec/Command";
     private static final int MAX_SKPARAGRAPH = 4 * 1024 * 1024;
     private static final int MAX_FILELIST = 256 * 1024;
@@ -38,6 +45,7 @@ public final class MobiNativeStdlibTrace {
             DAG, "0dbdb53ae9fa57456872e4542c40b91754bf39d9c76a13f42f5ad714020c3b5a",
             CACHES, "3d63585d1bf2dc8cca002cd815021830f0439a2cb3b00b1263e932db56f7adad",
             LINK, "04a1cdd88f2a3e004d17f195cf8d109b6af8afd997069521a403039888b38f74",
+            NATIVE_LINKER, "5d64f9e14a35dced20fb880d2e904e4c7fb529269eb859047e25477dec901f2d",
             COMMAND, "4ce3964248093899d56dd124e02f132861544fdfb0b1471ad0d5d9af3462a210");
     private static final Map<String, String> CONSTRUCTORS = Map.of(
             DAG, "(Ljava/util/Map;)V",
@@ -54,6 +62,7 @@ public final class MobiNativeStdlibTrace {
     private MobiNativeStdlibTrace() {}
 
     public static boolean enabled(String name) {
+        if (NATIVE_LINKER.equals(name)) return MobiSimulatorStdlibRead.enabled();
         return (TOKEN != null && TOKEN.matches("[0-9a-f]{32}") || MobiSimulatorStdlibRead.enabled()) && name != null && CLASSES.containsKey(name);
     }
 
@@ -63,6 +72,7 @@ public final class MobiNativeStdlibTrace {
 
         var file = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(ClassHierarchyResolver.ofResourceParsing(loader).cached()));
         if (COMMAND.equals(name)) return instrumentCommand(file, bytes);
+        if (NATIVE_LINKER.equals(name)) return instrumentLinker(file, bytes);
 
         int[] matched = {0};
         byte[] updated = file.transformClass(file.parse(bytes), ClassTransform.transformingMethods(
@@ -73,18 +83,46 @@ public final class MobiNativeStdlibTrace {
                         if (LINK.equals(name)) {
                             code.aload(1).aload(2).invokestatic(TRACE, "linkCaches",
                                     MethodTypeDesc.ofDescriptor("(Ljava/util/List;Ljava/util/List;)V"));
+                        } else if (DAG.equals(name)) {
+                            code.aload(0).aload(1).invokestatic(TRACE, "resolved",
+                                    MethodTypeDesc.ofDescriptor("(Ljava/lang/Object;Ljava/util/Map;)V"));
                         } else {
-                            if (DAG.equals(name)) {
-                                code.aload(1);
-                            } else {
-                                code.aload(0).getfield(ClassDesc.ofInternalName(CACHES), "allCaches", MAP);
-                            }
-                            code.invokestatic(TRACE, DAG.equals(name) ? "resolved" : "selectedCaches",
-                                    MethodTypeDesc.ofDescriptor("(Ljava/util/Map;)V"));
+                            code.aload(0).aload(3).aload(0).getfield(CACHED_LIBRARIES, "allCaches", MAP);
+                            code.invokestatic(TRACE, "selectedCaches",
+                                    MethodTypeDesc.ofDescriptor("(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/Map;)V"));
                         }
                     }
                     code.with(element);
                 })));
+        return matched[0] == 1 && file.verify(updated).isEmpty() ? updated : null;
+    }
+
+    private static byte[] instrumentLinker(ClassFile file, byte[] bytes) {
+        String descriptor = "(Ljava/lang/String;Ljava/util/List;Lorg/jetbrains/kotlin/backend/konan/DependenciesTrackingResult;"
+                + "Lorg/jetbrains/kotlin/backend/konan/ResolvedCacheBinaries;Ljava/util/List;)Ljava/util/List;";
+        int[] matched = {0};
+        var entry = new CodeTransform() {
+            @Override
+            public void atStart(CodeBuilder code) {
+                matched[0]++;
+                var list = MethodTypeDesc.ofDescriptor("()Ljava/util/List;");
+                code.aload(1).aload(0).getfield(ClassDesc.ofInternalName(NATIVE_LINKER), "config", CONFIG)
+                        .invokevirtual(CONFIG, "getCachedLibraries$org_jetbrains_kotlin_backend_native",
+                                MethodTypeDesc.of(CACHED_LIBRARIES))
+                        .aload(4).invokevirtual(RESOLVED_BINARIES, "getStatic", list)
+                        .aload(4).invokevirtual(RESOLVED_BINARIES, "getDynamic", list)
+                        .invokestatic(SIMULATOR, "linkerInputs",
+                                MethodTypeDesc.ofDescriptor("(Ljava/lang/String;Ljava/lang/Object;Ljava/util/List;Ljava/util/List;)V"));
+            }
+
+            @Override
+            public void accept(CodeBuilder code, CodeElement element) {
+                code.with(element);
+            }
+        };
+        byte[] updated = file.transformClass(file.parse(bytes), ClassTransform.transformingMethods(
+                method -> method.methodName().equalsString("linkCommands") && method.methodType().equalsString(descriptor),
+                MethodTransform.transformingCode(entry)));
         return matched[0] == 1 && file.verify(updated).isEmpty() ? updated : null;
     }
 
@@ -172,7 +210,7 @@ public final class MobiNativeStdlibTrace {
         return Path.of(type.getMethod("getCanonicalPath").invoke(library).toString());
     }
 
-    public static void resolved(Map<?, ?> libraries) {
+    public static void resolved(Object graph, Map<?, ?> libraries) {
         try {
             if (libraries.size() > 2048) throw new IllegalArgumentException();
 
@@ -194,13 +232,14 @@ public final class MobiNativeStdlibTrace {
             }
             if (stdlib == null || !stdlib.endsWith("klib/common/stdlib")) throw new IllegalArgumentException();
 
-            MobiSimulatorStdlibRead.resolved(stdlib);
             emit("source", stdlib.toString());
             Path platformRoot = stdlib.getParent().getParent().getParent().resolve(PLATFORM_ROOT);
             if (platforms.stream().anyMatch(path -> !platformRoot.equals(path.getParent()))) {
+                MobiSimulatorStdlibRead.unavailable();
                 emit("platform-error", "unexpected-platform-root");
                 return;
             }
+            MobiSimulatorStdlibRead.resolved(graph, stdlib, platforms);
             emit("platform-sources", String.join("\t", platforms.stream().map(path -> path.getFileName().toString()).toList()));
         } catch (ReflectiveOperationException | RuntimeException unavailable) {
             MobiSimulatorStdlibRead.unavailable();
@@ -208,24 +247,23 @@ public final class MobiNativeStdlibTrace {
         }
     }
 
-    public static void selectedCaches(Map<?, ?> caches) {
+    public static void selectedCaches(Object context, Object graph, Map<?, ?> caches) {
         try {
             if (caches.size() > 2048) throw new IllegalArgumentException();
-            Object stdlibCache = null;
+            var bundled = new java.util.LinkedHashMap<String, Object>();
             int stdlib = 0;
             int platforms = 0;
             for (var entry : caches.entrySet()) {
                 if (entry.getValue() == null) continue;
 
                 String name = uniqueName(entry.getKey());
-                if ("stdlib".equals(name)) {
-                    stdlib++;
-                    stdlibCache = entry.getValue();
-                }
+                if ("stdlib".equals(name)) stdlib++;
                 if (name.startsWith(PLATFORM_PREFIX)) platforms++;
+                if ("stdlib".equals(name) || name.startsWith(PLATFORM_PREFIX)) {
+                    if (bundled.putIfAbsent(name, entry.getValue()) != null) throw new IllegalArgumentException();
+                }
             }
-            if (stdlib <= 1) MobiSimulatorStdlibRead.cacheResolved(stdlibCache);
-            else MobiSimulatorStdlibRead.unavailable();
+            MobiSimulatorStdlibRead.cacheResolved(context, graph, bundled);
             emit("stdlib-cache-count", Integer.toString(stdlib));
             emit("platform-cache-count", Integer.toString(platforms));
         } catch (ReflectiveOperationException | RuntimeException unavailable) {
@@ -235,7 +273,6 @@ public final class MobiNativeStdlibTrace {
     }
 
     public static void linkCaches(List<?> statics, List<?> dynamics) {
-        MobiSimulatorStdlibRead.linkCaches(statics, dynamics);
         emit("link-cache-counts", statics.size() + "," + dynamics.size());
     }
 

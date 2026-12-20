@@ -31,8 +31,8 @@ module Maintenance
           '-C', classes, 'mobi/maintenance/MobiResourceJarAgent$2.class'],
         [tools.fetch('jar'), '--create', '--file', File.join(root, 'reader.jar'), *%w[
           MobiResourceJarRead MobiResourceJarRead$Target MobiResourceJarRead$Read MobiResourceJarRead$Index MobiResourceJarRead$CachedIndex
-          MobiLocalKlibRead MobiLocalKlibRead$Identity MobiLocalKlibRead$Session MobiNativeStdlibTrace
-          MobiSimulatorStdlibRead MobiSimulatorStdlibRead$Session MobiSimulatorStdlibRead$Identity MobiSimulatorStdlibRead$Library MobiSimulatorStdlibRead$Link
+          MobiLocalKlibRead MobiLocalKlibRead$Identity MobiLocalKlibRead$Session MobiNativeStdlibTrace MobiNativeStdlibTrace$1
+          MobiSimulatorStdlibRead MobiSimulatorStdlibRead$Session MobiSimulatorStdlibRead$Identity MobiSimulatorStdlibRead$Library MobiSimulatorStdlibRead$Cached MobiSimulatorStdlibRead$Link MobiSimulatorStdlibRead$Context
           MobiOutputDirectoryRead MobiOutputDirectoryRead$FileValue MobiOutputDirectoryRead$Identity
           MobiOutputDirectoryRead$Input MobiOutputDirectoryRead$Session MobiOutputDirectoryRead$Budget
         ].flat_map { |name| ['-C', classes, "mobi/maintenance/#{name}.class"] }]
