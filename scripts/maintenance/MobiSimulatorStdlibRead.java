@@ -10,17 +10,22 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeSet;
+import java.util.TreeMap;
 
-/** Records the stdlib selected by the real shared-ios-app simulator test link. */
+/** Records bundled Kotlin/Native library bytes selected by the simulator test link. */
 public final class MobiSimulatorStdlibRead {
     private static final String EVIDENCE = "MOBI_SIM_TEST_STDLIB_EVIDENCE";
     private static final String OUTPUT = "build/tasks/_shared-ios-app_linkIosSimulatorArm64TestDebug/shared-ios-app_test.kexe";
+    private static final String PLATFORM_PREFIX = "org.jetbrains.kotlin.native.platform.";
+    private static final String STDLIB = "stdlib";
+    private static final int MAX_CONTEXTS = 128;
+    private static final int MAX_PLATFORMS = 256;
+    private static final int MAX_PLATFORM_ENTRIES = 8192;
     private static final int MAX_FILES = 2048;
     private static final long SOURCE_BYTES = 64L * 1024 * 1024;
     private static final long CACHE_BYTES = 128L * 1024 * 1024;
@@ -28,8 +33,10 @@ public final class MobiSimulatorStdlibRead {
     private static final ThreadLocal<Session> ACTIVE = new ThreadLocal<>();
 
     private record Identity(String sha, long bytes) {}
-    private record Library(String sha, long bytes, int files) {}
-    private record Link(String digest, Map<Path, Identity> archives) {}
+    private record Library(String sha, long bytes, int files, int entries) {}
+    private record Cached(String owner, Identity identity) {}
+    private record Link(String digest, Map<Path, Cached> archives) {}
+    private record Context(Set<Path> platforms, Map<Path, String> owners) {}
 
     private static final class Session {
         final Path directory;
@@ -37,11 +44,16 @@ public final class MobiSimulatorStdlibRead {
         final Map<Path, String> roots;
         final String arguments;
         final long start;
-        final Set<Path> cacheRoots = new LinkedHashSet<>();
+        final Map<Object, Set<Path>> graphs = new IdentityHashMap<>();
+        final Map<Object, Context> contexts = new IdentityHashMap<>();
+        final Map<Path, Library> measuredPlatforms = new LinkedHashMap<>();
+        int platformEntries = MAX_PLATFORM_ENTRIES;
+        long platformBytes = SOURCE_BYTES;
         Path stdlib;
         Library source;
-        boolean cacheObserved;
-        Set<Path> selected;
+        Map<Path, Library> platforms;
+        Map<Path, String> cacheOwners;
+        Map<Path, String> selected;
         Link before;
         boolean linkerSucceeded;
         boolean incomplete;
@@ -82,7 +94,7 @@ public final class MobiSimulatorStdlibRead {
         if (session != null) session.incomplete = true;
     }
 
-    static void resolved(Path path) {
+    static void resolved(Object graph, Path path, Set<Path> platforms) {
         Session session = ACTIVE.get();
         if (session == null || session.incomplete) return;
         try {
@@ -91,60 +103,98 @@ public final class MobiSimulatorStdlibRead {
                 throw new IOException("Unowned stdlib source");
             }
             if (session.stdlib == null) {
-                session.source = library(path);
+                session.source = library(path, MAX_FILES, SOURCE_BYTES);
                 session.stdlib = path;
             } else if (!path.equals(session.stdlib)) {
                 throw new IOException("Ambiguous stdlib source");
             }
+            if (session.graphs.size() >= MAX_CONTEXTS || platforms.size() > MAX_PLATFORMS) {
+                throw new IOException("Bundled library graph limit");
+            }
+            for (Path platform : platforms) {
+                if (session.measuredPlatforms.containsKey(platform)) continue;
+
+                token(session, platform);
+                if (session.measuredPlatforms.size() >= MAX_PLATFORMS || !platform.equals(platform.toRealPath())) {
+                    throw new IOException("Unowned platform KLib");
+                }
+                Library snapshot = library(platform, session.platformEntries, session.platformBytes);
+                session.measuredPlatforms.put(platform, snapshot);
+                session.platformEntries -= snapshot.entries();
+                session.platformBytes -= snapshot.bytes();
+            }
+            session.graphs.put(graph, Set.copyOf(platforms));
         } catch (IOException | NoSuchAlgorithmException | RuntimeException unavailable) {
             session.incomplete = true;
         }
     }
 
-    static void cacheResolved(Object cache) {
+    static void cacheResolved(Object cacheContext, Object graph, Map<String, Object> caches) {
         Session session = ACTIVE.get();
         if (session == null || session.incomplete) return;
         try {
-            session.cacheObserved = true;
-            if (cache == null) return;
-            Class<?> type = Class.forName("org.jetbrains.kotlin.backend.konan.CachedLibraries$Cache", false,
-                    cache.getClass().getClassLoader());
-            Path root = Path.of((String) type.getMethod("getRootDirectory").invoke(cache));
-            token(session, root);
-            if (!root.equals(root.toRealPath()) || !Files.isDirectory(root) ||
-                    (!session.cacheRoots.contains(root) && session.cacheRoots.size() >= 4)) {
-                throw new IOException("Unsupported stdlib cache root");
+            Set<Path> platforms = session.graphs.get(graph);
+            if (platforms == null || session.contexts.size() >= MAX_CONTEXTS || caches.size() > MAX_PLATFORMS + 1) {
+                throw new IOException("Unbound bundled cache context");
             }
-            session.cacheRoots.add(root);
+            var owners = new LinkedHashMap<Path, String>();
+            for (var entry : caches.entrySet()) {
+                Object cache = entry.getValue();
+                Class<?> type = Class.forName("org.jetbrains.kotlin.backend.konan.CachedLibraries$Cache", false,
+                        cache.getClass().getClassLoader());
+                Path root = Path.of((String) type.getMethod("getRootDirectory").invoke(cache));
+                token(session, root);
+                if (!root.equals(root.toRealPath()) || !Files.isDirectory(root)) {
+                    throw new IOException("Unsupported bundled cache root");
+                }
+                String previous = owners.putIfAbsent(root, entry.getKey());
+                if (previous != null && !previous.equals(entry.getKey())) throw new IOException("Conflicting bundled cache owners");
+            }
+            session.contexts.put(cacheContext, new Context(platforms, owners));
         } catch (IOException | ReflectiveOperationException | RuntimeException unavailable) {
             session.incomplete = true;
         }
     }
 
-    private static boolean stdlibCache(Session session, Path binary) throws IOException {
-        boolean owned = session.cacheRoots.stream().anyMatch(binary::startsWith);
-        if (!owned && binary.toString().matches(".*(?:/stdlib(?:-per-file)?-cache/|/libstdlib-cache\\.).*")) {
-            throw new IOException("Unbound stdlib cache binary");
+    private static void selectCache(Session session, Path binary, Map<Path, String> selected) throws IOException {
+        String owner = null;
+        for (Path parent = binary.getParent(); parent != null; parent = parent.getParent()) {
+            String match = session.cacheOwners.get(parent);
+            if (match == null) continue;
+            if (owner != null) throw new IOException("Overlapping bundled cache roots");
+            owner = match;
         }
-        return owned;
+        if (owner == null) {
+            if (binary.toString().matches(".*(?:/stdlib(?:-per-file)?-cache/|/libstdlib-cache\\.|/(?:lib)?org\\.jetbrains\\.kotlin\\.native\\.platform\\.).*")) {
+                throw new IOException("Unbound bundled cache binary");
+            }
+            return;
+        }
+        token(session, binary);
+        if (!binary.toString().endsWith(".a") && !binary.toString().endsWith(".dylib")) {
+            throw new IOException("Unreviewed bundled cache binary");
+        }
+        selected.put(binary, owner);
+        if (selected.size() > MAX_FILES) throw new IOException("Bundled cache selection limit");
     }
 
-    static void linkCaches(List<?> statics, List<?> dynamics) {
+    public static void linkerInputs(String output, Object cacheContext, List<?> statics, List<?> dynamics) {
         Session session = ACTIVE.get();
-        if (session == null || session.incomplete) return;
+        if (session == null || session.incomplete || !session.output.toString().equals(output)) return;
         try {
-            if (!session.cacheObserved || statics.size() + dynamics.size() > 8192) throw new IOException("Unsupported cache selection");
-            var selected = new TreeSet<Path>();
-            for (var group : List.of(statics, dynamics)) {
-                for (Object name : group) {
-                    Path binary = Path.of((String) name);
-                    if (stdlibCache(session, binary)) {
-                        token(session, binary);
-                        selected.add(binary);
-                    }
-                }
+            // Cache construction can resolve smaller KLib graphs in this same
+            // process. Only this executable's Linker instance supplies its graph.
+            Context context = session.contexts.get(cacheContext);
+            if (session.selected != null || context == null || statics.size() + dynamics.size() > 8192) {
+                throw new IOException("Unsupported cache selection");
             }
-            if (selected.size() > MAX_FILES) throw new IOException("Stdlib cache selection limit");
+            session.platforms = new TreeMap<>();
+            for (Path path : context.platforms()) session.platforms.put(path, session.measuredPlatforms.get(path));
+            session.cacheOwners = context.owners();
+            var selected = new TreeMap<Path, String>();
+            for (var group : List.of(statics, dynamics)) {
+                for (Object name : group) selectCache(session, Path.of((String) name), selected);
+            }
             session.selected = selected;
         } catch (IOException | RuntimeException unavailable) {
             session.incomplete = true;
@@ -166,7 +216,7 @@ public final class MobiSimulatorStdlibRead {
             }
 
             var digest = MessageDigest.getInstance("SHA-256");
-            var selected = new TreeSet<Path>();
+            var selected = new TreeMap<Path, String>();
             int lists = 0;
             for (int i = 0; i < arguments.size(); i++) {
                 String argument = arguments.get(i);
@@ -183,21 +233,19 @@ public final class MobiSimulatorStdlibRead {
                     byte[] content = MobiNativeStdlibTrace.readRegular(list, MAX_FILELIST);
                     digest.update(MessageDigest.getInstance("SHA-256").digest(content));
                     for (String line : new String(content, StandardCharsets.UTF_8).lines().toList()) {
-                        Path binary = Path.of(line);
-                        if (stdlibCache(session, binary)) selected.add(binary);
+                        selectCache(session, Path.of(line), selected);
                     }
                 } else if (argument.startsWith("/")) {
-                    Path binary = Path.of(argument);
-                    if (stdlibCache(session, binary)) selected.add(binary);
+                    selectCache(session, Path.of(argument), selected);
                 }
             }
-            if (!selected.equals(session.selected)) throw new IOException("The linker selected different stdlib caches");
+            if (!selected.equals(session.selected)) throw new IOException("The linker selected different bundled caches");
 
             long remaining = CACHE_BYTES;
-            var archives = new LinkedHashMap<Path, Identity>();
-            for (Path binary : selected) {
-                Identity id = file(binary, remaining);
-                archives.put(binary, id);
+            var archives = new LinkedHashMap<Path, Cached>();
+            for (var item : selected.entrySet()) {
+                Identity id = file(item.getKey(), remaining);
+                archives.put(item.getKey(), new Cached(item.getValue(), id));
                 remaining -= id.bytes();
             }
             Link link = new Link(HexFormat.of().formatHex(digest.digest()), archives);
@@ -247,32 +295,48 @@ public final class MobiSimulatorStdlibRead {
         return new Identity(HexFormat.of().formatHex(digest.digest()), count);
     }
 
-    private static Library library(Path root) throws IOException, NoSuchAlgorithmException {
+    private static Map<Path, Library> platformLibraries(Session session, Set<Path> paths) throws IOException, NoSuchAlgorithmException {
+        if (paths.size() > MAX_PLATFORMS) throw new IOException("Platform KLib limit");
+        var selected = new TreeMap<Path, Library>();
+        int entries = MAX_PLATFORM_ENTRIES;
+        long bytes = SOURCE_BYTES;
+        for (Path path : paths) {
+            token(session, path);
+            if (!path.equals(path.toRealPath())) throw new IOException("Unowned platform KLib");
+            Library snapshot = library(path, entries, bytes);
+            selected.put(path, snapshot);
+            entries -= snapshot.entries();
+            bytes -= snapshot.bytes();
+        }
+        return selected;
+    }
+
+    private static Library library(Path root, int entries, long maximum) throws IOException, NoSuchAlgorithmException {
         List<Path> paths;
         try (var walk = Files.walk(root)) {
-            paths = walk.limit(MAX_FILES + 1L).sorted().toList();
+            paths = walk.limit(entries + 1L).sorted().toList();
         }
-        if (paths.size() > MAX_FILES || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Stdlib tree limit");
+        if (paths.size() > entries || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Bundled KLib tree limit");
         }
         var digest = MessageDigest.getInstance("SHA-256");
         long bytes = 0;
         int files = 0;
         for (Path path : paths) {
             String relative = root.relativize(path).toString();
-            if (relative.matches(".*[\\t\\r\\n].*")) throw new IOException("Unexpected stdlib member");
+            if (relative.matches(".*[\\t\\r\\n].*")) throw new IOException("Unexpected bundled KLib member");
             boolean directory = Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS);
             String row = "dir\t" + relative;
             if (!directory) {
-                Identity id = file(path, SOURCE_BYTES - bytes);
+                Identity id = file(path, maximum - bytes);
                 row = "file\t" + relative + "\t" + id.sha() + "\t" + id.bytes();
                 files++;
                 bytes += id.bytes();
             }
             digest.update((row + "\n").getBytes(StandardCharsets.UTF_8));
         }
-        if (files == 0 || bytes == 0) throw new IOException("Empty stdlib tree");
-        return new Library(HexFormat.of().formatHex(digest.digest()), bytes, files);
+        if (files == 0 || bytes == 0) throw new IOException("Empty bundled KLib tree");
+        return new Library(HexFormat.of().formatHex(digest.digest()), bytes, files, paths.size());
     }
 
     static void finished() {
@@ -280,16 +344,24 @@ public final class MobiSimulatorStdlibRead {
         ACTIVE.remove();
         if (session == null || session.incomplete || !session.linkerSucceeded) return;
         try {
-            if (!session.source.equals(library(session.stdlib))) return;
+            if (!session.source.equals(library(session.stdlib, MAX_FILES, SOURCE_BYTES)) ||
+                    !session.platforms.equals(platformLibraries(session, session.platforms.keySet()))) return;
             var process = ProcessHandle.current();
             var body = new StringBuilder().append(process.parent().orElseThrow().pid()).append('\t').append(session.start)
                     .append('\t').append(MobiLocalKlibRead.now()).append('\t').append(session.arguments)
                     .append('\t').append(session.before.digest()).append('\n');
-            body.append(token(session, session.stdlib)).append('\t').append(session.source.sha()).append('\t')
-                    .append(session.source.bytes()).append('\t').append(session.source.files()).append('\n');
+            appendLibrary(body, token(session, session.stdlib), session.source);
+            for (var entry : session.platforms.entrySet()) {
+                body.append("platform-source\t");
+                appendLibrary(body, token(session, entry.getKey()), entry.getValue());
+            }
             for (var archive : session.before.archives().entrySet()) {
-                Identity id = archive.getValue();
+                Cached cached = archive.getValue();
+                Identity id = cached.identity();
                 if (id.bytes() == 0) return;
+                if (!STDLIB.equals(cached.owner())) {
+                    body.append("platform-cache\t").append(cached.owner()).append('\t');
+                }
                 body.append(token(session, archive.getKey())).append('\t').append(id.sha()).append('\t').append(id.bytes()).append('\n');
             }
             byte[] receipt = body.toString().getBytes(StandardCharsets.UTF_8);
@@ -299,6 +371,11 @@ public final class MobiSimulatorStdlibRead {
         } catch (IOException | NoSuchAlgorithmException | RuntimeException unavailable) {
             // Evidence is optional to the compiler, but required to verify this claim.
         }
+    }
+
+    private static void appendLibrary(StringBuilder body, String path, Library identity) {
+        body.append(path).append('\t').append(identity.sha()).append('\t')
+                .append(identity.bytes()).append('\t').append(identity.files()).append('\n');
     }
 
     static void aborted() {

@@ -33,8 +33,11 @@ module Maintenance
       gaps.concat(classpaths.fetch('gaps'))
       gaps << 'non_jar_downloaded_artifact_owner_provenance_unassigned' unless provenance.fetch('uninspected_downloaded_artifact_kinds', {}).empty?
       owners = provenance.fetch('owner_inputs', {})
-      stdlib = AssessmentSimulatorStdlib.derive(owners.fetch('compiler_classpaths', {}), compiler_traces, owners['compiler_version'])
+      capture = owners.fetch('compiler_classpaths', {})
+      stdlib = AssessmentSimulatorStdlib.derive(capture, compiler_traces, owners['compiler_version'])
       gaps << AssessmentSimulatorStdlib::GAP unless stdlib['state'] == 'test_link_stdlib_bytes_matched'
+      simulator_platforms = AssessmentSimulatorStdlib.derive_platforms(capture, stdlib)
+      gaps << AssessmentSimulatorStdlib::PLATFORM_GAP unless simulator_platforms['state'] == 'test_link_platform_klib_bytes_matched'
       plugin_requirements = AssessmentCompilerPlugins.requirements(owners, authority: plugin_authority)
       gaps.concat(plugin_requirements.fetch('gaps'))
       plugin_requirements.fetch('roots').each do |component|
@@ -117,6 +120,7 @@ module Maintenance
         'observed_owner_inputs' => owners.slice('state', 'compiler_version', 'complete_target_graph').merge('selected_plugin_count' => owners.fetch('selected_plugin_artifacts', {}).size,
           'maplibre_native_transform' => transform,
           'simulator_test_stdlib' => stdlib,
+          'simulator_test_platform_klibs' => simulator_platforms,
           'byte_bindings' => ownership.slice('state', 'authority', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(ownership)),
           'compiler_classpaths' => classpaths.slice('state', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(classpaths))) }
     rescue KeyError, TypeError, NoMethodError, URI::InvalidURIError

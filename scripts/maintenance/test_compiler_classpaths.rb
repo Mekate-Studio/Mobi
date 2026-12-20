@@ -661,6 +661,34 @@ module CompilerClasspathsTest
 
     capture.dig('ios_simulator_test_stdlib', 'event')['linker_caches'] = []
     assert(proof.derive(capture, raw, '2.5.0').dig('linker_caches', 'count').zero?)
+
+    assert(proof.derive_platforms(capture, proof.derive(capture, raw, '2.5.0'))['state'] == 'incomplete')
+    platform = 'org.jetbrains.kotlin.native.platform.Foundation'
+    platform_path = source_path.delete_suffix('common/stdlib') + "#{proof::PLATFORM_ROOT}/#{platform}"
+    platform_archive = "{cache}/#{platform}-cache/bin/libFoundation.a"
+    platform_rows = [
+      ['platform-source', platform_path, 'e' * 64, 800, 4],
+      ['platform-cache', platform, platform_archive, 'f' * 64, 200]
+    ]
+    paired = data + platform_rows.map { |row| row.join("\t") }.join("\n") + "\n"
+    capture['ios_simulator_test_stdlib']['event'] = proof.parse(paired, 60)
+    stdlib = proof.derive(capture, raw, '2.5.0')
+    platforms = proof.derive_platforms(capture, stdlib)
+    assert(platforms['state'] == 'test_link_platform_klib_bytes_matched' && platforms['span_id'] == stdlib['span_id'])
+    assert(platforms['platform_libraries'].values_at('count', 'bytes', 'files') == [1, 800, 4])
+    assert(platforms['linker_caches'].values_at('count', 'bytes', 'owners') == [1, 200, 1])
+
+    [
+      ->(row) { row['platform_linker_caches'].first['owner'] = 'org.jetbrains.kotlin.native.platform.UIKit' },
+      ->(row) { row['platform_linker_caches'].first['path'] = archive_path },
+      ->(row) { row['platform_libraries'].first['path'] = platform_path.sub('ios_simulator_arm64', 'ios_arm64') },
+      ->(row) { row['platform_libraries'].first['bytes'] = proof::MAX_SOURCE_BYTES + 1 },
+      ->(row) { row['platform_libraries'] *= 2 }
+    ].each do |change|
+      altered = Marshal.load(Marshal.dump(capture))
+      change.call(altered.dig('ios_simulator_test_stdlib', 'event'))
+      assert(proof.derive_platforms(altered, proof.derive(altered, raw, '2.5.0'))['state'] == 'incomplete')
+    end
   end
 
   if $PROGRAM_NAME == __FILE__
