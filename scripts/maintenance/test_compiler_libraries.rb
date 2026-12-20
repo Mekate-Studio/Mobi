@@ -12,6 +12,7 @@ module CompilerLibrariesTest
   APP_OWNERS = Maintenance::AssessmentAndroidAppOwnership
   AAR_PROOF = 'android_app_aar_ownership'
   STDLIB_PROOF = 'android_app_stdlib_ownership'
+  RUNTIME_PROOF = 'android_app_runtime_jar_ownership'
   BODY = "selected library\0\xff".b.freeze
   @tests = []
   def self.test(name, &block); @tests << [name, block]; end
@@ -69,9 +70,11 @@ module CompilerLibrariesTest
       [path("#{group.tr('.', '/')}/#{name}/1.0/#{name}-1.0"), [member, aar([['classes.jar', member]])]]
     end
     paths = files.flat_map { |stem, (member, archive)| [[stem + '/classes.jar', member], [stem + '.aar', archive]] }.to_h
-    jars = APP_OWNERS::PROOFS.fetch(STDLIB_PROOF).fetch(:components).to_h do |group, name|
-      coordinates << { 'group' => group, 'name' => name, 'selected' => '2.4.10' }
-      [path("#{group.tr('.', '/')}/#{name}/2.4.10/#{name}-2.4.10.jar"), BODY + name]
+    jar_coordinates = APP_OWNERS::PROOFS.fetch(STDLIB_PROOF).fetch(:components).map { |group, name| [group, name, '2.4.10'] }
+    jar_coordinates += [%w[dev.zacsweers.metro runtime-jvm 1.5.0], %w[com.google.code.gson gson 2.10.1]]
+    jars = jar_coordinates.to_h do |group, name, version|
+      coordinates << { 'group' => group, 'name' => name, 'selected' => version }
+      [path("#{group.tr('.', '/')}/#{name}/#{version}/#{name}-#{version}.jar"), BODY + name]
     end
     paths.merge!(jars)
     traces = CompilerClasspathsTest.traces(['-classpath', paths.keys.join(':')], name: 'android-app')
@@ -226,7 +229,7 @@ module CompilerLibrariesTest
     assert(result['coverage']['verified_inputs'].zero?)
   end
 
-  test('Android app AAR and stdlib ownership join main and test without extra requests') do
+  test('Android app AAR, stdlib and runtime ownership join main and test without extra requests') do
     graph, data, traces, publications = android_app_library_fixture
     input = Maintenance::AssessmentSecurity.queries(graph, data, compiler_traces: traces)
     Dir.mktmpdir do |root|
@@ -239,10 +242,10 @@ module CompilerLibrariesTest
       Maintenance::AssessmentSecurity.collect_pair(control_http, { 'baseline' => original, 'candidate' => original }, publication_queue: control_queue)
       receipts = Maintenance::AssessmentSecurity.collect_pair(current_http, { 'baseline' => input, 'candidate' => input }, publication_queue: current_queue)
       assert(current_http.receipts.count { |row| row['url'].end_with?('.aar') } == 2)
-      assert(current_http.receipts.count { |row| row['url'].end_with?('.jar') } == 3)
+      assert(current_http.receipts.count { |row| row['url'].end_with?('.jar') } == 5)
       assert(current_http.requests == control_http.requests)
       receipts.each_value do |receipt|
-        { AAR_PROOF => 2, STDLIB_PROOF => 3 }.each do |key, count|
+        { AAR_PROOF => 2, STDLIB_PROOF => 3, RUNTIME_PROOF => 2 }.each do |key, count|
           proof = receipt.dig('compiler_library_ownership', key)
           assert(proof.values_at('state', 'matched_bindings', 'gaps') == ['matched', count * 2, []])
           assert(proof['bindings'].map { |row| row.dig('resolver', 'usage') }.tally == { 'main' => count, 'test' => count })
@@ -299,6 +302,32 @@ module CompilerLibrariesTest
       reference.merge!('authority' => 'published_sha256_sidecar', 'request_url' => reference.fetch('url') + '.sha256')
       libraries.fetch('bindings').select { |input| input['reference_sha256'] == previous_sha }.each { |input| input['reference_sha256'] = Maintenance.digest(reference) }
       assert(APP_OWNERS.bind(selection, libraries, STDLIB_PROOF).values_at('state', 'matched_bindings') == ['incomplete', 4])
+    end
+  end
+
+  test('Android app runtime ownership rejects an unselected version and a wrong publisher size') do
+    graph, data, traces, publications = android_app_library_fixture
+    owners = data.fetch('owner_inputs')
+    selection = APP_OWNERS.selections(graph, owners, traces).fetch(RUNTIME_PROOF)
+    assert(selection.fetch('bindings').map { |row| row['component'].values_at('name', 'version') }.uniq ==
+      [%w[runtime-jvm 1.5.0], %w[gson 2.10.1]])
+    gson = graph.fetch('graphs').last.fetch('nodes').find { |node| node.dig('coordinate', 'name') == 'gson' }
+    gson.fetch('coordinate')['selected'] = '2.10.2'
+    mismatched = APP_OWNERS.selections(graph, owners, traces)
+    assert(mismatched.dig(RUNTIME_PROOF, 'state') == 'incomplete')
+    assert(mismatched.dig(STDLIB_PROOF, 'state') == 'selected' && mismatched.dig(AAR_PROOF, 'state') == 'selected')
+
+    Dir.mktmpdir do |directory|
+      http, queue = android_app_publication_client(File.realpath(directory), publications)
+      inputs = spec(data)
+      libraries = queue.collect(http, { 'baseline' => inputs, 'candidate' => inputs }).fetch('baseline')
+      assert(APP_OWNERS.bind(selection, libraries, RUNTIME_PROOF).fetch('matched_bindings') == 4)
+      reference = libraries.fetch('references').find { |row| row.dig('component', 'name') == 'gson' }
+      previous_sha = Maintenance.digest(reference)
+      reference.fetch('identity')['bytes'] += 1
+      libraries.fetch('bindings').select { |input| input['reference_sha256'] == previous_sha }.each { |input| input['reference_sha256'] = Maintenance.digest(reference) }
+      assert(APP_OWNERS.bind(selection, libraries, RUNTIME_PROOF).values_at('state', 'matched_bindings', 'gaps') ==
+        ['incomplete', 2, [APP_OWNERS::PROOFS.fetch(RUNTIME_PROOF).fetch(:gap)]])
     end
   end
 

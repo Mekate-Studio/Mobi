@@ -16,7 +16,12 @@ module Maintenance
       'android_app_stdlib_ownership' => {
         components: %w[kotlin-stdlib kotlin-stdlib-jdk7 kotlin-stdlib-jdk8].map { |name| ['org.jetbrains.kotlin', name] }.freeze,
         extension: 'jar', scope: 'toolchain_android_app_compile_graph_and_published_stdlib_jars',
-        gap: 'android_app_stdlib_selected_owners_unproven'
+        gap: 'android_app_stdlib_selected_owners_unproven', match_compiler_version: true
+      }.freeze,
+      'android_app_runtime_jar_ownership' => {
+        components: [%w[dev.zacsweers.metro runtime-jvm], %w[com.google.code.gson gson]].freeze,
+        extension: 'jar', scope: 'toolchain_android_app_compile_graph_and_published_runtime_jars',
+        gap: 'android_app_runtime_jar_selected_owners_unproven'
       }.freeze
     }.freeze
     TASKS = { 'main' => ':android-app:compileAndroidDebug', 'test' => ':android-app:compileAndroidTestDebug' }.freeze
@@ -56,7 +61,7 @@ module Maintenance
         bindings = roots.flat_map do |task, graph|
           proof.fetch(:components).map do |group, name|
             component = selected_component(graph, group, name, proof.fetch(:extension))
-            if proof.fetch(:extension) == 'jar' && component['version'] != version
+            if proof[:match_compiler_version] && component['version'] != version
               raise Failure, 'android_stdlib_compiler_version_mismatch'
             end
 
