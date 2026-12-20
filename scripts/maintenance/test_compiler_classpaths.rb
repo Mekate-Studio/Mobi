@@ -626,6 +626,43 @@ module CompilerClasspathsTest
     end
   end
 
+  test('simulator stdlib receipts bind actual linker archives to one matching test link') do
+    proof = Maintenance::AssessmentSimulatorStdlib
+    source_path = '{cache}/extract.cache/abc-kotlin-native-prebuilt-2.5.0-macos-aarch64.tar.gz.123.d/klib/common/stdlib'
+    archive_path = '{work}/build/tasks/stdlib-per-file-cache/bin/libstdlib-cache.a'
+    args = ['-produce=program', '-generate-test-runner', '-module-name=shared-ios-app_test', "-output=#{proof::OUTPUT}"]
+    raw = local_trace(args, name: 'shared-ios-app', span: 'a' * 16, start_ns: '20', end_ns: '40')
+    raw.first['source'] = 'build/logs/amper_2026-12-19_22-00-00_59-58_build/telemetry/kotlin_cli_traces.jsonl'
+    spans(raw).first['attributes'].find { |a| a['key'] == 'version' }['value']['stringValue'] = '2.5.0'
+    arguments = Digest::SHA256.hexdigest((['-target=ios_simulator_arm64'] + args).join("\0") + "\0")
+    data = [[59, 21, 39, arguments, 'b' * 64], [source_path, 'c' * 64, 900, 12], [archive_path, 'd' * 64, 300]]
+      .map { |row| row.join("\t") }.join("\n") + "\n"
+    event = proof.parse(data, 60)
+    capture = { 'traces_sha256' => Maintenance.digest(raw),
+      'ios_simulator_test_stdlib' => { 'start_ns' => 10, 'end_ns' => 50, 'event' => event } }
+    report = proof.derive(capture, raw, '2.5.0')
+    assert(report['state'] == 'test_link_stdlib_bytes_matched' && report['span_id'] == 'a' * 16)
+    assert(report['linker_caches'].values_at('count', 'bytes') == [1, 300])
+    assert(proof.derive(capture, raw, '2.5.0-RC')['state'] == 'incomplete')
+    assert(proof.parse(data.sub(archive_path, '{work}/../unowned.a'), 60).nil?)
+
+    [
+      ->(row) { row['end_ns'] = 41 },
+      ->(row) { row['parent_pid'] = 60 },
+      ->(row) { row['arguments_sha256'] = '0' * 64 },
+      ->(row) { row['linker_caches'] *= 2 },
+      ->(row) { row['linker_caches'].first['bytes'] = proof::MAX_CACHE_BYTES + 1 },
+      ->(row) { row['stdlib']['path'] = source_path.sub('2.5.0-macos', '2.5.0-RC-macos') }
+    ].each do |change|
+      altered = Marshal.load(Marshal.dump(capture))
+      change.call(altered.dig('ios_simulator_test_stdlib', 'event'))
+      assert(proof.derive(altered, raw, '2.5.0')['state'] == 'incomplete')
+    end
+
+    capture.dig('ios_simulator_test_stdlib', 'event')['linker_caches'] = []
+    assert(proof.derive(capture, raw, '2.5.0').dig('linker_caches', 'count').zero?)
+  end
+
   if $PROGRAM_NAME == __FILE__
     failures = 0
     @tests.each do |name, block|

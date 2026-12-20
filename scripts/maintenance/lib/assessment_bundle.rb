@@ -7,7 +7,7 @@ module Maintenance
   # caches. The same digest manifest travels with local and hosted packets.
   module AssessmentBundle
     MAX_BYTES = 256 * 1024 * 1024
-    RECORDER_DIRECTORIES = %r{\Asteps/(?:baseline|candidate)-toolchain-mobile/(?:android-resource-jar|ios-klibs)\z}
+    RECORDER_DIRECTORIES = %r{\Asteps/(?:baseline|candidate)-toolchain-mobile/(?:android-resource-jar|ios-klibs|ios-simulator-stdlib)\z}
     module_function
 
     def export(root, directory, qualification, security: {})

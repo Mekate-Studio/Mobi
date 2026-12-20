@@ -34,7 +34,7 @@ public final class MobiLocalKlibRead {
         if (System.getenv("MOBI_KLIB_EVIDENCE") != null) ACTIVE.set(new Session(null, null, null, 0, Map.of(), Map.of()));
     }
 
-    private static long now() {
+    static long now() {
         Instant time = Instant.now();
         return time.getEpochSecond() * 1_000_000_000L + time.getNano();
     }
@@ -58,14 +58,14 @@ public final class MobiLocalKlibRead {
         return new Identity(HexFormat.of().formatHex(sha256().digest(bytes)), bytes.length);
     }
 
-    private static Path directory(String name) throws IOException {
+    static Path directory(String name) throws IOException {
         Path path = Path.of(System.getenv(name));
         if (!path.isAbsolute() || !path.equals(path.toRealPath()) || !Files.isDirectory(path) ||
                 path.toString().matches(".*[\\t\\r\\n].*")) throw new IOException("Unowned KLib root");
         return path;
     }
 
-    private static String argumentsDigest(List<String> arguments, Map<Path, String> roots) throws NoSuchAlgorithmException {
+    static String argumentsDigest(List<String> arguments, Map<Path, String> roots) throws NoSuchAlgorithmException {
         var ordered = roots.entrySet().stream().sorted(Comparator.comparingInt(
                 (Map.Entry<Path, String> root) -> root.getKey().toString().length()).reversed()).toList();
         var digest = sha256();
@@ -105,6 +105,7 @@ public final class MobiLocalKlibRead {
     }
 
     public static List<String> supply(List<String> arguments) {
+        MobiSimulatorStdlibRead.begin(arguments);
         Session active = ACTIVE.get();
         if (active == null || active.directory() != null || arguments.size() > 512 ||
                 !arguments.contains("-target=ios_simulator_arm64")) return arguments;
@@ -168,6 +169,7 @@ public final class MobiLocalKlibRead {
     }
 
     public static void finished() {
+        MobiSimulatorStdlibRead.finished();
         Session session = ACTIVE.get();
         ACTIVE.remove();
         if (session == null || session.directory() == null) return;
@@ -194,6 +196,7 @@ public final class MobiLocalKlibRead {
     }
 
     public static void aborted() {
+        MobiSimulatorStdlibRead.aborted();
         Session session = ACTIVE.get();
         ACTIVE.remove();
         if (session != null) remove(session.directory());
