@@ -4,7 +4,7 @@ module Maintenance
   # This is an evidence index, never a second assessment or approval gate.
   module AssessmentCompletion
     SUPPORT = %w[impact constraints qualification cleanup evidence].freeze
-    PROVENANCE_GAPS = %w[android_output_directory_compile_time_bytes_unproven android_resource_jar_compile_time_bytes_unproven android_sdk_platform_compile_time_bytes_unproven
+    PROVENANCE_GAPS = %w[android_app_aar_selected_owners_unproven android_output_directory_compile_time_bytes_unproven android_resource_jar_compile_time_bytes_unproven android_sdk_platform_compile_time_bytes_unproven
       android_sdk_platform_publisher_binding_unproven archive_count_limit compiler_directory_or_empty_input_owner_unproven
       compiler_library_archive_owner_unverified compiler_library_input_fingerprint_unavailable
       complete_selected_classpaths_unproven delegated_transform_or_agp_conditions_unproven
@@ -78,7 +78,7 @@ module Maintenance
       end
       milestones = [
         milestone('MNT-01', 'Official release and interval evidence', upstream.compact, ['scripts/maintenance/lib/release_assessment.rb', 'scripts/maintenance/lib/assessment_release_identity.rb', 'scripts/maintenance/lib/assessment_authorities.rb']),
-        milestone('MNT-02', 'Selected-input provenance', provenance, ['scripts/maintenance/assessment_provenance.py', 'scripts/maintenance/lib/assessment_ownership.rb', 'scripts/maintenance/lib/assessment_classpaths.rb', 'scripts/maintenance/lib/assessment_compiler_libraries.rb']),
+        milestone('MNT-02', 'Selected-input provenance', provenance, ['scripts/maintenance/assessment_provenance.py', 'scripts/maintenance/lib/assessment_ownership.rb', 'scripts/maintenance/lib/assessment_classpaths.rb', 'scripts/maintenance/lib/assessment_compiler_libraries.rb', 'scripts/maintenance/lib/assessment_android_aar_ownership.rb']),
         milestone('MNT-03', 'Security and provider coverage', providers, ['scripts/maintenance/lib/assessment_security.rb', 'scripts/maintenance/lib/assessment_publication_queue.rb'])
       ]
       milestones[2]['blocked_by'] = provenance.empty? ? [] : ['MNT-02']

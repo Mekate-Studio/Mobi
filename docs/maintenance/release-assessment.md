@@ -493,6 +493,15 @@ from that distribution and binds each selected cache binary to its owning KLib.
 The report retains the source and cache counts, byte totals and inventory
 digests. These local proofs add zero provider requests.
 
+For Activity Compose and AndroidX Core, the assessor joins the selected
+Toolchain Android app compile coordinates to the exact `classes.jar` arguments
+of the Debug main and test compiler spans. Both the local AAR and the
+fingerprinted compiler input must match the same verified publisher AAR and
+its `classes.jar` member. The Toolchain graph establishes module, platform and
+compile scope. It exposes no named resolver variant for this join. The proof
+adds no requests beyond the existing publication queue and stays incomplete
+when the graph, compiler trace or publication cannot be bound.
+
 Selected Android Debug compiler output directories can carry an observed
 local producer. The assessor checks the exact task output declaration and
 compiler execution in the bound trace, requires an unambiguous producer, and
