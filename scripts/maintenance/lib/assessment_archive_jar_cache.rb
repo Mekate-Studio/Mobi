@@ -11,6 +11,8 @@ module Maintenance
     DIRECTORY = 'archive-jar-fallback'
     PROOF_LIMIT = 64 * 1024
     POINTER_LIMIT = 4096
+    GROUP_PASS_LIMIT = 3
+    PASS_KEYS = %w[directory proof_sha256].freeze
 
     def initialize(root, policy_sha256:, max_age_seconds:)
       @root = File.realpath(root)
@@ -20,17 +22,25 @@ module Maintenance
     end
 
     def remember(reference, now: Time.now.utc)
-      raise Failure, 'archive_jar_cache_proof_unavailable' if load(reference, now: now).empty?
+      remember_record(reference, now)
+    end
 
-      references = (registered + [reference]).uniq.last(proof_count_limit)
-      RunStore.atomic(File.join(@store, 'latest.json'), { 'references' => references })
+    def remember_group(references, now: Time.now.utc)
+      unless references.is_a?(Array) && references.size.between?(2, GROUP_PASS_LIMIT) &&
+             references.all? { |reference| reference.is_a?(Hash) && reference.keys.sort == %w[directory proof_sha256 run_id] } &&
+             references.map { |reference| reference.fetch('run_id') }.uniq.one?
+        raise Failure, 'archive_jar_cache_invalid_group'
+      end
+
+      remember_record(group_record(references), now)
     end
 
     def load(reference = nil, now: Time.now.utc)
       return {} unless File.directory?(@store) && File.realpath(@store) == @store
 
-      sources = reference ? [reference] : registered
-      entries = sources.flat_map { |source| load_source(source, now).values }
+      records = reference ? [reference] : registered
+      packets = {}
+      entries = records.flat_map { |record| load_record(record, now, packets).flat_map(&:values) }
       entries.group_by { |entry| entry.fetch('url') }.filter_map do |url, options|
         next unless options.map { |entry| entry.fetch('identity') }.uniq.one?
 
@@ -44,6 +54,53 @@ module Maintenance
       AssessmentSecurity::ARCHIVE_REFERENCE_LIMIT / AssessmentSecurity::ARCHIVE_JAR_FALLBACK_LIMIT
     end
 
+    def group_record(references)
+      return references.first if references.one?
+
+      { 'run_id' => references.first.fetch('run_id'), 'passes' => references.map { |reference| reference.slice(*PASS_KEYS) } }
+    end
+
+    def pass_references(record)
+      return [] unless record.is_a?(Hash)
+      return [record] unless record.key?('passes')
+
+      run = record['run_id']
+      passes = record['passes']
+      return [] unless RunStore::ID.match?(run.to_s) && passes.is_a?(Array) && passes.size.between?(2, GROUP_PASS_LIMIT) &&
+        passes.all? { |pass| pass.is_a?(Hash) && pass.keys.sort == PASS_KEYS && pass.values.all? { |value| value.is_a?(String) } } &&
+        passes.map { |pass| pass.fetch('directory') }.uniq.size == passes.size
+
+      passes.map { |pass| pass.merge('run_id' => run) }
+    end
+
+    def load_record(record, now, packets)
+      # Each record keeps the same JAR read bound even when it points at
+      # several passes. Charge attempted reads, including rejected bodies.
+      budget = { remaining: AssessmentSecurity::ARCHIVE_JAR_FALLBACK_BYTES }
+      pass_references(record).map { |reference| load_source(reference, now, packets, budget) }
+    end
+
+    def remember_record(record, now)
+      proofs = load_record(record, now, {}) if File.directory?(@store) && File.realpath(@store) == @store
+      raise Failure, 'archive_jar_cache_proof_unavailable' unless proofs && !proofs.empty? && proofs.none?(&:empty?)
+
+      incoming = pass_references(record)
+      File.open(File.join(@store, 'latest.lock'), File::RDWR | File::CREAT | File::NOFOLLOW | File::NONBLOCK, 0o600) do |lease|
+        raise Failure, 'archive_jar_cache_registration_busy' unless lease.stat.file? && lease.flock(File::LOCK_EX | File::LOCK_NB)
+
+        # Replace any individual entries already represented by the new
+        # group. Keep the remaining passes of earlier overlapping groups.
+        records = registered.filter_map do |existing|
+          remaining = pass_references(existing) - incoming
+          group_record(remaining) unless remaining.empty?
+        end
+        pointer = { 'references' => (records + [record]).last(proof_count_limit) }
+        raise Failure, 'archive_jar_cache_pointer_limit' unless JSON.pretty_generate(pointer).bytesize + 1 <= POINTER_LIMIT
+
+        RunStore.atomic(File.join(@store, 'latest.json'), pointer)
+      end
+    end
+
     def registered
       path = File.join(@store, 'latest.json')
       pointer = JSON.parse(read_file(path, POINTER_LIMIT))
@@ -53,15 +110,23 @@ module Maintenance
       []
     end
 
-    def load_source(reference, now)
+    def packet_binding(run)
+      packet, _path, seal = AssessmentPacket.read(@root, File.join('.maintenance', 'release-assessments', run, 'report.json'))
+      eligible = packet.fetch('assessments').filter_map do |row|
+        row.dig('stages', 'qualification', 'run_id') if row['assessment_started'] && row.dig('stages', 'qualification', 'state') == 'complete'
+      end
+      [packet['run_id'], packet['policy_sha256'], seal, eligible]
+    end
+
+    def load_source(reference, now, packets, budget)
       directory = reference.fetch('directory')
       run = reference.fetch('run_id')
       seal = reference.fetch('proof_sha256')
       return {} unless directory.match?(/\A(?:replay|priority)-[a-zA-Z0-9-]{1,100}\z/) &&
         RunStore::ID.match?(run) && AssessmentPacket::SHA.match?(seal)
 
-      packet, _path, packet_sha = AssessmentPacket.read(@root, File.join('.maintenance', 'release-assessments', run, 'report.json'))
-      return {} unless packet.values_at('run_id', 'policy_sha256') == [run, @policy]
+      packet_run, policy, packet_sha, eligible = packets[run] ||= packet_binding(run)
+      return {} unless [packet_run, policy] == [run, @policy]
 
       folder = File.join(@store, directory)
       return {} unless File.realpath(folder) == folder
@@ -70,10 +135,7 @@ module Maintenance
       return {} unless %w[paired_build_selected_archive_slice paired_build_selected_archive_priority_replay].include?(proof['scope']) &&
         proof.values_at('retained_packet_sha256', 'sha256') == [packet_sha, seal] &&
         Maintenance.digest(proof.reject { |key, _| key == 'sha256' }) == seal
-      return {} unless packet.fetch('assessments').any? do |row|
-        row['assessment_started'] && row.dig('stages', 'qualification', 'state') == 'complete' &&
-          row.dig('stages', 'qualification', 'run_id') == proof.fetch('native_run_id')
-      end
+      return {} unless eligible.include?(proof.fetch('native_run_id'))
 
       rows = proof.fetch('phases')
       return {} unless rows.keys.sort == %w[baseline candidate] && rows.values.all? do |phase|
@@ -101,19 +163,19 @@ module Maintenance
 
       successful = receipts.group_by { |receipt| receipt.fetch('url') }
       missing = failures.group_by { |receipt| receipt.fetch('url') }
+      return {} unless urls.all? { |url| successful.fetch(url, []).one? }
+
+      total = urls.sum { |url| successful.fetch(url).first.fetch('bytes') }
+      return {} unless total.between?(1, budget.fetch(:remaining))
+
       checksums = baseline.map do |row|
         url = row.fetch('url')
-        return {} unless successful.fetch(url, []).one?
-
         checksum_url = url + '.sha256'
         checksum_charge(folder, row, successful.fetch(checksum_url, []), missing.fetch(checksum_url, []), now)
       end
-      return {} if checksums.any?(&:nil?)
+      return {} if checksums.any?(&:nil?) || proof.fetch('charged_bytes') < total + checksums.sum
 
-      total = urls.sum { |url| successful.fetch(url).first.fetch('bytes') }
-      return {} unless total.between?(1, AssessmentSecurity::ARCHIVE_JAR_FALLBACK_BYTES) &&
-        proof.fetch('charged_bytes') >= total + checksums.sum
-
+      budget[:remaining] -= total
       baseline.filter_map do |row|
         jar_reference(folder, row, successful.fetch(row.fetch('url')).first, now, seal, packet_sha)
       end.to_h
