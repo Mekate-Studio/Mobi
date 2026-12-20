@@ -2780,6 +2780,31 @@ module ReleaseAssessmentTest
         [claim, output, proof, reference]
       end
 
+      references = values.map(&:last)
+      pointer = File.join(store, 'latest.json')
+      singles = JSON.parse(File.read(pointer)).fetch('references')
+      assert(singles == references)
+      reject('archive_jar_cache_invalid_group') { cache.remember_group(references + [references.first]) }
+      reject('archive_jar_cache_invalid_group') { cache.remember_group([references.first, references.last.merge('run_id' => 'f' * 32)]) }
+      cache.remember_group(references)
+      grouped = File.read(pointer)
+      assert(JSON.parse(grouped).fetch('references').size == 1 && cache.load.size == 3)
+      cache.remember_group(references.first(2))
+      assert(JSON.parse(File.read(pointer)).fetch('references').first == references.last && cache.load.size == 3)
+      cache.remember_group(references)
+
+      original_limit = security::ARCHIVE_JAR_FALLBACK_BYTES
+      begin
+        security.send(:remove_const, :ARCHIVE_JAR_FALLBACK_BYTES)
+        security.const_set(:ARCHIVE_JAR_FALLBACK_BYTES, values.first(2).sum { |claim, *| claim.dig('identity', 'bytes') })
+        assert(cache.load.size == 2)
+        reject('archive_jar_cache_proof_unavailable') { cache.remember_group(references) }
+        assert(File.read(pointer) == grouped)
+      ensure
+        security.send(:remove_const, :ARCHIVE_JAR_FALLBACK_BYTES)
+        security.const_set(:ARCHIVE_JAR_FALLBACK_BYTES, original_limit)
+      end
+
       claims = values.map(&:first)
       offline = Maintenance::AssessmentHTTP.new(root, transport: ->(*) { raise 'unexpected archive transfer' })
       replay = security.paired_archive_references(offline, { 'baseline' => claims, 'candidate' => claims }, acquire: false, archive_cache: cache)

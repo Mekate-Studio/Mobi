@@ -133,13 +133,17 @@ The paired run shares at most four fallback attempts under an
 limit and the overall request and byte budgets. Verification requires a
 matching SHA-256 and length. See the [paired fallback evidence](evidence/2026-12-17-archive-jar-fallback.md).
 
-The assessment can reuse fresh publisher bodies from up to eight registered
-archive passes under `.maintenance/archive-jar-fallback`. Register a local
-paired proof via `AssessmentArchiveJarCache#remember` with its directory,
-proof SHA-256 and the run ID of its sealed source assessment. Reuse rehashes
-the body and requires an exact match to the archive fingerprint selected in
-both new captures. It preserves the original provider retrieval time and
-leaves advisory acquisition independent. A partially completed pass can
+The assessment can reuse fresh publisher bodies from up to eight cache
+records under `.maintenance/archive-jar-fallback`. Register a local paired
+proof via `AssessmentArchiveJarCache#remember` with its directory, proof
+SHA-256 and the run ID of its sealed source assessment. Use
+`AssessmentArchiveJarCache#remember_group` with two or three proof references
+from the same sealed assessment to share one record. Each pass keeps its
+original proof and acquisition limits. Each cache record can read at most
+8 MiB of JAR bodies. Reuse rehashes each body and requires an exact match
+to the archive fingerprint selected in both new captures. It preserves
+the original provider retrieval time and leaves advisory acquisition
+independent. A partially completed pass can
 contribute the matched live downloads. A scoped pass that verified a JAR
 after a successful checksum response can register both original receipts.
 Use `archive_jar_with_checksum` with `checksum_receipt_sha256` in the paired
