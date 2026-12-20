@@ -7,6 +7,7 @@ module Maintenance
   # Kotlin compiler argument. Delegated Gradle configurations describe a
   # different resolver and cannot establish these owners.
   module AssessmentAndroidAppOwnership
+    CHECKSUM_PROOF = 'android_app_checksum_jar_ownership'
     PROOFS = {
       'android_app_aar_ownership' => {
         components: [%w[androidx.activity activity-compose], %w[androidx.core core]].freeze,
@@ -22,6 +23,16 @@ module Maintenance
         components: [%w[dev.zacsweers.metro runtime-jvm], %w[com.google.code.gson gson]].freeze,
         extension: 'jar', scope: 'toolchain_android_app_compile_graph_and_published_runtime_jars',
         gap: 'android_app_runtime_jar_selected_owners_unproven'
+      }.freeze,
+      CHECKSUM_PROOF => {
+        components: [
+          %w[androidx.annotation annotation-jvm], %w[androidx.arch.core core-common],
+          %w[androidx.collection collection-jvm], %w[androidx.lifecycle lifecycle-common-jvm],
+          %w[org.jetbrains.kotlinx kotlinx-coroutines-android], %w[org.jetbrains.kotlinx kotlinx-coroutines-core-jvm],
+          %w[org.jetbrains.kotlinx kotlinx-serialization-core-jvm], %w[org.maplibre.gl android-sdk-geojson]
+        ].freeze,
+        extension: 'jar', scope: 'toolchain_android_app_compile_graph_and_published_jar_checksums',
+        gap: 'android_app_checksum_jar_selected_owners_unproven'
       }.freeze
     }.freeze
     TASKS = { 'main' => ':android-app:compileAndroidDebug', 'test' => ':android-app:compileAndroidTestDebug' }.freeze
@@ -142,21 +153,21 @@ module Maintenance
       identity
     end
 
-    def bind(selection, libraries, key)
+    def bind(selection, libraries, key, checksums: {})
       proof = PROOFS.fetch(key)
       gap = proof.fetch(:gap)
       result = { 'scope' => proof.fetch(:scope), 'state' => 'incomplete', 'gaps' => [gap], 'bindings' => [] }
       return result.merge('reason' => selection.fetch('reason')) unless selection['state'] == 'selected'
       return result.merge('reason' => 'android_app_library_capture_unbound') unless selection['capture_sha256'] == libraries['capture_sha256']
 
-      bindings = selection.fetch('bindings').map { |row| bind_publication(row, libraries, proof.fetch(:extension)) }
+      bindings = selection.fetch('bindings').map { |row| bind_publication(row, libraries, proof.fetch(:extension), key == CHECKSUM_PROOF ? checksums : {}) }
       matched = bindings.count { |row| row['state'] == 'matched' }
       complete = matched == proof.fetch(:components).size * TASKS.size && matched == bindings.size
       result.merge('state' => complete ? 'matched' : 'incomplete', 'gaps' => complete ? [] : [gap], 'capture_sha256' => selection['capture_sha256'],
         'matched_bindings' => matched, 'bindings' => bindings)
     end
 
-    def bind_publication(row, libraries, extension)
+    def bind_publication(row, libraries, extension, checksums)
       incomplete = row.merge('state' => 'incomplete', 'reason' => 'android_app_library_publication_unbound')
       lead = AssessmentCompilerLibraries.lead(row.fetch('path'))
       return incomplete unless lead.values_at('component', 'extension', 'classifier') == [row['component'], extension, nil]
@@ -166,8 +177,21 @@ module Maintenance
 
       reference = references.first
       digest = Maintenance.digest(reference)
-      return incomplete unless reference.values_at('component', 'authority', 'state', 'extension', 'classifier', 'request_url') ==
-        [row['component'], 'published_artifact_bytes', 'collected', extension, nil, lead['url']]
+      return incomplete unless reference.values_at('component', 'state', 'extension', 'classifier') ==
+        [row['component'], 'collected', extension, nil]
+
+      if reference['authority'] == 'published_sha256_sidecar'
+        return incomplete unless checksums[lead['url']] == reference && extension == 'jar' && lead['member'].nil? &&
+          input_matches?(libraries, row.fetch('path'), row.fetch('identity'), lead, digest, 'published_library_bytes_match') &&
+          reference['identity'] == row.fetch('identity').slice('sha256')
+
+        # A publisher sidecar establishes the digest. The file size in the
+        # selected identity comes from the bound local compiler capture.
+        return row.merge('state' => 'matched', 'reference_sha256' => digest, 'publisher_authority' => reference.fetch('authority'),
+          'publisher_identity' => reference.fetch('identity'), 'publisher_receipt_sha256' => reference.fetch('receipt_sha256'))
+      end
+
+      return incomplete unless reference.values_at('authority', 'request_url') == ['published_artifact_bytes', lead['url']]
 
       if extension == 'aar'
         return incomplete unless input_matches?(libraries, row.fetch('path'), row.fetch('identity'), lead, digest, 'published_aar_member_bytes_match') &&

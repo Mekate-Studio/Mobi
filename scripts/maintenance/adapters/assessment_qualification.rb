@@ -231,18 +231,20 @@ module Maintenance
         [phase, inputs.merge('graph_sha256' => Maintenance.digest(graphs), 'provenance_sha256' => Maintenance.digest(provenance))]
       end
       policy = JSON.parse(File.read(File.join(root, 'maintenance-policy.json')))
+      publication_max_age_seconds = policy.fetch('release_evidence_max_age_hours') * 3600
       context = AssessmentPublicationQueue.source_binding(root).merge(
         'assessment_deadline' => (Time.now.utc + [http.remaining_seconds, 2700].min).iso8601(6),
         'qualification_result' => { 'file' => store.path(id, '.result.json').delete_prefix(root + '/'), 'sha256' => Maintenance.file_sha(store.path(id, '.result.json')) },
         'phase_provenance' => phase_evidence, 'phase_inputs_sha256' => Maintenance.digest(phase_inputs))
       context['phase_compiler_traces'] = phase_traces unless phase_traces.empty?
       queue = AssessmentPublicationQueue.new(path: File.join(http.output, 'publication-queue.json'), binding: context,
-        max_age_seconds: policy.fetch('release_evidence_max_age_hours') * 3600,
+        max_age_seconds: publication_max_age_seconds,
         checksum_cache: AssessmentPublicationChecksumCache.new(root, policy_sha256: context.fetch('policy_sha256')))
       sdk_platform = nil
       archive_cache = AssessmentArchiveJarCache.new(root, policy_sha256: context.fetch('policy_sha256'),
-        max_age_seconds: policy.fetch('release_evidence_max_age_hours') * 3600)
-      receipts = AssessmentSecurity.collect_pair(http, phase_inputs, publication_queue: queue, archive_cache: archive_cache) do
+        max_age_seconds: publication_max_age_seconds)
+      receipts = AssessmentSecurity.collect_pair(http, phase_inputs, publication_queue: queue, archive_cache: archive_cache,
+        publication_max_age_seconds: publication_max_age_seconds) do
         sdk_platform = AssessmentAndroidSDKPlatform.collect_pair(http, sdk_captures).merge('qualification_run_id' => id)
       end
       summaries = %w[baseline candidate].to_h do |phase|
