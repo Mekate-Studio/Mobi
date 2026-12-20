@@ -138,18 +138,47 @@ module Maintenance
     end
 
     def archive_claims(provenance, ownership:, classpaths:)
-      selected = ownership.fetch('archives').select { |row| row['state'] == 'selected_maven_owner_observed' }
+      ownership_rows = ownership.fetch('archives').to_h { |row| [row.values_at('scope', 'path', 'identity'), row] }
+      selected = ownership_rows.values.select { |row| row['state'] == 'selected_maven_owner_observed' }
       selected_keys = (selected + classpaths.fetch('archive_observations')).map { |row| row.values_at('scope', 'path', 'identity') }.to_h { |key| [key, true] }
+      toolchain = provenance.dig('owner_inputs', 'toolchain_version')
+      scopes = ownership.fetch('scopes', {})
       claims = provenance.fetch('archives', []).filter_map do |archive|
         metadata = archive.fetch('metadata')
         next unless metadata.one? && archive.fetch('gaps').empty?
 
-        { 'component' => metadata.first.fetch('component'), 'identity' => archive.fetch('identity'),
-          'build_selected' => selected_keys.key?(archive.values_at('scope', 'path', 'identity')) }
+        component = metadata.first.fetch('component')
+        key = archive.values_at('scope', 'path', 'identity')
+        claim = { 'component' => component, 'identity' => archive.fetch('identity'), 'build_selected' => selected_keys.key?(key) }
+        if !claim['build_selected'] && settings_classpath_archive?(archive, component, ownership_rows[key], scopes, toolchain)
+          claim.merge!('build_selected' => true, 'selection_scope' => 'delegated_gradle_settings_classpath')
+        end
+        claim
       end
       claims.group_by { |row| row.values_at('component', 'identity') }.values.map do |rows|
-        rows.find { |row| row['build_selected'] } || rows.first
+        rows.min_by { |row| archive_claim_priority(row) }
       end
+    end
+
+    def settings_classpath_archive?(archive, component, binding, scopes, toolchain)
+      return false unless binding && binding['state'] == 'selected_maven_owner_unassigned' && toolchain.to_s.match?(/\A\d+\.\d+\.\d+\z/)
+
+      # The resolver's byte match establishes selection of an opaque file.
+      # A canonical bundle member can give a publisher lead. A shaded outer
+      # JAR with another artifact's embedded metadata cannot supply that lead.
+      name = "#{component.fetch('name')}-#{component.fetch('version')}.jar"
+      return false unless archive.values_at('scope', 'path') == ['cache', "bootstrap/kotlin-cli-#{toolchain}/extra/jars/#{name}"]
+
+      binding.fetch('selected_references').any? do |reference|
+        reference['name'] == name && reference.dig('component', 'kind') == 'opaque' &&
+          scopes.fetch(reference['scope_id'], {}).values_at('project', 'owner', 'configuration') == [':', 'settings', 'classpath']
+      end
+    end
+
+    def archive_claim_priority(row)
+      return 2 unless row['build_selected'] == true
+
+      row['selection_scope'] == 'delegated_gradle_settings_classpath' ? 1 : 0
     end
 
     def compiler_jar_evidence(references, receipts:, output:, checksum_window: nil)
@@ -295,13 +324,13 @@ module Maintenance
       additional = 0
       reused = 0
       retained = 0
-      # Preserve capture order within each tier. Ownership and the application
-      # classpaths establish selection independently of embedded Maven claims.
-      ordered = claims.uniq.sort_by.with_index { |claim, index| [claim['build_selected'] == true ? 0 : 1, index] }
+      # Preserve capture order within each tier. Compiler and Maven resolver
+      # evidence goes first, followed by exact opaque settings selections.
+      ordered = claims.uniq.sort_by.with_index { |claim, index| [archive_claim_priority(claim), index] }
       rows = ordered.filter_map do |claim|
         component = claim.fetch('component')
         url = archive_jar_url(component)
-        row = claim.slice('component', 'identity', 'build_selected').merge('url' => url + '.sha256')
+        row = claim.slice('component', 'identity', 'build_selected', 'selection_scope').merge('url' => url + '.sha256')
         publication = reuse[url]
         if publication && publication['component'] == component
           reused += 1

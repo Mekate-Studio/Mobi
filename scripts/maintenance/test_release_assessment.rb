@@ -2630,6 +2630,46 @@ module ReleaseAssessmentTest
     assert(claims.map { |row| row.fetch('build_selected') } == [false, true])
   end
 
+  test('opaque Gradle settings archive selection requires exact evidence and a matching bundle member') do
+    security = Maintenance::AssessmentSecurity
+    claim = checksum_claim
+    filename = "#{claim.dig('component', 'name')}-#{claim.dig('component', 'version')}.jar"
+    archive = claim.merge('scope' => 'cache', 'path' => "bootstrap/kotlin-cli-0.14.1/extra/jars/#{filename}",
+      'metadata' => [claim.slice('component')], 'gaps' => [])
+    settings = { 'project' => ':', 'owner' => 'settings', 'configuration' => 'classpath' }
+    ref = { 'name' => filename, 'component' => { 'kind' => 'opaque' }, 'scope_id' => 'settings-id' }
+    binding = archive.merge('state' => 'selected_maven_owner_unassigned', 'selected_references' => [ref])
+    build = lambda do |input, proof, scope, version|
+      provenance = { 'archives' => [input], 'owner_inputs' => { 'toolchain_version' => version } }
+      ownership = { 'archives' => [proof], 'scopes' => { 'settings-id' => scope } }
+      security.archive_claims(provenance, ownership: ownership, classpaths: { 'archive_observations' => [] }).first
+    end
+    selected = build.call(archive, binding, settings, '0.14.1')
+    assert(selected.values_at('build_selected', 'selection_scope') == [true, 'delegated_gradle_settings_classpath'])
+    shaded = archive.merge('path' => 'bootstrap/kotlin-cli-0.14.1/extra/jars/shaded-container.jar')
+    refute_selection = [
+      [shaded, binding.merge('path' => shaded['path'], 'selected_references' => [ref.merge('name' => 'shaded-container.jar')]), settings, '0.14.1'],
+      [archive.merge('identity' => claim.fetch('identity').merge('bytes' => 101)), binding, settings, '0.14.1'],
+      [archive, binding, settings.merge('owner' => 'project'), '0.14.1'],
+      [archive, binding, settings, '0.14.0'],
+      [archive, binding.merge('state' => 'ambiguous_selected_owners'), settings, '0.14.1']
+    ]
+    refute_selection.each { |arguments| assert(build.call(*arguments).values_at('build_selected', 'selection_scope') == [false, nil]) }
+
+    Dir.mktmpdir do |directory|
+      http = Maintenance::AssessmentHTTP.new(directory, max_requests: 2, transport: lambda do |url|
+        raise Maintenance::Failure, 'provider_http_404' if url.end_with?('.sha256')
+
+        'different publisher bytes'
+      end)
+      results = security.paired_archive_references(http, { 'baseline' => [selected], 'candidate' => [selected] })
+      assert(http.requests == 2 && results.values.all? do |phase|
+        row = phase.fetch('references').first
+        row['selection_scope'] == 'delegated_gradle_settings_classpath' && row['state'] == 'published_bytes_differ'
+      end)
+    end
+  end
+
   test('a paired missing sidecar admits four selected JARs first and shares exact receipts') do
     security = Maintenance::AssessmentSecurity
     body = 'jar fixture'
@@ -2637,7 +2677,9 @@ module ReleaseAssessmentTest
       checksum_claim('a', "selected#{index}").merge('build_selected' => true,
         'identity' => { 'sha256' => Digest::SHA256.hexdigest(body), 'bytes' => body.bytesize })
     end
-    claims = [checksum_claim] + selected
+    settings = selected.first.merge('component' => checksum_claim('a', 'settings-input').fetch('component'),
+      'selection_scope' => 'delegated_gradle_settings_classpath')
+    claims = [checksum_claim, settings] + selected
     Dir.mktmpdir do |directory|
       calls = []
       http = Maintenance::AssessmentHTTP.new(directory, transport: lambda do |url, payload = nil|
@@ -2651,8 +2693,8 @@ module ReleaseAssessmentTest
       phases = security.collect_pair(http, inputs)
       expected = selected.first(4).map { |claim| security.archive_jar_url(claim.fetch('component')) }
       assert(calls.first(8) == expected.flat_map { |url| [url + '.sha256', url] })
-      assert(calls.reject { |url| url.end_with?('.sha256') } == expected && calls.size == 10)
-      assert(http.requests == 12 && http.charged_bytes >= 6 * 4096 + 4 * body.bytesize)
+      assert(calls.reject { |url| url.end_with?('.sha256') } == expected && calls.size == 11)
+      assert(http.requests == 13 && http.charged_bytes >= 7 * 4096 + 4 * body.bytesize)
       rows = phases.values.map { |phase| phase.dig('byte_references', 'references').select { |row| row['source'] == 'archive_jar_fallback' } }
       assert(rows[0] == rows[1] && rows[0].size == 4 && rows[0].all? { |row| row['state'] == 'published_artifact_bytes_match' && row['receipt_sha256'] })
       assert(phases.values.all? { |phase| phase['advisory_state'] == 'complete' })
