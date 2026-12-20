@@ -2742,23 +2742,37 @@ module ReleaseAssessmentTest
       packet['packet_sha256'] = Maintenance.digest(packet)
       Maintenance::RunStore.atomic(File.join(retained, 'report.json'), packet)
       cache = cache_class.new(root, policy_sha256: policy, max_age_seconds: 3600)
-      values = %w[one two].map do |name|
+      values = %w[one two three].map do |name|
         body = "archive #{name}"
+        checksum = Digest::SHA256.hexdigest(body)
         folder = "priority-#{name}"
         output = File.join(store, folder)
         FileUtils.mkdir_p(output)
         claim = checksum_claim('a', name).merge('build_selected' => true,
-          'identity' => { 'sha256' => Digest::SHA256.hexdigest(body), 'bytes' => body.bytesize })
+          'identity' => { 'sha256' => checksum, 'bytes' => body.bytesize })
         http = Maintenance::AssessmentHTTP.new(output, transport: lambda do |url|
-          raise Maintenance::Failure, 'provider_http_404' if url.end_with?('.sha256')
+          if url.end_with?('.sha256')
+            raise Maintenance::Failure, 'provider_http_404' unless name == 'three'
 
+            next checksum + "\n"
+          end
           body
         end)
-        result = security.paired_archive_references(http, { 'baseline' => [claim], 'candidate' => [claim] })
+        if name == 'three'
+          url = security.archive_jar_url(claim.fetch('component'))
+          http.get(url + '.sha256', json: false, max_bytes: Maintenance::AssessmentCompilerLibraries::MAX_CHECKSUM)
+          sidecar = http.receipts.first
+          row = claim.merge(security.archive_jar_fallback(http, url, claim.fetch('identity'))).merge(
+            'source' => 'archive_jar_with_checksum', 'checksum_receipt_sha256' => Maintenance.digest(sidecar))
+          rows = %w[baseline candidate].to_h { |phase| [phase, [row]] }
+        else
+          result = security.paired_archive_references(http, { 'baseline' => [claim], 'candidate' => [claim] })
+          rows = result.transform_values { |phase| phase.fetch('references') }
+        end
         proof = { 'scope' => 'paired_build_selected_archive_priority_replay', 'retained_packet_sha256' => packet.fetch('packet_sha256'),
           'native_run_id' => native, 'provider_receipts' => http.receipts, 'provider_failures' => http.failures,
           'provider_requests' => http.requests, 'network_requests' => http.requests, 'charged_bytes' => http.charged_bytes,
-          'phases' => result.transform_values { |phase| phase.fetch('references') } }
+          'phases' => rows }
         proof['sha256'] = Maintenance.digest(proof)
         Maintenance::RunStore.atomic(File.join(output, 'result.json'), proof)
         reference = { 'run_id' => run, 'directory' => folder, 'proof_sha256' => proof.fetch('sha256') }
@@ -2769,12 +2783,15 @@ module ReleaseAssessmentTest
       claims = values.map(&:first)
       offline = Maintenance::AssessmentHTTP.new(root, transport: ->(*) { raise 'unexpected archive transfer' })
       replay = security.paired_archive_references(offline, { 'baseline' => claims, 'candidate' => claims }, acquire: false, archive_cache: cache)
-      assert(offline.requests.zero? && offline.charged_bytes.zero? && replay.values.all? { |phase| phase['retained_archive_publications'] == 2 })
-      assert(replay.values.all? { |phase| phase['references'].all? { |row| row['source'] == 'retained_archive_jar_fallback' && row.key?('retrieved_at') } })
+      assert(offline.requests.zero? && offline.charged_bytes.zero? && replay.values.all? { |phase| phase['retained_archive_publications'] == 3 })
+      assert(replay.values.all? do |phase|
+        phase['references'].map { |row| row.fetch('source') }.tally == { 'retained_archive_jar_fallback' => 2, 'retained_archive_jar_with_checksum' => 1 } &&
+          phase['references'].all? { |row| row.key?('retrieved_at') }
+      end)
       assert(cache.load(now: Time.now.utc + 3601).empty?)
       mismatched = claims.first.merge('identity' => claims.first.fetch('identity').merge('sha256' => 'd' * 64))
-      replay = security.paired_archive_references(offline, { 'baseline' => claims, 'candidate' => [mismatched, claims.last] }, acquire: false, archive_cache: cache)
-      assert(replay.values.all? { |phase| phase['retained_archive_publications'] == 1 })
+      replay = security.paired_archive_references(offline, { 'baseline' => claims, 'candidate' => [mismatched, *claims.drop(1)] }, acquire: false, archive_cache: cache)
+      assert(replay.values.all? { |phase| phase['retained_archive_publications'] == 2 })
       claim, output, proof, ref = values.first
       offline_proof = proof.merge('network_requests' => 0)
       offline_proof['sha256'] = Maintenance.digest(offline_proof.reject { |key, _| key == 'sha256' })
@@ -2782,7 +2799,20 @@ module ReleaseAssessmentTest
       assert(cache.load(ref.merge('proof_sha256' => offline_proof.fetch('sha256'))).empty?)
       Maintenance::RunStore.atomic(File.join(output, 'result.json'), proof)
       File.binwrite(File.join(output, claim.dig('identity', 'sha256') + '.body'), 'changed')
+      assert(cache.load.size == 2 && cache.load(ref).empty?)
+      _, output, proof, ref = values.last
+      sidecar = proof.fetch('provider_receipts').first
+      path = File.join(output, sidecar.fetch('sha256') + '.body')
+      original = File.binread(path)
+      File.binwrite(path, original.sub(/\A./, 'z'))
       assert(cache.load.size == 1 && cache.load(ref).empty?)
+      File.binwrite(path, original)
+      stale = Time.now.utc - 3601
+      sidecar['retrieved_at'] = stale.iso8601
+      proof.fetch('phases').each_value { |rows| rows.first['checksum_receipt_sha256'] = Maintenance.digest(sidecar) }
+      proof['sha256'] = Maintenance.digest(proof.reject { |key, _| key == 'sha256' })
+      Maintenance::RunStore.atomic(File.join(output, 'result.json'), proof)
+      assert(cache.load(ref.merge('proof_sha256' => proof.fetch('sha256'))).empty?)
     end
   end
 
