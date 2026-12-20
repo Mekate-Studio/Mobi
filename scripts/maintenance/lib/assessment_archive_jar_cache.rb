@@ -83,7 +83,9 @@ module Maintenance
       # A partially completed pass can contribute only its successful live
       # JAR matches. A replayed row cannot become a new cache origin.
       matched = rows.transform_values do |phase|
-        phase.select { |row| row.values_at('state', 'source') == %w[published_artifact_bytes_match archive_jar_fallback] }.sort_by { |row| row.fetch('url') }
+        phase.select do |row|
+          row['state'] == 'published_artifact_bytes_match' && %w[archive_jar_fallback archive_jar_with_checksum].include?(row['source'])
+        end.sort_by { |row| row.fetch('url') }
       end
       baseline = matched.fetch('baseline')
       count = baseline.size
@@ -99,14 +101,18 @@ module Maintenance
 
       successful = receipts.group_by { |receipt| receipt.fetch('url') }
       missing = failures.group_by { |receipt| receipt.fetch('url') }
-      return {} unless urls.all? do |url|
-        successful.fetch(url, []).one? && missing.fetch(url + '.sha256', []).one? &&
-          missing.fetch(url + '.sha256').first.values_at('reason', 'request_sha256') == ['provider_http_404', Maintenance.digest(nil)]
+      checksums = baseline.map do |row|
+        url = row.fetch('url')
+        return {} unless successful.fetch(url, []).one?
+
+        checksum_url = url + '.sha256'
+        checksum_charge(folder, row, successful.fetch(checksum_url, []), missing.fetch(checksum_url, []), now)
       end
+      return {} if checksums.any?(&:nil?)
 
       total = urls.sum { |url| successful.fetch(url).first.fetch('bytes') }
       return {} unless total.between?(1, AssessmentSecurity::ARCHIVE_JAR_FALLBACK_BYTES) &&
-        proof.fetch('charged_bytes') >= total + count * AssessmentCompilerLibraries::MAX_CHECKSUM
+        proof.fetch('charged_bytes') >= total + checksums.sum
 
       baseline.filter_map do |row|
         jar_reference(folder, row, successful.fetch(row.fetch('url')).first, now, seal, packet_sha)
@@ -127,25 +133,47 @@ module Maintenance
       end
     end
 
+    def checksum_charge(folder, row, receipts, failures, now)
+      if row['source'] == 'archive_jar_fallback'
+        if failures.one? && failures.first.values_at('reason', 'request_sha256') == ['provider_http_404', Maintenance.digest(nil)]
+          return AssessmentCompilerLibraries::MAX_CHECKSUM
+        end
+        return
+      end
+
+      # Use the original successful sidecar response and the independent JAR
+      # body. A sidecar alone does not establish the publisher's byte length.
+      return unless receipts.one? && failures.empty?
+
+      receipt = receipts.first
+      return unless row['checksum_receipt_sha256'] == Maintenance.digest(receipt) && fresh_https_get?(receipt, now)
+
+      body = AssessmentSecurity.retained_archive_checksum(folder, receipt)
+      return unless AssessmentCompilerLibraries.checksum(body, row.fetch('url')) == row.dig('identity', 'sha256')
+
+      receipt.fetch('bytes')
+    end
+
+    def fresh_https_get?(receipt, now)
+      stamp = Time.iso8601(receipt.fetch('retrieved_at'))
+      stamp <= now && now - stamp <= @max_age &&
+        receipt.values_at('request_sha256', 'transport', 'transport_sha256') ==
+          [Maintenance.digest(nil), 'https', Maintenance.file_sha('/usr/bin/curl')] && !receipt['redirect']
+    end
+
     def jar_reference(folder, row, receipt, now, seal, packet_sha)
       url, sha, bytes, retrieved = receipt.values_at('url', 'sha256', 'bytes', 'retrieved_at')
       identity = { 'sha256' => sha, 'bytes' => bytes }
       AssessmentOwnership.identity!(identity)
       return unless bytes <= AssessmentSecurity::ARCHIVE_JAR_FALLBACK_BYTES
-      return unless row.values_at('build_selected', 'state', 'source', 'reference_sha256', 'receipt_sha256') ==
-        [true, 'published_artifact_bytes_match', 'archive_jar_fallback', sha, Maintenance.digest(receipt)] &&
-        row.fetch('identity').slice('sha256', 'bytes') == identity &&
-        receipt.values_at('request_sha256', 'transport', 'transport_sha256') ==
-          [Maintenance.digest(nil), 'https', Maintenance.file_sha('/usr/bin/curl')] && !receipt['redirect']
-
-      stamp = Time.iso8601(retrieved)
-      return unless stamp <= now && now - stamp <= @max_age
+      return unless row.values_at('build_selected', 'reference_sha256', 'receipt_sha256') == [true, sha, Maintenance.digest(receipt)] &&
+        row.fetch('identity').slice('sha256', 'bytes') == identity && fresh_https_get?(receipt, now)
 
       bytes_read = read_file(File.join(folder, sha + '.body'), bytes, exact: bytes)
       return unless Digest::SHA256.hexdigest(bytes_read) == sha
 
       [url, { 'url' => url, 'identity' => identity, 'state' => 'published_artifact_bytes_match',
-        'source' => 'retained_archive_jar_fallback', 'reference_sha256' => sha, 'receipt_sha256' => row.fetch('receipt_sha256'),
+        'source' => "retained_#{row.fetch('source')}", 'reference_sha256' => sha, 'receipt_sha256' => row.fetch('receipt_sha256'),
         'retrieved_at' => retrieved, 'archive_proof_sha256' => seal, 'archive_proof_packet_sha256' => packet_sha }]
     rescue Failure, ArgumentError, KeyError, TypeError, NoMethodError, SystemCallError
       nil

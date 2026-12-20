@@ -140,7 +140,12 @@ proof SHA-256 and the run ID of its sealed source assessment. Reuse rehashes
 the body and requires an exact match to the archive fingerprint selected in
 both new captures. It preserves the original provider retrieval time and
 leaves advisory acquisition independent. A partially completed pass can
-contribute the matched live downloads. See the
+contribute the matched live downloads. A scoped pass that verified a JAR
+after a successful checksum response can register both original receipts.
+Use `archive_jar_with_checksum` with `checksum_receipt_sha256` in the paired
+result. Reuse rechecks the checksum response and JAR body under the same age,
+request, and byte limits. The usual assessment still acquires JAR bodies
+only as bounded fallbacks when the sidecar is missing. See the
 [paired archive reuse evidence](evidence/2026-12-17-archive-jar-reuse.md).
 
 The first command prints decision counts, the qualified candidate and the ignored report directory.
