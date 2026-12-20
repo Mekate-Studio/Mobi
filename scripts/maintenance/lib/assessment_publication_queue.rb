@@ -103,9 +103,14 @@ module Maintenance
         raise Failure, 'invalid_publication_response_set'
       end
       if retained.positive?
-        origin = @state.fetch('retained_checksum_origin')
-        prior = @checksum_cache&.load(origin)
-        raise Failure, 'publication_retained_checksum_source_changed' unless prior && prior['reference'] == origin
+        single = @state['retained_checksum_origin']
+        multiple = @state['retained_checksum_origins']
+        origins = multiple || [single]
+        sources = @checksum_cache&.sources(origins)
+        unless !(single && multiple) && origins.is_a?(Array) && origins.any? && sources&.map { |source| source.fetch('reference') } == origins
+          raise Failure, 'publication_retained_checksum_source_changed'
+        end
+        priors = sources.to_h { |source| [source.dig('reference', 'packet_sha256'), source] }
       end
       raise Failure, 'invalid_publication_throttles' unless @state['throttles'].is_a?(Hash) && @state['throttles'].all? { |host, stamp| AssessmentHTTP::HOSTS.include?(host) && Time.iso8601(stamp) }
       responses.each do |url, response|
@@ -113,7 +118,7 @@ module Maintenance
         stamp = Time.iso8601(response.fetch('retrieved_at'))
         raise Failure, 'publication_response_stale_or_future' unless stamp <= now && now - stamp <= @max_age
         if response['state'] == 'retained'
-          validate_retained_checksum(url, response, prior)
+          validate_retained_checksum(url, response, priors)
           next
         end
         raise Failure, 'invalid_publication_response_url' unless ledger.any? { |entry| entry['url'] == url && entry['state'] == response['state'] }
@@ -141,10 +146,11 @@ module Maintenance
       rows.all? { |row| row.dig('identity', 'sha256') == digest }
     end
 
-    def validate_retained_checksum(url, response, prior)
+    def validate_retained_checksum(url, response, priors)
       publication = url.delete_suffix('.sha256')
-      original = prior.fetch('receipts')[url]
       receipt = response.fetch('receipt')
+      prior = priors[receipt['retained_from_packet_sha256']]
+      original = prior&.dig('receipts', url)
       unless url.end_with?('.sha256') && @state['finished'].include?(publication) && original &&
         receipt == annotated_checksum(original, prior) && response['retrieved_at'] == original['retrieved_at'] &&
         checksum_matches?(publication, read_body(receipt), @groups.to_h.fetch(publication))
@@ -154,52 +160,68 @@ module Maintenance
 
     def reuse_checksums
       # Once a checkpoint admits receipts, recovery validates the original
-      # source instead of switching to the latest packet.
-      return unless @checksum_cache && @groups.any? && !@state['retained_checksum_origin']
+      # sources without consulting the mutable cache pointer.
+      return unless @checksum_cache && @groups.any? && !@state.key?('retained_checksum_origin') && !@state.key?('retained_checksum_origins')
 
-      prior = @checksum_cache.load
-      return unless prior
+      sources = @checksum_cache.sources
+      return if sources.empty?
 
       attempts = 0
-      changed = false
+      used = []
       groups = @groups.reject do |url, rows|
         @state['finished'].include?(url) || @state['responses'].key?(url + '.sha256') ||
           @state['responses'].key?(url) || rows.any? { |row| row.dig('lead', 'member') }
       end
       groups.each do |publication, rows|
         url = publication + '.sha256'
-        original = prior.fetch('receipts')[url]
-        next unless original
-        break if attempts >= AssessmentPublicationChecksumCache::MAX_SIDECARS
+        break if attempts >= AssessmentPublicationChecksumCache::MAX_SIDECARS || remaining_seconds(@clock.call) <= 10
 
-        attempts += 1
-        now = @clock.call
-        break unless remaining_seconds(now) > 10
-
-        stamp = Time.iso8601(original.fetch('retrieved_at'))
-        next unless stamp <= now && now - stamp <= @max_age
-
-        body = read_body(original, directory: prior.fetch('directory'))
-        next unless checksum_matches?(publication, body, rows)
-
-        file = File.join(@directory, original.fetch('sha256') + '.body')
-        begin
-          File.open(file, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) { |stream| stream.write(body) }
-        rescue Errno::EEXIST
-          read_body(original)
+        candidates = sources.filter_map do |source|
+          original = source.fetch('receipts')[url]
+          [source, original] if original
         end
-        @state['responses'][url] = { 'state' => 'retained', 'retrieved_at' => original.fetch('retrieved_at'),
-          'receipt' => annotated_checksum(original, prior) }
-        @state['finished'] << publication
-        changed = true
-      rescue Failure, ArgumentError, KeyError, SystemCallError
-        # Unusable cache entries get the normal bounded acquisition.
-        next
+        candidates.sort_by { |_source, original| original['retrieved_at'].to_s }.reverse_each do |source, original|
+          now = @clock.call
+          break if attempts >= AssessmentPublicationChecksumCache::MAX_SIDECARS || remaining_seconds(now) <= 10
+
+          attempts += 1
+          next unless reuse_checksum(publication, rows, source, original, now)
+
+          used << source.fetch('reference')
+          break
+        end
       end
-      if changed
-        @state['retained_checksum_origin'] = prior.fetch('reference')
-        save
+      origins = used.uniq
+      return if origins.empty?
+
+      if origins.one?
+        @state['retained_checksum_origin'] = origins.first
+      else
+        @state['retained_checksum_origins'] = origins
       end
+      save
+    end
+
+    def reuse_checksum(publication, rows, source, original, now)
+      stamp = Time.iso8601(original.fetch('retrieved_at'))
+      return unless stamp <= now && now - stamp <= @max_age
+
+      body = read_body(original, directory: source.fetch('directory'))
+      return unless checksum_matches?(publication, body, rows)
+
+      file = File.join(@directory, original.fetch('sha256') + '.body')
+      begin
+        File.open(file, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) { |stream| stream.write(body) }
+      rescue Errno::EEXIST
+        read_body(original)
+      end
+      @state['responses'][publication + '.sha256'] = { 'state' => 'retained', 'retrieved_at' => original.fetch('retrieved_at'),
+        'receipt' => annotated_checksum(original, source) }
+      @state['finished'] << publication
+      true
+    rescue Failure, ArgumentError, KeyError, SystemCallError
+      # Try the next sealed source, or use ordinary bounded acquisition.
+      false
     end
 
     def self.resume(root, path, http: nil)

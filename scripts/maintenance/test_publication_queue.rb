@@ -48,8 +48,7 @@ module PublicationQueueTest
     data['sha256'] = Maintenance.digest(data.reject { |key, _| key == 'sha256' }); Maintenance::RunStore.atomic(path, data)
   end
 
-  def self.checksum_packet(root, specs, transport)
-    run = 'a' * 32
+  def self.checksum_packet(root, specs, transport, run: 'a' * 32)
     output = File.join(root, '.maintenance', 'release-assessments', run)
     evidence = File.join(output, 'evidence')
     FileUtils.mkdir_p(evidence)
@@ -101,6 +100,68 @@ module PublicationQueueTest
         File.binwrite(report_path, '{}')
         reject('publication_retained_checksum_source_changed') { resumed.collect(offline, specs) }
       end
+    end
+  end
+
+  test('warm runs preserve complementary checksum sources and resume against both original seals') do
+    fixture(5) do |directory, specs, transport|
+      subset = ->(index) { specs.transform_values { |specification| specification.merge('inputs' => [specification.fetch('inputs').fetch(index)]) } }
+      _, first, first_path = checksum_packet(directory, subset.call(0), transport)
+      cache, second, = checksum_packet(directory, subset.call(1), transport, run: 'b' * 32)
+      paired = specs.transform_values { |specification| specification.merge('inputs' => specification.fetch('inputs').first(2)) }
+      pointer = File.join(directory, '.maintenance', Maintenance::AssessmentPublicationChecksumCache::POINTER)
+      expected = [first, second].map { |report| report.slice('run_id', 'packet_sha256') }
+
+      with_limits('requests' => 0) do
+        initial = queue(directory, checksum_cache: cache)
+        client = http(directory, ->(_url) { raise 'unexpected provider request' })
+        result = initial.collect(client, paired)
+        assert(client.requests.zero? && result.values.all? do |phase|
+          phase.dig('publication_queue', 'retained_checksum_publications') == 2 && phase.dig('coverage', 'verified_inputs') == 2
+        end)
+        checkpoint = MOD.read(initial.path)
+        origins = checkpoint.fetch('retained_checksum_origins')
+        assert(origins.sort_by { |origin| origin.fetch('run_id') } == expected && !checkpoint.key?('retained_checksum_origin'))
+        assert(client.receipts.map { |receipt| receipt.fetch('retained_from_packet_sha256') }.sort ==
+          expected.map { |origin| origin.fetch('packet_sha256') }.sort)
+
+        %w[c d e].each_with_index do |id, offset|
+          checksum_packet(directory, subset.call(offset + 2), transport, run: id * 32) do |report, _evidence|
+            report.fetch('provider_evidence').concat(client.receipts)
+          end
+        end
+        stored = JSON.parse(File.read(pointer)).fetch('references')
+        assert(stored.size == 4 && (expected - stored).empty? && stored.any? { |origin| origin['run_id'] == 'e' * 32 })
+        another = File.join(directory, 'warm')
+        FileUtils.mkdir_p(another)
+        repeated = http(another, ->(_url) { raise 'unexpected provider request' })
+        replay = queue(another, checksum_cache: cache).collect(repeated, paired)
+        assert(repeated.requests.zero? && repeated.receipts == client.receipts &&
+          replay.values.all? { |phase| phase.dig('publication_queue', 'retained_checksum_publications') == 2 })
+
+        File.unlink(pointer)
+        resumed = http(directory, ->(_url) { raise 'unexpected provider request' })
+        assert(queue(directory, checksum_cache: cache).collect(resumed, paired) == result && resumed.requests.zero?)
+        File.binwrite(first_path, '{}')
+        reject('publication_retained_checksum_source_changed') { queue(directory, checksum_cache: cache).collect(resumed, paired) }
+      end
+    end
+  end
+
+  test('an unusable newer checksum can fall back to another fresh sealed source') do
+    fixture(1) do |directory, specs, transport|
+      older = Time.now.utc - 10
+      _, first, = checksum_packet(directory, specs, transport) do |report, _evidence|
+        report.fetch('provider_evidence').first['retrieved_at'] = older.iso8601
+      end
+      cache, = checksum_packet(directory, specs, transport, run: 'b' * 32) do |report, evidence|
+        digest = report.fetch('provider_evidence').first.fetch('sha256')
+        File.binwrite(File.join(evidence, digest + '.body'), 'tampered current checksum')
+      end
+      client = http(directory, ->(_url) { raise 'unexpected provider request' })
+      result = queue(directory, checksum_cache: cache).collect(client, specs)
+      assert(client.requests.zero? && result['baseline'].dig('publication_queue', 'retained_checksum_publications') == 1)
+      assert(client.receipts.first.values_at('retained_from_packet_sha256', 'retrieved_at') == [first.fetch('packet_sha256'), older.iso8601])
     end
   end
 

@@ -9,6 +9,7 @@ module Maintenance
     POINTER = 'release-publication-checksums.json'
     MAX_SIDECARS = 128
     MAX_RECEIPTS = 512
+    MAX_SOURCES = 4
     MAX_POINTER_BYTES = 4096
 
     def initialize(root, policy_sha256:)
@@ -34,17 +35,39 @@ module Maintenance
         File.realpath(@parent) == @parent && report['operation_state'] == 'assessment_packet_recorded' &&
         report['provider_evidence'].any? { |receipt| direct_checksum?(receipt) }
 
-      RunStore.atomic(@pointer, { 'run_id' => run, 'packet_sha256' => report.fetch('packet_sha256') })
+      # Inherited receipts still belong to their original packets. Keep the
+      # sources that supplied them ahead of unused history.
+      used = report.fetch('provider_evidence').filter_map { |receipt| receipt['retained_from_packet_sha256'] }.uniq
+      active, older = latest.partition { |reference| used.include?(reference.fetch('packet_sha256')) }
+      current = { 'run_id' => run, 'packet_sha256' => report.fetch('packet_sha256') }
+      references = (active + [current] + older).uniq { |reference| reference.fetch('run_id') }.take(MAX_SOURCES)
+      RunStore.atomic(@pointer, { 'references' => references })
     rescue Failure, SystemCallError
       # Acquisition remains available when the optional pointer cannot be saved.
       nil
     end
 
-    def load(reference = nil)
-      reference ||= latest
-      return unless reference
+    def sources(references = nil)
+      valid_references(references || latest).filter_map { |reference| load_source(reference) }
+    end
+
+    private
+
+    def valid_references(references)
+      return [] unless references.is_a?(Array) && references.size <= MAX_SOURCES &&
+        references.all? do |reference|
+          reference.is_a?(Hash) && reference.keys.sort == %w[packet_sha256 run_id] &&
+            RunStore::ID.match?(reference['run_id'].to_s) && AssessmentPacket::SHA.match?(reference['packet_sha256'].to_s)
+        end
+      return [] unless references.map { |reference| reference.fetch('run_id') }.uniq.size == references.size &&
+        references.map { |reference| reference.fetch('packet_sha256') }.uniq.size == references.size
+
+      references
+    end
+
+    def load_source(reference)
       run = reference.fetch('run_id')
-      return unless RunStore::ID.match?(run.to_s) && File.realpath(@parent) == @parent
+      return unless File.realpath(@parent) == @parent
 
       report, path, seal = AssessmentPacket.read(@root, report_path(run))
       receipts = report.fetch('provider_evidence')
@@ -61,20 +84,23 @@ module Maintenance
       nil
     end
 
-    private
-
     def report_path(run)
       File.join(@parent, 'release-assessments', run, 'report.json')
     end
 
     def latest
-      File.open(@pointer, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |stream|
+      pointer = File.open(@pointer, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |stream|
         stat = stream.stat
-        return unless stat.file? && stat.size <= MAX_POINTER_BYTES
+        return [] unless stat.file? && stat.size <= MAX_POINTER_BYTES
 
         body = stream.read(MAX_POINTER_BYTES + 1)
         JSON.parse(body) if body && body.bytesize <= MAX_POINTER_BYTES
       end
+      return [] unless pointer.is_a?(Hash)
+
+      valid_references(pointer.fetch('references') { [pointer] })
+    rescue SystemCallError, JSON::ParserError
+      []
     end
   end
 end
