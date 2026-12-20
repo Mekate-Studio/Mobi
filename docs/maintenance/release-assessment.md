@@ -509,6 +509,12 @@ The assessor checks the SHA-256 and exact size of each compiler input against
 the whole JAR already verified by the publication queue. The report retains
 a separate stdlib result so an incomplete JAR proof leaves the AAR proof intact.
 
+Metro `runtime-jvm` and Gson use the same whole-JAR checks in the Android app
+Debug main and test spans. Each proof follows the version selected in that
+span's Toolchain compile graph. The report records these runtime bindings
+separately from the stdlib and AAR bindings, using the existing publication
+receipts and provider cap.
+
 Selected Android Debug compiler output directories can carry an observed
 local producer. The assessor checks the exact task output declaration and
 compiler execution in the bound trace, requires an unambiguous producer, and

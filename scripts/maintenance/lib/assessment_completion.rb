@@ -4,7 +4,7 @@ module Maintenance
   # This is an evidence index, never a second assessment or approval gate.
   module AssessmentCompletion
     SUPPORT = %w[impact constraints qualification cleanup evidence].freeze
-    PROVENANCE_GAPS = %w[android_app_aar_selected_owners_unproven android_app_stdlib_selected_owners_unproven
+    PROVENANCE_GAPS = %w[android_app_aar_selected_owners_unproven android_app_runtime_jar_selected_owners_unproven android_app_stdlib_selected_owners_unproven
       android_output_directory_compile_time_bytes_unproven android_resource_jar_compile_time_bytes_unproven android_sdk_platform_compile_time_bytes_unproven
       android_sdk_platform_publisher_binding_unproven archive_count_limit compiler_directory_or_empty_input_owner_unproven
       compiler_library_archive_owner_unverified compiler_library_input_fingerprint_unavailable
