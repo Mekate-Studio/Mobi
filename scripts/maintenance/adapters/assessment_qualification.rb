@@ -257,9 +257,11 @@ module Maintenance
         plugin = receipt.fetch('compiler_plugin_ownership')
         libraries = receipt.fetch('compiler_library_ownership')
         library_summary = libraries.slice('state', 'coverage', 'gaps', 'selected_classpath_proven', 'publication_queue')
-        if (proof = libraries['android_app_aar_ownership'])
-          library_summary['android_app_aar_ownership'] = proof.slice('state', 'matched_bindings', 'gaps', 'reason')
-            .merge('sha256' => Maintenance.digest(proof))
+        AssessmentAndroidAppOwnership::PROOFS.each_key do |key|
+          proof = libraries[key]
+          next unless proof
+
+          library_summary[key] = proof.slice('state', 'matched_bindings', 'gaps', 'reason').merge('sha256' => Maintenance.digest(proof))
         end
         [phase, receipt.slice('state', 'advisory_state', 'queries_sha256', 'findings', 'reasons').merge('query_count' => receipt['queries'].size, 'receipt_sha256' => Maintenance.file_sha(path),
           'compiler_plugin_ownership' => plugin.slice('state', 'selected_plugins', 'verified_plugins', 'gaps', 'selected_classpath_proven').merge('sha256' => Maintenance.digest(plugin)),

@@ -3,11 +3,15 @@
 require_relative 'lib/assessment_compiler_libraries'
 require_relative 'lib/release_assessment'
 require_relative 'lib/assessment_security'
+require_relative 'lib/assessment_publication_queue'
 require_relative 'test_compiler_classpaths'
 require_relative 'test_assessment_ownership'
 
 module CompilerLibrariesTest
   MOD = Maintenance::AssessmentCompilerLibraries
+  APP_OWNERS = Maintenance::AssessmentAndroidAppOwnership
+  AAR_PROOF = 'android_app_aar_ownership'
+  STDLIB_PROOF = 'android_app_stdlib_ownership'
   BODY = "selected library\0\xff".b.freeze
   @tests = []
   def self.test(name, &block); @tests << [name, block]; end
@@ -57,19 +61,23 @@ module CompilerLibrariesTest
     out
   end
 
-  def self.android_app_aar_fixture
-    owners = Maintenance::AssessmentAndroidAarOwnership
-    coordinates = owners::COMPONENTS.map { |group, name| { 'group' => group, 'name' => name, 'selected' => '1.0' } }
+  def self.android_app_library_fixture
+    coordinates = APP_OWNERS::PROOFS.fetch(AAR_PROOF).fetch(:components).map { |group, name| { 'group' => group, 'name' => name, 'selected' => '1.0' } }
     files = coordinates.to_h do |component|
       group, name = component.values_at('group', 'name')
       member = BODY + name
       [path("#{group.tr('.', '/')}/#{name}/1.0/#{name}-1.0"), [member, aar([['classes.jar', member]])]]
     end
     paths = files.flat_map { |stem, (member, archive)| [[stem + '/classes.jar', member], [stem + '.aar', archive]] }.to_h
+    jars = APP_OWNERS::PROOFS.fetch(STDLIB_PROOF).fetch(:components).to_h do |group, name|
+      coordinates << { 'group' => group, 'name' => name, 'selected' => '2.4.10' }
+      [path("#{group.tr('.', '/')}/#{name}/2.4.10/#{name}-2.4.10.jar"), BODY + name]
+    end
+    paths.merge!(jars)
     traces = CompilerClasspathsTest.traces(['-classpath', paths.keys.join(':')], name: 'android-app')
     spans = traces.first.dig('payloads', 0, 'resourceSpans', 0, 'scopeSpans', 0, 'spans')
     compiler = spans.shift
-    owners::TASKS.values.each_with_index do |task, index|
+    APP_OWNERS::TASKS.values.each_with_index do |task, index|
       ids = (1..4).map { |offset| format('%016x', index * 4 + offset) }
       trace_id = 'f' * 32
       spans << compiler.merge('spanId' => ids[0], 'parentSpanId' => ids[1], 'traceId' => trace_id)
@@ -89,12 +97,25 @@ module CompilerLibrariesTest
     data = provenance(paths)
     data['owner_inputs'].merge!('effective_settings' => settings, 'effective_settings_sha256' => Maintenance.digest(settings),
       'compiler_traces_sha256' => Maintenance.digest(traces), 'invocations' => capture['invocations'], 'compiler_classpaths' => capture)
-    scopes = owners::TASKS.keys.map do |usage|
+    scopes = APP_OWNERS::TASKS.keys.map do |usage|
       { 'module' => 'android-app', 'scope' => 'compile', 'usage' => usage, 'platforms' => ['android'],
         'nodes' => coordinates.map { |coordinate| { 'constraint' => false, 'coordinate' => coordinate.dup } } }
     end
     publications = files.to_h { |stem, (_, archive)| [MOD.lead(stem + '.aar')['url'], archive] }
+    publications.merge!(jars.to_h { |token, body| [MOD.lead(token)['url'], body] })
     [{ 'format' => 'toolchain-pretty-graph-v1', 'graphs' => scopes }, data, traces, publications]
+  end
+
+  def self.android_app_publication_client(directory, publications)
+    transport = lambda do |url, payload = nil|
+      next JSON.generate('results' => payload.fetch('queries').map { {} }) if payload
+      raise Maintenance::Failure, 'provider_http_404' if url.end_with?('.sha256')
+
+      publications.fetch(url)
+    end
+    http = Maintenance::AssessmentHTTP.new(directory, transport: transport)
+    queue = Maintenance::AssessmentPublicationQueue.new(path: File.join(directory, 'publication-queue.json'), binding: {})
+    [http, queue]
   end
 
   test('standard direct publications and exact AAR member layout are only unverified leads') do
@@ -205,54 +226,80 @@ module CompilerLibrariesTest
     assert(result['coverage']['verified_inputs'].zero?)
   end
 
-  test('Android app compiler ownership joins main and test to the same published AAR without extra requests') do
-    graph, data, traces, publications = android_app_aar_fixture
+  test('Android app AAR and stdlib ownership join main and test without extra requests') do
+    graph, data, traces, publications = android_app_library_fixture
     input = Maintenance::AssessmentSecurity.queries(graph, data, compiler_traces: traces)
-    transport = lambda do |url, payload = nil|
-      payload ? JSON.generate('results' => payload.fetch('queries').map { {} }) : publications.fetch(url)
-    end
     Dir.mktmpdir do |root|
-      current, previous = %w[with-owners without-owners].map do |name|
-        directory = File.join(root, name)
+      (current_http, current_queue), (control_http, control_queue) = %w[with-owners without-owners].map do |name|
+        directory = File.join(File.realpath(root), name)
         FileUtils.mkdir(directory)
-        Maintenance::AssessmentHTTP.new(directory, transport: transport)
+        android_app_publication_client(directory, publications)
       end
-      original = input.reject { |key, _| key == 'android_app_aar_selection' }
-      Maintenance::AssessmentSecurity.collect_pair(previous, { 'baseline' => original, 'candidate' => original })
-      receipts = Maintenance::AssessmentSecurity.collect_pair(current, { 'baseline' => input, 'candidate' => input })
-      aar_requests = current.receipts.count { |row| row['url'].end_with?('.aar') }
-      raise "Expected two AARs and unchanged requests. Got #{aar_requests}, #{current.requests} vs #{previous.requests}." unless
-        aar_requests == 2 && current.requests == previous.requests
+      original = input.reject { |key, _| key == 'android_app_library_selections' }
+      Maintenance::AssessmentSecurity.collect_pair(control_http, { 'baseline' => original, 'candidate' => original }, publication_queue: control_queue)
+      receipts = Maintenance::AssessmentSecurity.collect_pair(current_http, { 'baseline' => input, 'candidate' => input }, publication_queue: current_queue)
+      assert(current_http.receipts.count { |row| row['url'].end_with?('.aar') } == 2)
+      assert(current_http.receipts.count { |row| row['url'].end_with?('.jar') } == 3)
+      assert(current_http.requests == control_http.requests)
       receipts.each_value do |receipt|
-        proof = receipt.dig('compiler_library_ownership', 'android_app_aar_ownership')
-        assert(proof.values_at('state', 'matched_bindings', 'gaps') == ['matched', 4, []])
-        assert(proof['bindings'].map { |row| row.dig('resolver', 'usage') }.tally == { 'main' => 2, 'test' => 2 })
-        assert(proof['bindings'].all? { |row| row['consumers'].one? && row['reference_sha256'] })
+        { AAR_PROOF => 2, STDLIB_PROOF => 3 }.each do |key, count|
+          proof = receipt.dig('compiler_library_ownership', key)
+          assert(proof.values_at('state', 'matched_bindings', 'gaps') == ['matched', count * 2, []])
+          assert(proof['bindings'].map { |row| row.dig('resolver', 'usage') }.tally == { 'main' => count, 'test' => count })
+          assert(proof['bindings'].all? { |row| row['consumers'].one? && row['reference_sha256'] })
+        end
       end
     end
   end
 
   test('Android app AAR ownership rejects conflicting selections, unrelated tasks and altered publisher bytes') do
-    graph, data, traces, publications = android_app_aar_fixture
-    ownership = Maintenance::AssessmentAndroidAarOwnership
+    graph, data, traces, publications = android_app_library_fixture
     owners = data.fetch('owner_inputs')
-    selection = ownership.selection(graph, owners, traces)
+    selection = APP_OWNERS.selections(graph, owners, traces).fetch(AAR_PROOF)
     ambiguous = Marshal.load(Marshal.dump(graph))
     node = ambiguous['graphs'].first['nodes'].first
     ambiguous['graphs'].first['nodes'] << node.merge('coordinate' => node['coordinate'].merge('selected' => '2.0'))
-    assert(ownership.selection(ambiguous, owners, traces)['reason'] == 'android_aar_resolver_component_unbound')
+    selections = APP_OWNERS.selections(ambiguous, owners, traces)
+    assert(selections.dig(AAR_PROOF, 'reason') == 'android_app_resolver_component_unbound' && selections.dig(STDLIB_PROOF, 'state') == 'selected')
 
     unrelated = Marshal.load(Marshal.dump(traces))
     task = unrelated.first.dig('payloads', 0, 'resourceSpans', 0, 'scopeSpans', 0, 'spans').find { |span| span['name'].start_with?('task ') }
     task['name'] = 'task :shared-core:compileAndroidDebug'
     rebound = owners.merge('compiler_classpaths' => owners['compiler_classpaths'].merge('traces_sha256' => Maintenance.digest(unrelated)))
-    assert(ownership.selection(graph, rebound, unrelated)['reason'] == 'android_aar_compiler_task_unbound')
+    assert(APP_OWNERS.selections(graph, rebound, unrelated).values.all? { |row| row['reason'] == 'android_app_compiler_task_unbound' })
 
-    pair = collect({ 'baseline' => spec(data) }, transport: ->(url) { publications.fetch(url) }).fetch('baseline')
-    assert(ownership.bind(selection, pair)['state'] == 'matched')
-    pair.fetch('references').first.fetch('members').fetch('classes.jar').fetch('identity')['bytes'] += 1
-    proof = ownership.bind(selection, pair)
-    assert(proof.values_at('state', 'matched_bindings', 'gaps') == ['incomplete', 2, [ownership::GAP]])
+    Dir.mktmpdir do |directory|
+      http, queue = android_app_publication_client(File.realpath(directory), publications)
+      inputs = spec(data)
+      libraries = queue.collect(http, { 'baseline' => inputs, 'candidate' => inputs }).fetch('baseline')
+      assert(APP_OWNERS.bind(selection, libraries, AAR_PROOF)['state'] == 'matched')
+      libraries.fetch('references').find { |reference| reference['extension'] == 'aar' }.dig('members', 'classes.jar', 'identity')['bytes'] += 1
+      proof = APP_OWNERS.bind(selection, libraries, AAR_PROOF)
+      assert(proof.values_at('state', 'matched_bindings', 'gaps') == ['incomplete', 2, [APP_OWNERS::PROOFS.fetch(AAR_PROOF).fetch(:gap)]])
+    end
+  end
+
+  test('Android app stdlib ownership requires the executed version and exact whole-JAR reference') do
+    graph, data, traces, publications = android_app_library_fixture
+    owners = data.fetch('owner_inputs')
+    selection = APP_OWNERS.selections(graph, owners, traces).fetch(STDLIB_PROOF)
+    selected_version = graph['graphs'].last['nodes'].find { |node| node.dig('coordinate', 'name') == 'kotlin-stdlib-jdk8' }.fetch('coordinate')
+    selected_version['selected'] = '2.4.11'
+    mismatched = APP_OWNERS.selections(graph, owners, traces)
+    assert(mismatched.dig(STDLIB_PROOF, 'reason') == 'android_stdlib_compiler_version_mismatch')
+    assert(mismatched.dig(AAR_PROOF, 'state') == 'selected')
+
+    Dir.mktmpdir do |directory|
+      http, queue = android_app_publication_client(File.realpath(directory), publications)
+      inputs = spec(data)
+      libraries = queue.collect(http, { 'baseline' => inputs, 'candidate' => inputs }).fetch('baseline')
+      assert(APP_OWNERS.bind(selection, libraries, STDLIB_PROOF).fetch('matched_bindings') == 6)
+      reference = libraries.fetch('references').find { |row| row.dig('component', 'name') == 'kotlin-stdlib-jdk8' }
+      previous_sha = Maintenance.digest(reference)
+      reference.merge!('authority' => 'published_sha256_sidecar', 'request_url' => reference.fetch('url') + '.sha256')
+      libraries.fetch('bindings').select { |input| input['reference_sha256'] == previous_sha }.each { |input| input['reference_sha256'] = Maintenance.digest(reference) }
+      assert(APP_OWNERS.bind(selection, libraries, STDLIB_PROOF).values_at('state', 'matched_bindings') == ['incomplete', 4])
+    end
   end
 
   test('both selected AAR members share one publication across the phases') do
