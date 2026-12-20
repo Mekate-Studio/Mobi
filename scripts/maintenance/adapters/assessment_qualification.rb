@@ -256,13 +256,18 @@ module Maintenance
         RunStore.atomic(path, receipt)
         plugin = receipt.fetch('compiler_plugin_ownership')
         libraries = receipt.fetch('compiler_library_ownership')
+        library_summary = libraries.slice('state', 'coverage', 'gaps', 'selected_classpath_proven', 'publication_queue')
+        if (proof = libraries['android_app_aar_ownership'])
+          library_summary['android_app_aar_ownership'] = proof.slice('state', 'matched_bindings', 'gaps', 'reason')
+            .merge('sha256' => Maintenance.digest(proof))
+        end
         [phase, receipt.slice('state', 'advisory_state', 'queries_sha256', 'findings', 'reasons').merge('query_count' => receipt['queries'].size, 'receipt_sha256' => Maintenance.file_sha(path),
           'compiler_plugin_ownership' => plugin.slice('state', 'selected_plugins', 'verified_plugins', 'gaps', 'selected_classpath_proven').merge('sha256' => Maintenance.digest(plugin)),
           'compiler_service_artifacts' => plugin['service_artifacts'] || AssessmentServices.limits!.merge('state' => 'incomplete', 'artifacts' => [], 'gaps' => ['selected_service_artifacts_unavailable']),
           'reused_archive_publications' => receipt.dig('byte_references', 'reused_compiler_publications'),
           'retained_archive_publications' => receipt.dig('byte_references', 'retained_archive_publications'),
           'provider_method_observations' => AssessmentProviderTrace.summary(receipt['provider_method_observations']),
-          'compiler_library_ownership' => libraries.slice('state', 'coverage', 'gaps', 'selected_classpath_proven', 'publication_queue').merge('sha256' => Maintenance.digest(libraries)))]
+          'compiler_library_ownership' => library_summary.merge('sha256' => Maintenance.digest(libraries)))]
       end
       provenance = phase_inputs.to_h do |phase, inputs|
         [phase, phase_provenance(inputs, summaries.fetch(phase).fetch('compiler_library_ownership'))]
