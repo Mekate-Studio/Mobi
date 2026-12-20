@@ -93,14 +93,15 @@ same exact URL, checksum parser and receipt checks apply. An oversized
 compact response stays pending and retains its charged reservation. Other
 eligible publications continue within the original request and byte limits.
 
-The local queue can reuse up to 128 whole-file checksum responses from one
-prior sealed assessment in the same checkout. Reuse requires the exact
-selected publication URL, the current evidence policy, a matching body
-digest and selected fingerprints, and the original retrieval time within
-the freshness window. The queue retains the source packet reference, counts
-reuse separately, and uses the existing bounded acquisition for misses.
-Recovery rechecks the original packet. Maven archive members and advisory
-data retain their existing collection paths.
+The local queue can reuse up to 128 whole-file checksum responses across
+four prior sealed assessments in the same checkout. The cache keeps the
+original sources used by the latest run ahead of unused history. Reuse
+requires the exact selected publication URL, the current evidence policy,
+a matching body digest and selected fingerprints, and the original
+retrieval time within the freshness window. The checkpoint records the
+original source of each retained receipt so recovery can verify it after
+the cache changes. Misses use the existing bounded acquisition. Maven
+archive members and advisory data retain their existing collection paths.
 
 The compiler range verifier retains its hashed chunks below the specified
 local output directory. With the documented `.maintenance/compiler-jar-ranges`
