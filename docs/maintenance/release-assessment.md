@@ -515,6 +515,14 @@ span's Toolchain compile graph. The report records these runtime bindings
 separately from the stdlib and AAR bindings, using the existing publication
 receipts and provider cap.
 
+The Android app checksum proof covers four AndroidX JARs, two Coroutines
+JARs, Kotlinx Serialization Core and MapLibre GeoJSON in the same Debug main
+and test spans. A checksum match binds the selected SHA-256 to a publisher
+sidecar whose exact URL, response bytes, digest and retrieval time are verified
+against the receipt. The selected file size comes from the local capture.
+Fresh assessments require the existing publication freshness window. Historical
+replay uses the sealed run's clock and preserves the original receipt dates.
+
 Selected Android Debug compiler output directories can carry an observed
 local producer. The assessor checks the exact task output declaration and
 compiler execution in the bound trace, requires an unambiguous producer, and

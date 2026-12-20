@@ -152,10 +152,10 @@ module Maintenance
       end
     end
 
-    def compiler_jar_evidence(http, references)
+    def compiler_jar_evidence(references, receipts:, output:, checksum_window: nil)
       return {} if references.empty?
 
-      receipts = http.receipts.to_h { |receipt| [Maintenance.digest(receipt), receipt] }
+      receipts = receipts.to_h { |receipt| [Maintenance.digest(receipt), receipt] }
       references.select do |reference|
         reference.values_at('state', 'extension', 'classifier') == ['collected', 'jar', nil] && !reference['members']
       end.group_by { |reference| reference['url'] }.filter_map do |url, options|
@@ -173,16 +173,27 @@ module Maintenance
           AssessmentOwnership.identity!(reference['identity'])
         when 'published_sha256_sidecar'
           next unless receipt['url'] == url + '.sha256'
+          next if checksum_window && !checksum_window.cover?(Time.iso8601(receipt.fetch('retrieved_at')))
 
-          body = retained_archive_checksum(http.output, receipt)
+          body = retained_archive_checksum(output, receipt)
           next unless reference['identity'] == { 'sha256' => AssessmentCompilerLibraries.checksum(body, url) }
         else
           next
         end
         [url, reference]
-      rescue Failure, ArgumentError, KeyError, SystemCallError
+      rescue Failure, ArgumentError, KeyError, TypeError, SystemCallError
         nil
       end.to_h
+    end
+
+    def app_jar_checksums(selection, libraries, receipts:, output:, now:, max_age_seconds:)
+      return {} unless selection && selection['state'] == 'selected' && max_age_seconds.is_a?(Integer) && max_age_seconds.positive?
+
+      components = selection.fetch('bindings').map { |row| row.fetch('component') }.uniq
+      references = libraries.fetch('references', []).select do |reference|
+        reference['authority'] == 'published_sha256_sidecar' && components.include?(reference['component'])
+      end
+      compiler_jar_evidence(references, receipts: receipts, output: output, checksum_window: (now - max_age_seconds)..now)
     end
 
     def retained_archive_checksum(directory, receipt)
@@ -279,7 +290,7 @@ module Maintenance
     end
 
     def byte_references(http, claims, missing_checksums: {}, compiler_references: [], acquire: true, fallback_batch: nil)
-      reuse = compiler_jar_evidence(http, compiler_references)
+      reuse = compiler_references.empty? ? {} : compiler_jar_evidence(compiler_references, receipts: http.receipts, output: http.output)
       unresolved = 0
       additional = 0
       reused = 0
@@ -428,13 +439,14 @@ module Maintenance
       collect_phases(http, { 'single' => inputs }, now: now).fetch('single')
     end
 
-    def collect_pair(http, inputs, now: nil, publication_queue: nil, archive_cache: nil, &after_advisories)
+    def collect_pair(http, inputs, now: nil, publication_queue: nil, archive_cache: nil, publication_max_age_seconds: nil, &after_advisories)
       raise Failure, 'Expected baseline and candidate security phases' unless
         inputs.is_a?(Hash) && inputs.size == 2 && %w[baseline candidate].all? { |phase| inputs.key?(phase) }
-      collect_phases(http, %w[baseline candidate].to_h { |phase| [phase, inputs.fetch(phase)] }, now: now, publication_queue: publication_queue, archive_cache: archive_cache, &after_advisories)
+      collect_phases(http, %w[baseline candidate].to_h { |phase| [phase, inputs.fetch(phase)] }, now: now, publication_queue: publication_queue,
+        archive_cache: archive_cache, publication_max_age_seconds: publication_max_age_seconds, &after_advisories)
     end
 
-    def collect_phases(http, inputs, now:, publication_queue: nil, archive_cache: nil)
+    def collect_phases(http, inputs, now:, publication_queue: nil, archive_cache: nil, publication_max_age_seconds: nil)
       # Complete both query sets before optional byte-reference requests can
       # consume the shared budget. Keep the original per-phase batch packets.
       pending = inputs.transform_values { |input| query_receipt(http, input, now: now) }
@@ -465,8 +477,14 @@ module Maintenance
         receipt['compiler_plugin_ownership'] = plugin_owners.fetch(phase)
         receipt['reasons'].concat(receipt['compiler_plugin_ownership'].fetch('gaps'))
         libraries = AssessmentCompilerLibraries.with_android_sdk_proof(library_owners.fetch(phase), sdk_proof, phase: phase)
-        inputs.fetch(phase).fetch('android_app_library_selections', {}).each do |key, selection|
-          proof = AssessmentAndroidAppOwnership.bind(selection, libraries, key)
+        selections = inputs.fetch(phase).fetch('android_app_library_selections', {})
+        checksums = {}
+        if (selection = selections[AssessmentAndroidAppOwnership::CHECKSUM_PROOF])
+          checksums = app_jar_checksums(selection, libraries, receipts: http.receipts, output: http.output,
+            now: now || Time.now.utc, max_age_seconds: publication_max_age_seconds)
+        end
+        selections.each do |key, selection|
+          proof = AssessmentAndroidAppOwnership.bind(selection, libraries, key, checksums: checksums)
           libraries[key] = proof
           libraries['gaps'] = (libraries.fetch('gaps') | proof.fetch('gaps')).sort
         end
