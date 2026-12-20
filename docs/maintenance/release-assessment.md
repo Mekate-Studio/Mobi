@@ -121,9 +121,14 @@ claims. When the publication queue is pending, the archive check can reuse
 existing receipts and defers new requests.
 
 Archive follow-up prioritizes captured compiler and delegated resolver byte
-bindings. A missing sidecar can trigger one capture-sized JAR request when
-both phases observed the build selection and agree on the publication and
-fingerprint. The paired run shares at most four fallback attempts under an
+bindings. It also recognizes opaque JARs selected by the executed Gradle
+settings classpath when the archive fingerprint matches that selection and the
+Toolchain bundle's canonical filename matches the embedded coordinates.
+This second tier establishes selection. Publisher verification still compares
+the exact bytes. Embedded claims in differently named containers fall outside
+the settings proof. A missing sidecar can trigger one capture-sized JAR request
+when the phases agree on the build selection, publication, and fingerprint.
+The paired run shares at most four fallback attempts under an
 8 MiB fallback total. Fallbacks count inside the existing archive reference
 limit and the overall request and byte budgets. Verification requires a
 matching SHA-256 and length. See the [paired fallback evidence](evidence/2026-12-17-archive-jar-fallback.md).
