@@ -502,6 +502,13 @@ compile scope. It exposes no named resolver variant for this join. The proof
 adds no requests beyond the existing publication queue and stays incomplete
 when the graph, compiler trace or publication cannot be bound.
 
+The same Android app compiler and graph binding covers the direct
+`kotlin-stdlib`, `kotlin-stdlib-jdk7` and `kotlin-stdlib-jdk8` JARs in Debug main
+and test. The selected coordinates must match the executed Kotlin version.
+The assessor checks the SHA-256 and exact size of each compiler input against
+the whole JAR already verified by the publication queue. The report retains
+a separate stdlib result so an incomplete JAR proof leaves the AAR proof intact.
+
 Selected Android Debug compiler output directories can carry an observed
 local producer. The assessor checks the exact task output declaration and
 compiler execution in the bound trace, requires an unambiguous producer, and

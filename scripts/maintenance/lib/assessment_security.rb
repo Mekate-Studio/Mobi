@@ -8,7 +8,7 @@ require_relative 'assessment_ownership'
 require_relative 'assessment_compiler_plugins'
 require_relative 'assessment_classpaths'
 require_relative 'assessment_compiler_libraries'
-require_relative 'assessment_android_aar_ownership'
+require_relative 'assessment_android_app_ownership'
 require_relative 'assessment_android_transform'
 require_relative 'assessment_simulator_stdlib'
 require_relative 'assessment_archive_jar_cache'
@@ -118,7 +118,7 @@ module Maintenance
       { 'queries' => queries.uniq.sort_by { |query| JSON.generate(query) }, 'origins' => origins.transform_values { |value| value.uniq.sort },
         'gaps' => gaps.uniq.sort, 'archive_claims' => claims.uniq, 'downloaded_archive_count' => archives.size, 'swift_locked_package_count' => swift.size,
         'plugin_requirements' => plugin_requirements, 'library_requirements' => library_requirements,
-        'android_app_aar_selection' => AssessmentAndroidAarOwnership.selection(graphs, owners, compiler_traces),
+        'android_app_library_selections' => AssessmentAndroidAppOwnership.selections(graphs, owners, compiler_traces),
         'observed_owner_inputs' => owners.slice('state', 'compiler_version', 'complete_target_graph').merge('selected_plugin_count' => owners.fetch('selected_plugin_artifacts', {}).size,
           'maplibre_native_transform' => transform,
           'simulator_test_stdlib' => stdlib,
@@ -465,10 +465,10 @@ module Maintenance
         receipt['compiler_plugin_ownership'] = plugin_owners.fetch(phase)
         receipt['reasons'].concat(receipt['compiler_plugin_ownership'].fetch('gaps'))
         libraries = AssessmentCompilerLibraries.with_android_sdk_proof(library_owners.fetch(phase), sdk_proof, phase: phase)
-        if (selection = inputs.fetch(phase)['android_app_aar_selection'])
-          aar_owners = AssessmentAndroidAarOwnership.bind(selection, libraries)
-          libraries['android_app_aar_ownership'] = aar_owners
-          libraries['gaps'] = (libraries.fetch('gaps') | aar_owners.fetch('gaps')).sort
+        inputs.fetch(phase).fetch('android_app_library_selections', {}).each do |key, selection|
+          proof = AssessmentAndroidAppOwnership.bind(selection, libraries, key)
+          libraries[key] = proof
+          libraries['gaps'] = (libraries.fetch('gaps') | proof.fetch('gaps')).sort
         end
         receipt['compiler_library_ownership'] = libraries
         receipt['reasons'].concat(libraries.fetch('gaps'))
