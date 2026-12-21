@@ -8,6 +8,7 @@ require_relative 'assessment_ownership'
 require_relative 'assessment_compiler_plugins'
 require_relative 'assessment_classpaths'
 require_relative 'assessment_compiler_libraries'
+require_relative 'assessment_swift_exporter_classpath'
 require_relative 'assessment_android_app_ownership'
 require_relative 'assessment_android_transform'
 require_relative 'assessment_simulator_stdlib'
@@ -121,6 +122,7 @@ module Maintenance
         'plugin_requirements' => plugin_requirements, 'library_requirements' => library_requirements,
         'embedded_antlr_selection' => AssessmentEmbeddedAntlr.selection(provenance, ownership),
         'android_app_library_selections' => AssessmentAndroidAppOwnership.selections(graphs, owners, compiler_traces),
+        'swift_exporter_classpath_selection' => AssessmentSwiftExporterClasspath.selection(graphs, owners, compiler_traces),
         'observed_owner_inputs' => owners.slice('state', 'compiler_version', 'complete_target_graph').merge('selected_plugin_count' => owners.fetch('selected_plugin_artifacts', {}).size,
           'maplibre_native_transform' => transform,
           'simulator_test_stdlib' => stdlib,
@@ -532,6 +534,14 @@ module Maintenance
                       end
           proof = AssessmentAndroidAppOwnership.bind(selection, libraries, key, checksums: checksums, guava_metadata: guava_metadata)
           libraries[key] = proof
+          libraries['gaps'] = (libraries.fetch('gaps') | proof.fetch('gaps')).sort
+        end
+        if (selection = inputs.fetch(phase)['swift_exporter_classpath_selection'])
+          urls = selection.fetch('bindings', []).filter_map { |row| row.dig('lead', 'url') }
+          whole = libraries.fetch('references', []).select { |row| row['authority'] == 'published_artifact_bytes' && urls.include?(row['url']) }
+          publisher_jars = compiler_jar_evidence(whole, receipts: http.receipts, output: http.output)
+          proof = AssessmentSwiftExporterClasspath.bind(selection, libraries, phase: phase, publisher_jars: publisher_jars)
+          libraries[AssessmentSwiftExporterClasspath::PROOF] = proof
           libraries['gaps'] = (libraries.fetch('gaps') | proof.fetch('gaps')).sort
         end
         receipt['compiler_library_ownership'] = libraries
