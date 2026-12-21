@@ -1096,12 +1096,18 @@ module PublicationQueueTest
 
   test('future stale and expired evidence cannot gain a fresh resume deadline') do
     fixture(2) do |directory, specs, transport|
-      now = Time.now.utc
-      queue(directory, now: -> { now }).collect(http(directory, transport), specs)
+      # The HTTP client timestamps responses at acquisition. Keep the queue on
+      # the same clock for that run, then advance from the saved evidence.
+      initial = queue(directory)
+      initial.collect(http(directory, transport), specs)
+      checkpoint = MOD.read(initial.path)
+      created_at = Time.iso8601(checkpoint.fetch('created_at'))
+      latest_response = checkpoint.fetch('responses').values.map { |response| Time.iso8601(response.fetch('retrieved_at')) }.max
+      expires_at = created_at + MOD::LIMITS.fetch('seconds')
       client = http(directory, transport)
-      reject('publication_checkpoint_expired_or_future') { queue(directory, now: -> { now + 601 }).collect(client, specs) }
-      reject('publication_response_stale_or_future') { queue(directory, now: -> { now + 2 }, max_age_seconds: 1).collect(client, specs) }
-      reject('publication_checkpoint_expired_or_future') { queue(directory, now: -> { now - 2 }).collect(client, specs) }
+      reject('publication_checkpoint_expired_or_future') { queue(directory, now: -> { expires_at }).collect(client, specs) }
+      reject('publication_response_stale_or_future') { queue(directory, now: -> { latest_response + 2 }, max_age_seconds: 1).collect(client, specs) }
+      reject('publication_checkpoint_expired_or_future') { queue(directory, now: -> { created_at - 2 }).collect(client, specs) }
       assert(client.requests.zero?)
     end
   end
@@ -1123,11 +1129,12 @@ module PublicationQueueTest
 
   test('the original outer assessment deadline also survives restart') do
     fixture(2) do |directory, specs, transport|
-      now = Time.now.utc; context = binding.merge('assessment_deadline' => (now + 20).iso8601(6))
+      context = binding.merge('assessment_deadline' => (Time.now.utc + 300).iso8601(6))
+      deadline = Time.iso8601(context.fetch('assessment_deadline'))
       path = File.join(directory, 'publication-queue.json')
-      MOD.new(path: path, binding: context, now: -> { now }).collect(http(directory, transport), specs)
+      MOD.new(path: path, binding: context).collect(http(directory, transport), specs)
       client = http(directory, transport)
-      reject('publication_assessment_deadline') { MOD.new(path: path, binding: context, now: -> { now + 21 }).collect(client, specs) }
+      reject('publication_assessment_deadline') { MOD.new(path: path, binding: context, now: -> { deadline }).collect(client, specs) }
       assert(client.requests.zero?)
     end
   end
