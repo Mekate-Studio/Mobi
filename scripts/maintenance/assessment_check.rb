@@ -71,14 +71,17 @@ module Maintenance
     end
 
     def observe_local_klibs(name)
-      keys = %w[JAVA_TOOL_OPTIONS MOBI_KLIB_WORK MOBI_KLIB_CACHE MOBI_KLIB_HOME MOBI_KLIB_EVIDENCE MOBI_SWIFT_ARCHIVE_EVIDENCE MOBI_SIM_TEST_STDLIB_EVIDENCE]
+      keys = %w[JAVA_TOOL_OPTIONS MOBI_KLIB_WORK MOBI_KLIB_CACHE MOBI_KLIB_HOME MOBI_KLIB_EVIDENCE MOBI_SWIFT_ARCHIVE_EVIDENCE
+        MOBI_SIM_TEST_STDLIB_EVIDENCE MOBI_SWIFT_EXPORTER_JAR_EVIDENCE]
       prior = @env.slice(*keys)
       @env['MOBI_SWIFT_ARCHIVE_EVIDENCE'] = '1'
       if @resource_jar_agent
         output = File.join(@control, 'ios-klibs', name)
-        FileUtils.mkdir_p(output, mode: 0o700)
+        exporter_output = File.join(@control, 'swift-exporter-jar', name)
+        FileUtils.mkdir_p([output, exporter_output], mode: 0o700)
         @env.merge!('JAVA_TOOL_OPTIONS' => [prior['JAVA_TOOL_OPTIONS'], "-javaagent:#{@resource_jar_agent}"].compact.join(' '),
-          'MOBI_KLIB_WORK' => @work, 'MOBI_KLIB_CACHE' => @cache, 'MOBI_KLIB_HOME' => @env.fetch('HOME'), 'MOBI_KLIB_EVIDENCE' => output)
+          'MOBI_KLIB_WORK' => @work, 'MOBI_KLIB_CACHE' => @cache, 'MOBI_KLIB_HOME' => @env.fetch('HOME'), 'MOBI_KLIB_EVIDENCE' => output,
+          'MOBI_SWIFT_EXPORTER_JAR_EVIDENCE' => exporter_output)
         if name == 'ios-test'
           stdlib_output = File.join(@control, 'ios-simulator-stdlib')
           FileUtils.mkdir_p(stdlib_output, mode: 0o700)
@@ -88,6 +91,10 @@ module Maintenance
       start_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
       text = yield
       (@klib_command_windows ||= {})[name] = { 'start_ns' => start_ns, 'end_ns' => Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond) }
+      if exporter_output
+        (@swift_exporter_jar_windows ||= {})[name] = @klib_command_windows.fetch(name).merge(
+          'producer_identity' => AssessmentSwiftExporterLocalJar.fingerprint(@work))
+      end
       (@swift_archive_links ||= {})[name] = MobiSwiftExport::ArchiveEvidence.linked_archive(@work, name, start_ns)
       text
     ensure
@@ -231,6 +238,7 @@ module Maintenance
       { 'state' => 'collected', 'compiler_version' => versions.first, 'toolchain_version' => @version,
         'effective_settings' => settings, 'effective_settings_sha256' => Maintenance.digest(settings),
         'invocations' => classpaths.fetch('invocations'), 'compiler_classpaths' => classpaths, 'compiler_traces_sha256' => Maintenance.digest(traces),
+        'swift_exporter_local_jar' => AssessmentSwiftExporterLocalJar.capture(File.join(@control, 'swift-exporter-jar'), @swift_exporter_jar_windows),
         'selected_plugin_artifacts' => plugins,
         'delegated_graphs' => delegated, 'complete_target_graph' => false }
     rescue Failure, KeyError, TypeError, NoMethodError, JSON::ParserError, Errno::ENOENT => error

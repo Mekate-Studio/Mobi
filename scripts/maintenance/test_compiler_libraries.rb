@@ -362,6 +362,47 @@ module CompilerLibrariesTest
     end
   end
 
+  test('the local Swift exporter JAR binds exact fresh and warm bytes to its launcher and rejects changed cache bytes') do
+    local = Maintenance::AssessmentSwiftExporterLocalJar
+    Dir.mktmpdir do |root|
+      work = File.realpath(root)
+      jar = File.join(work, local::PATH)
+      FileUtils.mkdir_p(File.dirname(jar))
+      File.binwrite(jar, BODY)
+      identity = local.fingerprint(work)
+      assert(identity == identity(BODY).merge('kind' => 'file'))
+
+      names = %w[fresh warm]
+      launches = names.map.with_index do |name, index|
+        clock = 100 + 50 * index
+        { 'source' => "build/logs/amper_2026-12-21_00-00-00_#{20 + index}-19_run/telemetry/kotlin_cli_traces.jsonl",
+          'producer_end_ns' => clock, 'launch_start_ns' => clock + 1, 'launch_end_ns' => clock + 20,
+          'local_jar_producer_status' => name == 'fresh' ? 'NoPreviousState' : 'CacheHit' }
+      end
+      windows = names.each_with_index.to_h do |name, index|
+        clock = 100 + 50 * index
+        event = { 'pid' => 100 + index, 'parent_pid' => 20 + index, 'start_ns' => clock + 3, 'end_ns' => clock + 5,
+          'identity' => identity, 'main_class_sha256' => 'a' * 64 }
+        [name, { 'start_ns' => clock - 10, 'end_ns' => clock + 22, 'producer_identity' => identity, 'events' => [event] }]
+      end
+      proof = local.bind(launches, windows)
+      assert(proof['state'] == 'matched')
+      assert(proof.dig('launches', 1, 'fresh_read_receipt_sha256') == proof.dig('launches', 0, 'read_receipt_sha256'))
+      assert(local.bind([launches.last], windows.slice('warm'))['reason'] == 'swift_exporter_runtime_cached_local_jar_unbound')
+
+      File.binwrite(jar, BODY.reverse)
+      changed = local.fingerprint(work)
+      assert(changed['bytes'] == identity['bytes'] && changed['sha256'] != identity['sha256'])
+      windows.fetch('warm')['producer_identity'] = changed
+      assert(local.bind(launches, windows)['reason'] == 'swift_exporter_runtime_local_jar_bytes_changed')
+      event = windows.dig('warm', 'events', 0)
+      event['identity'] = changed
+      assert(local.bind(launches, windows)['reason'] == 'swift_exporter_runtime_cached_local_jar_unbound')
+      event['parent_pid'] += 1
+      assert(local.bind(launches, windows)['reason'] == 'swift_exporter_runtime_local_jar_bytes_unproven')
+    end
+  end
+
   test('malformed oversized mismatched and unavailable checksum references remain gaps') do
     ['0' * 64, 'sha1-only', 'a' * 4097, identity['sha256'] + ' wrong.jar'].each do |body|
       result = collect(transport: ->(_url) { body })['baseline']

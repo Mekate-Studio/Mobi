@@ -276,7 +276,7 @@ module Maintenance
 
           library_summary[key] = proof.slice('state', 'matched_bindings', 'selected_bindings', 'matched_by_graph', 'matched_by_member',
             'matched_without_local_aar', 'matched_by_authority', 'task_resolved_bindings', 'unmatched_reasons', 'compiler', 'resolver',
-            'launch_count', 'fingerprinted_maven_inputs', 'runtime_publisher_matches', 'runtime_publications', 'gaps', 'reason')
+            'launch_count', 'fingerprinted_maven_inputs', 'runtime_publisher_matches', 'runtime_publications', 'local_jar', 'gaps', 'reason')
             .merge('sha256' => Maintenance.digest(proof))
         end
         [phase, receipt.slice('state', 'advisory_state', 'queries_sha256', 'findings', 'reasons').merge('query_count' => receipt['queries'].size, 'receipt_sha256' => Maintenance.file_sha(path),
