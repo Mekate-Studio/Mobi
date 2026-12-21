@@ -522,12 +522,13 @@ module Maintenance
         receipt['reasons'].concat(receipt['compiler_plugin_ownership'].fetch('gaps'))
         libraries = AssessmentCompilerLibraries.with_android_sdk_proof(library_owners.fetch(phase), sdk_proof, phase: phase)
         selections = inputs.fetch(phase).fetch('android_app_library_selections', {})
-        checksums = {}
-        if (selection = selections[AssessmentAndroidAppOwnership::CHECKSUM_PROOF])
-          checksums = app_jar_checksums(selection, libraries, receipts: http.receipts, output: http.output,
-            now: now || Time.now.utc, max_age_seconds: publication_max_age_seconds)
-        end
         selections.each do |key, selection|
+          checksums = if AssessmentAndroidAppOwnership::CHECKSUM_PROOFS.include?(key)
+                        app_jar_checksums(selection, libraries, receipts: http.receipts, output: http.output,
+                          now: now || Time.now.utc, max_age_seconds: publication_max_age_seconds)
+                      else
+                        {}
+                      end
           proof = AssessmentAndroidAppOwnership.bind(selection, libraries, key, checksums: checksums)
           libraries[key] = proof
           libraries['gaps'] = (libraries.fetch('gaps') | proof.fetch('gaps')).sort
