@@ -64,7 +64,7 @@ module CompilerLibrariesTest
     out
   end
 
-  def self.android_app_library_fixture(additional_aars: [])
+  def self.android_app_library_fixture(additional_aars: [], member_only_aars: [])
     aar_components = APP_OWNERS::PROOFS.fetch(AAR_PROOF).fetch(:components) + additional_aars
     coordinates = aar_components.map { |group, name| { 'group' => group, 'name' => name, 'selected' => '1.0' } }
     files = coordinates.to_h do |component|
@@ -73,6 +73,9 @@ module CompilerLibrariesTest
       [path("#{group.tr('.', '/')}/#{name}/1.0/#{name}-1.0"), [member, aar([['classes.jar', member]])]]
     end
     paths = files.flat_map { |stem, (member, archive)| [[stem + '/classes.jar', member], [stem + '.aar', archive]] }.to_h
+    member_only_aars.each do |group, name|
+      paths.delete(path("#{group.tr('.', '/')}/#{name}/1.0/#{name}-1.0.aar"))
+    end
     jar_coordinates = APP_OWNERS::PROOFS.fetch(STDLIB_PROOF).fetch(:components).map { |group, name| [group, name, '2.4.10'] }
     jar_coordinates += [%w[dev.zacsweers.metro runtime-jvm 1.5.0], %w[com.google.code.gson gson 2.10.1]]
     checksum_coordinates = [
@@ -332,6 +335,60 @@ module CompilerLibrariesTest
       proof = APP_OWNERS.bind(wrong_version, libraries, AAR_CLASSPATH_PROOF)
       assert(proof.values_at('state', 'selected_bindings', 'matched_bindings', 'unmatched_reasons') ==
         ['incomplete', 4, 1, { 'android_app_aar_classpath_version_mismatch' => 1, 'android_app_library_publication_unbound' => 2 }])
+    end
+  end
+
+  test('Android app AAR classpath uses the matching runtime graph only for a component absent from compile resolution') do
+    aars = [%w[example.widgets panel], %w[example.widgets sheet]]
+    graph, data, traces, publications = android_app_library_fixture(additional_aars: aars, member_only_aars: [aars.first])
+    compile_graphs = graph.fetch('graphs')
+    runtime_graphs = Marshal.load(Marshal.dump(compile_graphs)).map { |row| row.merge('scope' => 'runtime') }
+    main, test = compile_graphs
+    is_additional_aar = ->(node) { aars.include?(node.fetch('coordinate').values_at('group', 'name')) }
+    compile_graphs.each { |g| g.fetch('nodes').reject!(&is_additional_aar) }
+    owners = data.fetch('owner_inputs')
+    build = lambda do |graphs|
+      APP_OWNERS.selections(graph.merge('graphs' => graphs), owners, traces).fetch(AAR_CLASSPATH_PROOF)
+    end
+    selected = build.call(compile_graphs + runtime_graphs)
+    assert(selected.fetch('bindings').map { |b| [b.dig('resolver', 'scope'), b.dig('resolver', 'usage'), b['task']] }.tally ==
+      { ['runtime', 'main', APP_OWNERS::TASKS.fetch('main')] => 2, ['runtime', 'test', APP_OWNERS::TASKS.fetch('test')] => 2 })
+    missing_main = build.call(compile_graphs + [runtime_graphs.last])
+    duplicate_main = build.call(compile_graphs + runtime_graphs + [runtime_graphs.first])
+    [missing_main, duplicate_main].each do |result|
+      rejected = result.fetch('bindings').select { |b| b['reason'] == 'android_app_aar_runtime_graph_unbound' }
+      assert(rejected.size == 2 && rejected.all? { |b| b['task'] == APP_OWNERS::TASKS.fetch('main') })
+    end
+
+    panel_node = runtime_graphs.first.fetch('nodes').find { |n| n.dig('coordinate', 'name') == 'panel' }
+    newer_panel = panel_node.merge('coordinate' => panel_node.fetch('coordinate').merge('selected' => '2.0'))
+    compile_preferred = build.call([main.merge('nodes' => main.fetch('nodes') + [panel_node]), test] + runtime_graphs)
+    conflict = build.call([main.merge('nodes' => main.fetch('nodes') + [newer_panel]), test] + runtime_graphs)
+    ambiguous = build.call([main.merge('nodes' => main.fetch('nodes') + [panel_node, newer_panel]), test] + runtime_graphs)
+    assert(compile_preferred.fetch('bindings').map { |b| b['reason'] }.compact == ['android_app_aar_archive_capture_missing'])
+    assert(conflict.fetch('bindings').map { |b| b['reason'] }.compact == ['android_app_aar_classpath_version_mismatch'])
+    assert(ambiguous.fetch('bindings').map { |b| b['reason'] }.compact == ['android_app_resolver_component_unbound'])
+    wrong_runtime = runtime_graphs.first.merge('nodes' => runtime_graphs.first.fetch('nodes').map { |n| n.equal?(panel_node) ? newer_panel : n })
+    assert(build.call(compile_graphs + [wrong_runtime, runtime_graphs.last]).fetch('bindings').map { |b| b['reason'] }.compact ==
+      ['android_app_aar_classpath_version_mismatch'])
+
+    Dir.mktmpdir do |directory|
+      http, queue = android_app_publication_client(File.realpath(directory), publications)
+      inputs = spec(data)
+      libraries = queue.collect(http, { 'baseline' => inputs, 'candidate' => inputs }).fetch('baseline')
+      requests = http.requests
+      proof = APP_OWNERS.bind(selected, libraries, AAR_CLASSPATH_PROOF)
+      assert(proof.values_at('state', 'selected_bindings', 'matched_bindings', 'matched_by_graph', 'matched_without_local_aar') ==
+        ['matched', 4, 4, { 'runtime' => 4 }, 2])
+      assert(proof.fetch('bindings').all? { |b| b['publisher_receipt_sha256'] && b['publisher_identity'] })
+      assert(proof.fetch('bindings').select { |b| b['local_archive_state'] == 'not_captured' }.all? { |b| !b.key?('archive_identity') })
+
+      libraries.fetch('bindings').find { |b| b['path'] == path('example/widgets/sheet/1.0/sheet-1.0.aar') }['verified'] = false
+      assert(APP_OWNERS.bind(selected, libraries, AAR_CLASSPATH_PROOF).fetch('matched_bindings') == 2)
+      member = libraries.fetch('references').find { |r| r.dig('component', 'name') == 'panel' }.dig('members', 'classes.jar', 'identity')
+      member['sha256'] = 'f' * 64
+      assert(APP_OWNERS.bind(selected, libraries, AAR_CLASSPATH_PROOF).values_at('state', 'matched_bindings') == ['incomplete', 0])
+      assert(http.requests == requests)
     end
   end
 
