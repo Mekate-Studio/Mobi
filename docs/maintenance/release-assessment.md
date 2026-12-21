@@ -613,7 +613,12 @@ For runtime-only inputs the same assessment client compares the SHA-256 and
 exact size of the published JAR, including any classifier selected in the
 launcher. It deduplicates addresses across phases, caps this step at ten JARs
 and uses the shared request and byte budgets after advisory and compiler
-publication checks. The local producer's byte identity remains an explicit gap.
+publication checks. For the local JAR, the assessment agent observes the
+`MainKt` definition from the launcher JAR and fingerprints the archive
+containing those class bytes. The assessor binds the observation to the
+same-trace `:swift-export:jarJvm` output and the command-boundary fingerprint.
+A cache-hit launch must match a preceding fresh observation in the same phase.
+This local check adds zero provider requests.
 
 Selected Android Debug compiler output directories can carry an observed
 local producer. The assessor checks the exact task output declaration and

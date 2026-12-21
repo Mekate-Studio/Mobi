@@ -140,6 +140,14 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
 
     @Override
     public byte[] transform(ClassLoader loader, String name, Class<?> previous, ProtectionDomain origin, byte[] bytes) {
+        if ("MainKt".equals(name) && loader != null && previous == null && System.getenv("MOBI_SWIFT_EXPORTER_JAR_EVIDENCE") != null) {
+            try {
+                MobiSwiftExporterJarRead.observe(origin, bytes);
+            } catch (Exception unsupported) {
+                // Missing observation is reported by the assessor.
+            }
+            return null;
+        }
         if (loader != null && previous == null && MobiNativeStdlibTrace.enabled(name)) {
             try {
                 return MobiNativeStdlibTrace.instrument(loader, name, bytes);

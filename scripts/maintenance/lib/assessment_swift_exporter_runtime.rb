@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'assessment_swift_exporter_classpath'
+require_relative 'assessment_swift_exporter_local_jar'
 
 module Maintenance
   # The host launch is a separate consumer from :swift-export:compileJvm.
@@ -10,7 +11,7 @@ module Maintenance
     MODULE = AssessmentSwiftExporterClasspath::MODULE
     TASK = 'task :swift-export:runJvm'
     PRODUCER = 'task :swift-export:jarJvm'
-    LOCAL_JAR = '{work}/build/tasks/_swift-export_jarJvm/swift-export-jvm.jar'
+    LOCAL_JAR = '{work}/' + AssessmentSwiftExporterLocalJar::PATH
     MAX_LAUNCHES = 16
     MAX_JARS = 32
     MAX_PUBLISHER_JARS = 10
@@ -47,14 +48,18 @@ module Maintenance
       { 'state' => 'selected', 'resolver' => graph.slice('module', 'scope', 'usage', 'platforms').merge('graph_sha256' => Maintenance.digest(graph)),
         'downloaded_artifacts_sha256' => Maintenance.digest(downloads), 'traces_sha256' => trace_sha256,
         'fingerprint_timing' => 'post_build_downloaded_artifact_inventory',
+        'local_jar' => AssessmentSwiftExporterLocalJar.bind(launches, owners['swift_exporter_local_jar']),
         'launches' => launches.map { |launch| launch.reject { |key, _value| key == 'paths' } }, 'bindings' => rows }
     rescue Failure, KeyError, TypeError, NoMethodError => error
       { 'state' => 'incomplete', 'reason' => error.is_a?(Failure) ? error.message : 'swift_exporter_runtime_evidence_unavailable' }
     end
 
     def launcher_calls(traces)
-      spans = traces.flat_map { |trace| trace.fetch('payloads') }.flat_map { |payload| payload.fetch('resourceSpans') }
-        .flat_map { |resource| resource.fetch('scopeSpans') }.flat_map { |scope| scope.fetch('spans') }
+      spans = traces.flat_map do |trace|
+        trace.fetch('payloads').flat_map { |payload| payload.fetch('resourceSpans') }
+          .flat_map { |resource| resource.fetch('scopeSpans') }.flat_map { |scope| scope.fetch('spans') }
+          .map { |span| span.merge('source' => trace.fetch('source')) }
+      end
       tasks = spans.select { |span| span['name'] == TASK }
       raise Failure, 'swift_exporter_runtime_launches_unavailable' unless tasks.size.between?(1, MAX_LAUNCHES)
 
@@ -84,8 +89,15 @@ module Maintenance
         end
         { 'trace_id' => trace, 'task_span' => task.fetch('spanId'), 'java_exec_span' => launcher.fetch('spanId'),
           'local_jar_producer_span' => jar.fetch('spanId'), 'local_jar_producer_status' => producer.fetch('status'),
+          'source' => launcher.fetch('source'), 'launch_start_ns' => span_time(launcher, 'startTimeUnixNano'),
+          'launch_end_ns' => span_time(launcher, 'endTimeUnixNano'), 'producer_end_ns' => span_time(jar, 'endTimeUnixNano'),
           'classpath_sha256' => Maintenance.digest(paths), 'paths' => paths }
       end
+    end
+
+    def span_time(span, key)
+      stamp = span[key].to_s
+      stamp.to_i if stamp.match?(/\A[1-9]\d{0,19}\z/)
     end
 
     def attributes(span)
@@ -187,8 +199,12 @@ module Maintenance
     def bind(selection, compile_proof, publishers: {})
       return selection.merge('gaps' => [GAP]) unless selection['state'] == 'selected'
 
+      local = selection.fetch('local_jar', {})
       verified = Array(compile_proof&.fetch('bindings', [])).select { |row| row['state'] == 'matched' }.group_by { |row| row['path'] }
       rows = selection.fetch('bindings').map do |row|
+        if row['path'] == LOCAL_JAR && local['state'] == 'matched'
+          next row.reject { |key, _value| key == 'reason' }.merge('state' => 'matched', 'owner_scope' => 'local_producer')
+        end
         next row unless row['state'] == 'fingerprinted'
 
         matches = verified.fetch(row.fetch('path'), [])
@@ -199,8 +215,10 @@ module Maintenance
         end
       end
       provider_gaps = (rows.filter_map { |row| row['reason'] } + [publishers['reason']]).compact.select { |reason| reason.start_with?('provider_') }
-      selection.merge('state' => 'incomplete', 'gaps' => [GAP, *provider_gaps.uniq.sort], 'bindings' => rows,
-        'selected_bindings' => rows.size, 'matched_bindings' => rows.count { |row| row['state'] == 'matched' },
+      matched = rows.count { |row| row['state'] == 'matched' }
+      gaps = matched == rows.size ? [] : [GAP, *provider_gaps.uniq.sort]
+      selection.merge('state' => gaps.empty? ? 'matched' : 'incomplete', 'gaps' => gaps, 'bindings' => rows,
+        'selected_bindings' => rows.size, 'matched_bindings' => matched,
         'runtime_publisher_matches' => rows.count { |row| row['publisher_scope'] == 'runtime_only' },
         'runtime_publications' => publishers.reject { |key, _value| key == 'references' },
         'fingerprinted_maven_inputs' => rows.count { |row| row.key?('identity') },
