@@ -2701,6 +2701,77 @@ module ReleaseAssessmentTest
     end
   end
 
+  test('embedded ANTLR proof requires exact paired Gradle settings selection and a fresh publisher receipt') do
+    antlr = Maintenance::AssessmentEmbeddedAntlr
+    identity = { 'sha256' => 'a' * 64, 'bytes' => 100 }
+    archive = { 'scope' => 'cache', 'path' => antlr::CONTAINER_PATH, 'identity' => identity, 'gaps' => [],
+      'metadata' => [{ 'member' => antlr::METADATA, 'component' => antlr::COMPONENT }] }
+    reference = { 'name' => antlr::CONTAINER, 'component' => { 'kind' => 'opaque' }, 'scope_id' => 'selected-scope' }
+    binding = archive.merge('state' => 'selected_maven_owner_unassigned', 'selected_references' => [reference])
+    scope = { 'project' => ':', 'owner' => 'settings', 'configuration' => 'classpath' }
+    provenance = { 'archives' => [archive], 'owner_inputs' => { 'toolchain_version' => '0.14.1' } }
+    ownership = { 'archives' => [binding], 'scopes' => { 'selected-scope' => scope } }
+    selected = antlr.selection(provenance, ownership)
+    assert(selected.values_at('container_identity', 'settings_scope_ids') == [identity, ['selected-scope']])
+    assert(antlr.selection(provenance.merge('archives' => [archive, archive]), ownership).nil?)
+    assert(antlr.selection(provenance, ownership.merge('scopes' => { 'selected-scope' => scope.merge('owner' => 'project') })).nil?)
+
+    receipt = antlr::PUBLISHER_IDENTITY.merge('url' => Maintenance::AssessmentSecurity.archive_jar_url(antlr::COMPONENT),
+      'transport' => 'https', 'transport_sha256' => Maintenance.file_sha('/usr/bin/curl'), 'request_sha256' => Maintenance.digest(nil),
+      'request_accept' => '*/*', 'retrieved_at' => NOW.iso8601)
+    Dir.mktmpdir do |directory|
+      directory = File.realpath(directory)
+      File.write(File.join(directory, 'publisher-receipt.json'), JSON.generate(receipt))
+      verify = lambda do |candidate, now|
+        proof = antlr.replay(directory, { 'baseline' => selected, 'candidate' => candidate },
+          java_home: nil, max_age_seconds: 86_400, now: now)
+        proof.values.map { |phase| phase.fetch('reason') }.uniq
+      end
+      assert(verify.call(selected, NOW) == ['embedded_antlr_java_unavailable'])
+      assert(verify.call(selected, NOW + 86_401) == ['embedded_antlr_publisher_receipt_stale'])
+      assert(verify.call(selected, NOW - 1) == ['embedded_antlr_publisher_receipt_stale'])
+      changed = selected.merge('container_identity' => identity.merge('sha256' => 'b' * 64))
+      assert(verify.call(changed, NOW) == ['embedded_antlr_paired_selection_unavailable'])
+      assert(verify.call(nil, NOW) == ['embedded_antlr_paired_selection_unavailable'])
+      File.write(File.join(directory, 'publisher-receipt.json'), JSON.generate(receipt.merge('redirect' => 'https://other.invalid')))
+      assert(verify.call(selected, NOW) == ['embedded_antlr_publisher_receipt_invalid'])
+    end
+  end
+
+  test('successful embedded ANTLR proof replaces only its exact archive lead and keeps advisory queries') do
+    antlr = Maintenance::AssessmentEmbeddedAntlr
+    security = Maintenance::AssessmentSecurity
+    claim = checksum_claim.merge('component' => antlr::COMPONENT, 'build_selected' => false)
+    other = claim.merge('identity' => checksum_claim('b').fetch('identity'))
+    another_scope = claim.merge('build_selected' => true)
+    query = { 'package' => { 'ecosystem' => 'Maven', 'name' => 'org.antlr:antlr4-runtime' }, 'version' => '4.5.3' }
+    proof = { 'state' => antlr::MATCH, 'component' => antlr::COMPONENT, 'container_identity' => claim.fetch('identity') }
+    Dir.mktmpdir do |directory|
+      url = security.archive_jar_url(antlr::COMPONENT) + '.sha256'
+      calls = []
+      http = Maintenance::AssessmentHTTP.new(directory, transport: lambda do |request_url, payload = nil|
+        if payload
+          assert(payload.fetch('queries') == [query])
+          next JSON.generate('results' => [{}])
+        end
+        calls << request_url
+        'b' * 64
+      end)
+      inputs = checksum_inputs('baseline' => [claim], 'candidate' => [claim]).transform_values { |input| input.merge('queries' => [query]) }
+      paired_proof = { 'baseline' => proof, 'candidate' => proof }
+      receipts = security.collect_pair(http, inputs, embedded_antlr: paired_proof)
+      assert(calls.empty? && receipts.values.all? do |phase|
+        phase['advisory_state'] == 'complete' && phase['embedded_antlr_provenance'] == proof && phase.dig('byte_references', 'references').empty?
+      end)
+      inputs.each_value { |input| input.fetch('archive_claims').concat([other, another_scope]) }
+      receipts = security.collect_pair(http, inputs, embedded_antlr: paired_proof)
+      assert(calls.include?(url) && receipts.values.all? do |phase|
+        phase.dig('byte_references', 'references').map { |row| row.values_at('identity', 'build_selected') } ==
+          [another_scope.values_at('identity', 'build_selected'), other.values_at('identity', 'build_selected')]
+      end)
+    end
+  end
+
   test('archive fallback refuses mismatched paired identity, unexpected bytes and exhausted headroom') do
     security = Maintenance::AssessmentSecurity
     body = 'jar fixture'
