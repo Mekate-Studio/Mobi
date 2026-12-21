@@ -586,6 +586,19 @@ SHA-256, with the input size supplied by the compiler capture. The report
 counts matches by receipt type and preserves any different version selected by
 the graph. This proof reuses the existing publication queue.
 
+For Guava 33.7.2 on Toolchain 0.14.1, the module coordinate and artifact file
+can differ. `show dependencies` renders the fragment graph. The task resolver
+uses the leaf-platform graph and records the files it outputs for compilation.
+Guava's published `33.7.2-jre.module` points its Android API and runtime variants
+to `../33.7.2-android/guava-33.7.2-android.jar`. The assessor checks the Debug
+test resolver output, Android dependency transform input and compiler arguments
+in the same trace, then matches the selected JAR's fingerprint to the publisher
+receipt. Both displayed test graphs retain the JRE module coordinate. The
+exact module-metadata check makes one shared request inside the existing cap
+when both phases have the relevant evidence.
+[Toolchain graph display](https://github.com/JetBrains/kotlin-toolchain/blob/f53674bce744f0b5e9ff235110dcc1d565d2c114/sources/amper-cli/src/org/jetbrains/amper/cli/commands/show/ShowDependenciesCommand.kt#L128-L150)
+· [Task resolver](https://github.com/JetBrains/kotlin-toolchain/blob/f53674bce744f0b5e9ff235110dcc1d565d2c114/sources/amper-cli/src/org/jetbrains/amper/tasks/ResolveExternalDependenciesTask.kt#L67-L89)
+
 Selected Android Debug compiler output directories can carry an observed
 local producer. The assessor checks the exact task output declaration and
 compiler execution in the bound trace, requires an unambiguous producer, and

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'assessment_compiler_libraries'
+require_relative 'assessment_android_guava'
 
 module Maintenance
   # Join the Toolchain resolver, verified publication and actual compiler
@@ -86,7 +87,13 @@ module Maintenance
             runtime_graphs = app_graphs.select { |candidate| candidate.values_at('scope', 'usage', 'platforms') == ['runtime', graph.fetch('usage'), ['android']] }
             next aar_classpath(graph, calls, task, capture, runtime_graphs: runtime_graphs)
           end
-          next jar_classpath(graph, calls, task, capture) if key == JAR_CLASSPATH_PROOF
+          if key == JAR_CLASSPATH_PROOF
+            runtime_graphs = app_graphs.select { |candidate| candidate.values_at('scope', 'usage', 'platforms') == ['runtime', graph.fetch('usage'), ['android']] }
+            guava = if task == AssessmentAndroidGuava::TEST_TASK && owners['toolchain_version'] == '0.14.1'
+                      AssessmentAndroidGuava.trace_for(calls, spans, spans_by_id)
+                    end
+            next jar_classpath(graph, calls, task, capture, runtime_graphs: runtime_graphs, guava: guava)
+          end
 
           proof.fetch(:components).map do |group, name|
             component = selected_component(graph, group, name, proof.fetch(:extension))
@@ -190,7 +197,7 @@ module Maintenance
       end
     end
 
-    def jar_classpath(graph, calls, task, capture)
+    def jar_classpath(graph, calls, task, capture, runtime_graphs:, guava:)
       paths = classpath_paths(calls).select { |path| path.end_with?('.jar') && !aar_member_path?(path) }
       fixed_components = PROOFS.values.select { |proof| proof.fetch(:extension) == 'jar' }.flat_map { |proof| proof.fetch(:components, []) }
       paths.filter_map do |path|
@@ -207,10 +214,15 @@ module Maintenance
         # coordinate. Keep the compiler path and the compile selection visible.
         unless selected_component(graph, group, name, 'jar') == component
           row['graph_selected_versions'] = selected_versions(graph, group, name)
-          raise Failure, 'android_app_jar_classpath_version_mismatch'
+          unless guava && path == AssessmentAndroidGuava::JAR_PATH && row['graph_selected_versions'] == [AssessmentAndroidGuava::GRAPH_VERSION] &&
+            runtime_graphs.one? && selected_versions(runtime_graphs.first, group, name) == [AssessmentAndroidGuava::GRAPH_VERSION]
+            raise Failure, 'android_app_jar_classpath_version_mismatch'
+          end
+
+          row['guava_task_resolution'] = guava.merge('runtime_graph_sha256' => Maintenance.digest(runtime_graphs.first))
         end
 
-        select_artifact(graph, component, 'jar', calls, task, capture)
+        row.merge(select_artifact(graph, component, 'jar', calls, task, capture))
       rescue Failure, KeyError => error
         row.merge('state' => 'incomplete', 'reason' => error.is_a?(Failure) ? error.message : 'android_app_library_selection_unavailable')
       end
@@ -252,7 +264,7 @@ module Maintenance
       identity
     end
 
-    def bind(selection, libraries, key, checksums: {})
+    def bind(selection, libraries, key, checksums: {}, guava_metadata: nil)
       proof = PROOFS.fetch(key)
       gap = proof.fetch(:gap)
       result = { 'scope' => proof.fetch(:scope), 'state' => 'incomplete', 'gaps' => [gap], 'bindings' => [] }
@@ -262,6 +274,12 @@ module Maintenance
       bindings = selection.fetch('bindings').map do |row|
         next row if row['state'] == 'incomplete'
 
+        if row['guava_task_resolution']
+          unless guava_metadata && guava_metadata['state'] == 'matched'
+            next row.merge('state' => 'incomplete', 'reason' => guava_metadata&.fetch('reason') || 'guava_module_metadata_unavailable')
+          end
+          row = row.merge('guava_variant_publication' => guava_metadata)
+        end
         bind_publication(row, libraries, proof.fetch(:extension), CHECKSUM_PROOFS.include?(key) ? checksums : {},
           allow_member_only: key == AAR_CLASSPATH_PROOF && row.dig('resolver', 'scope') == 'runtime')
       end
@@ -278,6 +296,7 @@ module Maintenance
         result['matched_without_local_aar'] = matches.count { |row| row['local_archive_state'] == 'not_captured' }
       elsif key == JAR_CLASSPATH_PROOF
         result['matched_by_authority'] = matches.map { |row| row.fetch('publisher_authority') }.tally.sort.to_h
+        result['task_resolved_bindings'] = matches.count { |row| row['guava_task_resolution'] }
       end
       expected = proof[:components] ? proof.fetch(:components).size * TASKS.size : bindings.size
       complete = matched == expected && matched == bindings.size
