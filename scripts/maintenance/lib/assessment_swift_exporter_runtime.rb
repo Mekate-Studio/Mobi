@@ -13,6 +13,8 @@ module Maintenance
     LOCAL_JAR = '{work}/build/tasks/_swift-export_jarJvm/swift-export-jvm.jar'
     MAX_LAUNCHES = 16
     MAX_JARS = 32
+    MAX_PUBLISHER_JARS = 10
+    SECONDS_PER_JAR = 10
     module_function
 
     def selection(graphs, owners, traces, downloads)
@@ -111,7 +113,78 @@ module Maintenance
       row.merge('state' => 'incomplete', 'reason' => error.is_a?(Failure) ? error.message : 'swift_exporter_runtime_input_fingerprint_missing')
     end
 
-    def bind(selection, compile_proof)
+    def publisher_targets(inputs)
+      grouped = %w[baseline candidate].flat_map do |phase|
+        input = inputs.fetch(phase)
+        runtime = input.fetch('swift_exporter_runtime_selection')
+        compile = input.fetch('swift_exporter_classpath_selection')
+        unless runtime&.fetch('state') == 'selected' && compile&.fetch('state') == 'selected'
+          raise Failure, 'swift_exporter_runtime_publisher_pair_unavailable'
+        end
+
+        compile_paths = compile.fetch('bindings').map { |row| row.fetch('path') }
+        runtime.fetch('bindings').filter_map do |row|
+          next unless row['state'] == 'fingerprinted' && !compile_paths.include?(row.fetch('path'))
+
+          lead = AssessmentCompilerLibraries.lead(row.fetch('path'))
+          unless lead.values_at('extension', 'member', 'component', 'classifier') == ['jar', nil, *row.values_at('component', 'classifier')]
+            raise Failure, 'swift_exporter_runtime_publisher_lead_changed'
+          end
+          identity = row.fetch('identity')
+          AssessmentOwnership.identity!(identity)
+          lead.slice('url', 'component', 'classifier').merge('identity' => identity.slice('sha256', 'bytes'))
+        end
+      end.group_by { |row| row.fetch('url') }
+      raise Failure, 'swift_exporter_runtime_publisher_count_limit' if grouped.size > MAX_PUBLISHER_JARS
+      targets = grouped.sort.to_h.transform_values do |rows|
+        raise Failure, 'swift_exporter_runtime_publisher_identity_conflict' unless rows.uniq.one?
+
+        rows.first
+      end
+      sizes = targets.values.map { |target| target.dig('identity', 'bytes') }
+      unless sizes.all? { |size| size <= AssessmentCompilerLibraries::MAX_BODY } && sizes.sum <= AssessmentCompilerLibraries::MAX_BYTES
+        raise Failure, 'swift_exporter_runtime_publisher_byte_limit'
+      end
+      targets
+    rescue KeyError, TypeError
+      raise Failure, 'swift_exporter_runtime_publisher_pair_unavailable'
+    end
+
+    def collect_publishers(http, inputs)
+      result = { 'state' => 'incomplete', 'provider_requests' => 0, 'charged_bytes' => 0, 'references' => {} }
+      targets = publisher_targets(inputs)
+      result['publications'] = targets.size
+      http.require_capacity!(requests: targets.size, bytes: targets.values.sum { |target| target.dig('identity', 'bytes') })
+      requests, bytes = http.requests, http.charged_bytes
+      references = targets.transform_values { |target| publisher_jar(http, target) }
+      result.merge('state' => references.values.all? { |reference| reference['state'] == 'matched' } ? 'matched' : 'incomplete',
+        'provider_requests' => http.requests - requests, 'charged_bytes' => http.charged_bytes - bytes, 'references' => references)
+    rescue Failure => error
+      result.merge('reason' => error.message)
+    end
+
+    def publisher_jar(http, target)
+      url = target.fetch('url')
+      expected = target.fetch('identity')
+      # A SHA-256 sidecar has no independent length. Request just the exact
+      # classified or unclassified body, with the captured size as its ceiling.
+      body = http.get(url, json: false, max_bytes: expected.fetch('bytes'), seconds: SECONDS_PER_JAR)
+      actual = { 'sha256' => Digest::SHA256.hexdigest(body), 'bytes' => body.bytesize }
+      raise Failure, 'swift_exporter_runtime_publisher_bytes_differ' unless actual == expected
+
+      receipts = http.receipts.select do |receipt|
+        receipt.values_at('url', 'request_sha256', 'sha256', 'bytes', 'transport') ==
+          [url, Maintenance.digest(nil), *actual.values_at('sha256', 'bytes'), 'https'] && !receipt['redirect']
+      end
+      raise Failure, 'swift_exporter_runtime_publisher_receipt_unbound' unless receipts.one?
+
+      target.merge('state' => 'matched', 'publisher_authority' => 'published_artifact_bytes',
+        'publisher_receipt_sha256' => Maintenance.digest(receipts.first), 'retrieved_at' => receipts.first.fetch('retrieved_at'))
+    rescue Failure => error
+      target.merge('state' => 'incomplete', 'reason' => error.message)
+    end
+
+    def bind(selection, compile_proof, publishers: {})
       return selection.merge('gaps' => [GAP]) unless selection['state'] == 'selected'
 
       verified = Array(compile_proof&.fetch('bindings', [])).select { |row| row['state'] == 'matched' }.group_by { |row| row['path'] }
@@ -122,13 +195,29 @@ module Maintenance
         if matches.one? && matches.first.values_at('component', 'identity') == row.values_at('component', 'identity') && !row.key?('classifier')
           row.merge(matches.first.slice('publisher_authority', 'publisher_receipt_sha256', 'reference_sha256'), 'state' => 'matched')
         else
-          row.merge('reason' => 'swift_exporter_runtime_publisher_bytes_unproven')
+          bind_publisher(row, publishers.fetch('references', {}))
         end
       end
-      selection.merge('state' => 'incomplete', 'gaps' => [GAP], 'bindings' => rows,
+      provider_gaps = (rows.filter_map { |row| row['reason'] } + [publishers['reason']]).compact.select { |reason| reason.start_with?('provider_') }
+      selection.merge('state' => 'incomplete', 'gaps' => [GAP, *provider_gaps.uniq.sort], 'bindings' => rows,
         'selected_bindings' => rows.size, 'matched_bindings' => rows.count { |row| row['state'] == 'matched' },
+        'runtime_publisher_matches' => rows.count { |row| row['publisher_scope'] == 'runtime_only' },
+        'runtime_publications' => publishers.reject { |key, _value| key == 'references' },
         'fingerprinted_maven_inputs' => rows.count { |row| row.key?('identity') },
         'launch_count' => selection.fetch('launches').size)
+    end
+
+    def bind_publisher(row, references)
+      lead = AssessmentCompilerLibraries.lead(row.fetch('path'))
+      reference = references[lead.fetch('url')]
+      if reference && reference.values_at('state', 'url', 'component', 'classifier', 'identity', 'publisher_authority') ==
+          ['matched', lead.fetch('url'), *row.values_at('component', 'classifier'), row.fetch('identity').slice('sha256', 'bytes'), 'published_artifact_bytes'] &&
+          AssessmentPacket::SHA.match?(reference['publisher_receipt_sha256'].to_s)
+        return row.merge(reference.slice('publisher_authority', 'publisher_receipt_sha256', 'retrieved_at'), 'state' => 'matched',
+          'publisher_scope' => 'runtime_only', 'reference_sha256' => Maintenance.digest(reference))
+      end
+
+      row.merge('reason' => reference&.fetch('reason', nil) || 'swift_exporter_runtime_publisher_bytes_unproven')
     end
   end
 end

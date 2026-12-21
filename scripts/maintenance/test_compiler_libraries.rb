@@ -279,7 +279,8 @@ module CompilerLibrariesTest
     runtime_node = { 'constraint' => false, 'coordinate' => { 'group' => 'example', 'name' => 'runtime', 'selected' => '1' } }
     runtime_graph = graph.merge('scope' => 'runtime', 'nodes' => nodes + [runtime_node])
     graphs = { 'format' => 'toolchain-pretty-graph-v1', 'graphs' => [graph, runtime_graph] }
-    downloads = { 'home' => paths.merge(runtime_only => BODY.swapcase).to_h { |input, body| [input.delete_prefix('{home}/'), identity(body)] } }
+    runtime_body = BODY.swapcase
+    downloads = { 'home' => paths.merge(runtime_only => runtime_body).to_h { |input, body| [input.delete_prefix('{home}/'), identity(body)] } }
     inputs = Maintenance::AssessmentSecurity.queries(graphs, data, compiler_traces: traces, downloaded_artifacts: downloads)
     selection = inputs.fetch('swift_exporter_classpath_selection')
     assert(selection.fetch('bindings').map { |row| row.fetch('argument_positions') } == [[[0, 0]], [[0, 1]]])
@@ -297,7 +298,8 @@ module CompilerLibrariesTest
     wrong_parent.first.dig('payloads', 0, 'resourceSpans', 0, 'scopeSpans', 0, 'spans')[5]['parentSpanId'] = format('%016x', 9)
     changed_owner = owners.merge('compiler_traces_sha256' => Maintenance.digest(wrong_parent))
     assert(runtime.selection(graphs, changed_owner, wrong_parent, downloads)['reason'] == 'swift_exporter_runtime_launch_unbound')
-    publications = paths.to_h { |path, body| [MOD.lead(path).fetch('url'), body] }
+    runtime_url = MOD.lead(runtime_only).fetch('url')
+    publications = paths.to_h { |path, body| [MOD.lead(path).fetch('url'), body] }.merge(runtime_url => runtime_body)
 
     Dir.mktmpdir do |directory|
       root = File.realpath(directory)
@@ -311,18 +313,33 @@ module CompilerLibrariesTest
         publication_queue: control.last)
       results = Maintenance::AssessmentSecurity.collect_pair(current.first, { 'baseline' => inputs, 'candidate' => inputs },
         publication_queue: current.last)
-      assert(current.first.requests == control.first.requests)
+      assert(current.first.requests == control.first.requests + 1)
       results.each_value do |receipt|
         proof = receipt.dig('compiler_library_ownership', SWIFT_EXPORTER::PROOF)
         assert(proof.values_at('state', 'selected_bindings', 'matched_bindings', 'matched_by_authority') ==
           ['matched', 2, 2, { 'published_artifact_bytes' => 2 }])
         runtime_proof = receipt.dig('compiler_library_ownership', runtime::PROOF)
-        assert(runtime_proof.values_at('state', 'selected_bindings', 'fingerprinted_maven_inputs', 'matched_bindings', 'launch_count') ==
-          ['incomplete', 4, 3, 2, 1])
-        assert(runtime_proof.fetch('bindings').map { |row| row['state'] } == %w[producer_observed matched matched fingerprinted])
+        assert(runtime_proof.values_at('state', 'selected_bindings', 'fingerprinted_maven_inputs', 'matched_bindings', 'launch_count', 'runtime_publisher_matches') ==
+          ['incomplete', 4, 3, 3, 1, 1])
+        assert(runtime_proof.fetch('bindings').map { |row| row['state'] } == %w[producer_observed matched matched matched])
+        assert(runtime_proof.dig('bindings', 3, 'publisher_scope') == 'runtime_only')
         changed = Marshal.load(Marshal.dump(launch_selection))
         changed.fetch('bindings')[1].fetch('identity')['bytes'] += 1
         assert(runtime.bind(changed, proof)['matched_bindings'] == 1)
+      end
+      pair = { 'baseline' => inputs, 'candidate' => inputs }
+      assert(runtime.publisher_targets(pair).keys == [runtime_url])
+      offline = Maintenance::AssessmentHTTP.new(root, max_requests: 0, transport: ->(_url) { raise 'unexpected acquisition' })
+      assert(runtime.collect_publishers(offline, pair).values_at('state', 'reason', 'provider_requests') == ['incomplete', 'provider_request_budget', 0])
+      [BODY.reverse, runtime_body.byteslice(1..)].each do |wrong|
+        transport = lambda do |url|
+          assert(url == runtime_url)
+          wrong
+        end
+        client = Maintenance::AssessmentHTTP.new(root, max_requests: 1, transport: transport)
+        failed = runtime.collect_publishers(client, pair)
+        assert(failed.values_at('state', 'provider_requests') == ['incomplete', 1])
+        assert(failed.dig('references', runtime_url, 'reason') == 'swift_exporter_runtime_publisher_bytes_differ')
       end
 
       libraries = results.fetch('baseline').fetch('compiler_library_ownership')
