@@ -13,6 +13,7 @@ module Maintenance
       delegated_uncollected_configurations embedded_claims_need_independent_byte_attribution
       implicit_compiler_inputs_not_enumerated swift_export_app_archive_bytes_unproven swift_export_native_stdlib_bytes_unproven
       swift_export_platform_klib_bytes_unproven swift_export_skparagraph_members_unproven
+      swift_exporter_compile_classpath_owners_unproven swift_exporter_runtime_classpath_owners_unproven
       local_klib_compile_time_bytes_unproven local_klib_trace_binding_mismatch
       maplibre_android_transform_bytes_unproven
       simulator_test_link_stdlib_bytes_unproven simulator_test_link_platform_klib_bytes_unproven

@@ -192,10 +192,11 @@ module Maintenance
         evidence_path = File.join(control, 'evidence.json')
         raise Failure, 'qualification_evidence_drift' unless check['evidence_sha256'] == Maintenance.file_sha(evidence_path)
         evidence = JSON.parse(File.read(evidence_path))
-        read = lambda do |name|
+        read = lambda do |name, max_bytes: nil|
           ref = evidence.fetch(name)
           raise Failure, 'unsafe_security_evidence_reference' unless ref.fetch('file').match?(/\A[a-z][a-z0-9-]*\.json\z/)
           path = File.join(control, ref['file'])
+          raise Failure, 'security_evidence_size_limit' if max_bytes && File.size(path) > max_bytes
           raise Failure, 'security_evidence_drift' unless File.file?(path) && !File.symlink?(path) && Maintenance.file_sha(path) == ref.fetch('sha256')
           JSON.parse(File.read(path))
         end
@@ -225,7 +226,8 @@ module Maintenance
           ref = evidence.fetch('compiler-traces')
           phase_traces[phase] = { 'file' => File.join(control, ref.fetch('file')).delete_prefix(root + '/'), 'sha256' => ref.fetch('sha256') }
         end
-        inputs = AssessmentSecurity.queries(graphs, provenance, plugin_authority: authority, compiler_traces: traces)
+        downloads = evidence.key?('downloaded-artifacts') ? read.call('downloaded-artifacts', max_bytes: AssessmentClasspaths::MAX_TEXT) : nil
+        inputs = AssessmentSecurity.queries(graphs, provenance, plugin_authority: authority, compiler_traces: traces, downloaded_artifacts: downloads)
         if inputs['embedded_antlr_selection']
           resources ||= JSON.parse(File.read(File.join(control, 'native-resources.json')))
           java_homes[phase] = resources.fetch('java_home')
@@ -268,12 +270,13 @@ module Maintenance
         plugin = receipt.fetch('compiler_plugin_ownership')
         libraries = receipt.fetch('compiler_library_ownership')
         library_summary = libraries.slice('state', 'coverage', 'gaps', 'selected_classpath_proven', 'publication_queue')
-        (AssessmentAndroidAppOwnership::PROOFS.keys + [AssessmentSwiftExporterClasspath::PROOF]).each do |key|
+        (AssessmentAndroidAppOwnership::PROOFS.keys + [AssessmentSwiftExporterClasspath::PROOF, AssessmentSwiftExporterRuntime::PROOF]).each do |key|
           proof = libraries[key]
           next unless proof
 
           library_summary[key] = proof.slice('state', 'matched_bindings', 'selected_bindings', 'matched_by_graph', 'matched_by_member',
-            'matched_without_local_aar', 'matched_by_authority', 'task_resolved_bindings', 'unmatched_reasons', 'compiler', 'resolver', 'gaps', 'reason')
+            'matched_without_local_aar', 'matched_by_authority', 'task_resolved_bindings', 'unmatched_reasons', 'compiler', 'resolver',
+            'launch_count', 'fingerprinted_maven_inputs', 'gaps', 'reason')
             .merge('sha256' => Maintenance.digest(proof))
         end
         [phase, receipt.slice('state', 'advisory_state', 'queries_sha256', 'findings', 'reasons').merge('query_count' => receipt['queries'].size, 'receipt_sha256' => Maintenance.file_sha(path),

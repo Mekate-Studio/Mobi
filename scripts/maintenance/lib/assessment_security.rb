@@ -9,6 +9,7 @@ require_relative 'assessment_compiler_plugins'
 require_relative 'assessment_classpaths'
 require_relative 'assessment_compiler_libraries'
 require_relative 'assessment_swift_exporter_classpath'
+require_relative 'assessment_swift_exporter_runtime'
 require_relative 'assessment_android_app_ownership'
 require_relative 'assessment_android_transform'
 require_relative 'assessment_simulator_stdlib'
@@ -25,7 +26,7 @@ module Maintenance
     ADVISORY_BINDING_LIMIT = 8192
     module_function
 
-    def queries(graphs, provenance, plugin_authority: nil, compiler_traces: nil)
+    def queries(graphs, provenance, plugin_authority: nil, compiler_traces: nil, downloaded_artifacts: nil)
       queries = UpgradeGraph.toolchain_queries(graphs).fetch('queries')
       origins = queries.to_h { |query| [Maintenance.digest(query), ['module_resolution']] }
       gaps = provenance.fetch('gaps', []).dup
@@ -123,6 +124,7 @@ module Maintenance
         'embedded_antlr_selection' => AssessmentEmbeddedAntlr.selection(provenance, ownership),
         'android_app_library_selections' => AssessmentAndroidAppOwnership.selections(graphs, owners, compiler_traces),
         'swift_exporter_classpath_selection' => AssessmentSwiftExporterClasspath.selection(graphs, owners, compiler_traces),
+        'swift_exporter_runtime_selection' => AssessmentSwiftExporterRuntime.selection(graphs, owners, compiler_traces, downloaded_artifacts),
         'observed_owner_inputs' => owners.slice('state', 'compiler_version', 'complete_target_graph').merge('selected_plugin_count' => owners.fetch('selected_plugin_artifacts', {}).size,
           'maplibre_native_transform' => transform,
           'simulator_test_stdlib' => stdlib,
@@ -542,6 +544,11 @@ module Maintenance
           publisher_jars = compiler_jar_evidence(whole, receipts: http.receipts, output: http.output)
           proof = AssessmentSwiftExporterClasspath.bind(selection, libraries, phase: phase, publisher_jars: publisher_jars)
           libraries[AssessmentSwiftExporterClasspath::PROOF] = proof
+          libraries['gaps'] = (libraries.fetch('gaps') | proof.fetch('gaps')).sort
+        end
+        if (selection = inputs.fetch(phase)['swift_exporter_runtime_selection'])
+          proof = AssessmentSwiftExporterRuntime.bind(selection, libraries[AssessmentSwiftExporterClasspath::PROOF])
+          libraries[AssessmentSwiftExporterRuntime::PROOF] = proof
           libraries['gaps'] = (libraries.fetch('gaps') | proof.fetch('gaps')).sort
         end
         receipt['compiler_library_ownership'] = libraries
