@@ -7,12 +7,18 @@ module Maintenance
   # Kotlin compiler argument. Delegated Gradle configurations describe a
   # different resolver and cannot establish these owners.
   module AssessmentAndroidAppOwnership
+    AAR_PROOF = 'android_app_aar_ownership'
+    AAR_CLASSPATH_PROOF = 'android_app_aar_classpath_ownership'
     CHECKSUM_PROOF = 'android_app_checksum_jar_ownership'
     PROOFS = {
-      'android_app_aar_ownership' => {
+      AAR_PROOF => {
         components: [%w[androidx.activity activity-compose], %w[androidx.core core]].freeze,
         extension: 'aar', scope: 'toolchain_android_app_compile_graph_and_published_aar_members',
         gap: 'android_app_aar_selected_owners_unproven'
+      }.freeze,
+      AAR_CLASSPATH_PROOF => {
+        extension: 'aar', scope: 'toolchain_android_app_compile_classpath_and_published_aar_members',
+        gap: 'android_app_aar_classpath_owners_unproven'
       }.freeze,
       'android_app_stdlib_ownership' => {
         components: %w[kotlin-stdlib kotlin-stdlib-jdk7 kotlin-stdlib-jdk8].map { |name| ['org.jetbrains.kotlin', name] }.freeze,
@@ -70,13 +76,16 @@ module Maintenance
       capture_sha256 = Maintenance.digest(capture)
       PROOFS.to_h do |key, proof|
         bindings = roots.flat_map do |task, graph|
+          calls = calls_by_task.fetch(task)
+          next aar_classpath(graph, calls, task, capture) if key == AAR_CLASSPATH_PROOF
+
           proof.fetch(:components).map do |group, name|
             component = selected_component(graph, group, name, proof.fetch(:extension))
             if proof[:match_compiler_version] && component['version'] != version
               raise Failure, 'android_stdlib_compiler_version_mismatch'
             end
 
-            select_artifact(graph, component, proof.fetch(:extension), calls_by_task.fetch(task), task, capture)
+            select_artifact(graph, component, proof.fetch(:extension), calls, task, capture)
           end
         end
         [key, { 'state' => 'selected', 'capture_sha256' => capture_sha256, 'bindings' => bindings }]
@@ -124,6 +133,38 @@ module Maintenance
       { 'group' => group, 'name' => name, 'version' => version }
     end
 
+    def aar_classpath(graph, calls, task, capture)
+      paths = calls.flat_map do |call|
+        call.fetch('library_inputs').filter_map do |input|
+          path = input.fetch('path')
+          path if input['role'] == 'classpath' && path.start_with?(AssessmentCompilerLibraries::CACHE) && path.end_with?('/classes.jar')
+        end
+      end.uniq.sort
+      raise Failure, 'compiler_classpath_input_limit' if paths.size > AssessmentClasspaths::MAX_INPUTS
+
+      fixed_components = PROOFS.fetch(AAR_PROOF).fetch(:components)
+      paths.filter_map do |path|
+        row = { 'path' => path, 'task' => task }
+        component = AssessmentCompilerLibraries.lead(path).fetch('component')
+        group, name = component.values_at('group', 'name')
+        next if fixed_components.include?([group, name])
+
+        row['component'] = component
+        # A cache path nominates a publication. The compiler task's own
+        # resolver graph must independently select that exact coordinate.
+        unless selected_component(graph, group, name, 'aar') == component
+          raise Failure, 'android_app_aar_classpath_version_mismatch'
+        end
+        unless capture.fetch('inputs').key?(path.delete_suffix('/classes.jar') + '.aar')
+          raise Failure, 'android_app_aar_archive_capture_missing'
+        end
+
+        select_artifact(graph, component, 'aar', calls, task, capture)
+      rescue Failure, KeyError => error
+        row.merge('state' => 'incomplete', 'reason' => error.is_a?(Failure) ? error.message : 'android_app_library_selection_unavailable')
+      end
+    end
+
     def select_artifact(graph, component, extension, calls, task, capture)
       group, name, version = component.values_at('group', 'name', 'version')
       stem = "#{AssessmentCompilerLibraries::CACHE}#{group.tr('.', '/')}/#{name}/#{version}/#{name}-#{version}"
@@ -160,9 +201,19 @@ module Maintenance
       return result.merge('reason' => selection.fetch('reason')) unless selection['state'] == 'selected'
       return result.merge('reason' => 'android_app_library_capture_unbound') unless selection['capture_sha256'] == libraries['capture_sha256']
 
-      bindings = selection.fetch('bindings').map { |row| bind_publication(row, libraries, proof.fetch(:extension), key == CHECKSUM_PROOF ? checksums : {}) }
+      bindings = selection.fetch('bindings').map do |row|
+        next row if row['state'] == 'incomplete'
+
+        bind_publication(row, libraries, proof.fetch(:extension), key == CHECKSUM_PROOF ? checksums : {})
+      end
       matched = bindings.count { |row| row['state'] == 'matched' }
-      complete = matched == proof.fetch(:components).size * TASKS.size && matched == bindings.size
+      if key == AAR_CLASSPATH_PROOF
+        result['selected_bindings'] = bindings.size
+        result['unmatched_reasons'] = bindings.filter_map { |row| row['reason'] }.tally.sort.to_h
+        return result.merge('state' => 'not_applicable', 'gaps' => [], 'matched_bindings' => 0) if bindings.empty?
+      end
+      expected = proof[:components] ? proof.fetch(:components).size * TASKS.size : bindings.size
+      complete = matched == expected && matched == bindings.size
       result.merge('state' => complete ? 'matched' : 'incomplete', 'gaps' => complete ? [] : [gap], 'capture_sha256' => selection['capture_sha256'],
         'matched_bindings' => matched, 'bindings' => bindings)
     end

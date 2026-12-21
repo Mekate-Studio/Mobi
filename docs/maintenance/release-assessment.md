@@ -541,6 +541,14 @@ compile scope. It exposes no named resolver variant for this join. The proof
 adds no requests beyond the existing publication queue and stays incomplete
 when the graph, compiler trace or publication cannot be bound.
 
+For other extracted `classes.jar` entries in these Android Debug compiler
+spans, the assessor derives the publication candidates from the recorded
+classpath. It requires the exact coordinate in each task's own compile graph
+and binds the local AAR and member bytes to the same publisher receipt. The
+report records matched and selected counts with reasons for unresolved
+entries, including an uncaptured enclosing AAR. This reuses the publication
+queue without additional provider requests.
+
 The same Android app compiler and graph binding covers the direct
 `kotlin-stdlib`, `kotlin-stdlib-jdk7` and `kotlin-stdlib-jdk8` JARs in Debug main
 and test. The selected coordinates must match the executed Kotlin version.

@@ -10,7 +10,8 @@ require_relative 'test_assessment_ownership'
 module CompilerLibrariesTest
   MOD = Maintenance::AssessmentCompilerLibraries
   APP_OWNERS = Maintenance::AssessmentAndroidAppOwnership
-  AAR_PROOF = 'android_app_aar_ownership'
+  AAR_PROOF = APP_OWNERS::AAR_PROOF
+  AAR_CLASSPATH_PROOF = APP_OWNERS::AAR_CLASSPATH_PROOF
   STDLIB_PROOF = 'android_app_stdlib_ownership'
   RUNTIME_PROOF = 'android_app_runtime_jar_ownership'
   CHECKSUM_PROOF = APP_OWNERS::CHECKSUM_PROOF
@@ -63,8 +64,9 @@ module CompilerLibrariesTest
     out
   end
 
-  def self.android_app_library_fixture
-    coordinates = APP_OWNERS::PROOFS.fetch(AAR_PROOF).fetch(:components).map { |group, name| { 'group' => group, 'name' => name, 'selected' => '1.0' } }
+  def self.android_app_library_fixture(additional_aars: [])
+    aar_components = APP_OWNERS::PROOFS.fetch(AAR_PROOF).fetch(:components) + additional_aars
+    coordinates = aar_components.map { |group, name| { 'group' => group, 'name' => name, 'selected' => '1.0' } }
     files = coordinates.to_h do |component|
       group, name = component.values_at('group', 'name')
       member = BODY + name
@@ -242,7 +244,7 @@ module CompilerLibrariesTest
   end
 
   test('Android app ownership joins whole-artifact and checksum proofs without extra requests') do
-    graph, data, traces, publications = android_app_library_fixture
+    graph, data, traces, publications = android_app_library_fixture(additional_aars: [%w[example.widgets panel], %w[example.widgets sheet]])
     input = Maintenance::AssessmentSecurity.queries(graph, data, compiler_traces: traces)
     Dir.mktmpdir do |root|
       (current_http, current_queue), (control_http, control_queue) = %w[with-owners without-owners].map do |name|
@@ -254,17 +256,18 @@ module CompilerLibrariesTest
       Maintenance::AssessmentSecurity.collect_pair(control_http, { 'baseline' => original, 'candidate' => original }, publication_queue: control_queue)
       receipts = Maintenance::AssessmentSecurity.collect_pair(current_http, { 'baseline' => input, 'candidate' => input },
         publication_queue: current_queue, publication_max_age_seconds: 86_400)
-      assert(current_http.receipts.count { |row| row['url'].end_with?('.aar') } == 2)
+      assert(current_http.receipts.count { |row| row['url'].end_with?('.aar') } == 4)
       assert(current_http.receipts.count { |row| row['url'].end_with?('.jar') } == 5)
       assert(current_http.receipts.count { |row| row['url'].end_with?('.sha256') } == 8)
       assert(current_http.requests == control_http.requests)
       receipts.each_value do |receipt|
-        { AAR_PROOF => 2, STDLIB_PROOF => 3, RUNTIME_PROOF => 2, CHECKSUM_PROOF => 8 }.each do |key, count|
+        { AAR_PROOF => 2, AAR_CLASSPATH_PROOF => 2, STDLIB_PROOF => 3, RUNTIME_PROOF => 2, CHECKSUM_PROOF => 8 }.each do |key, count|
           proof = receipt.dig('compiler_library_ownership', key)
           assert(proof.values_at('state', 'matched_bindings', 'gaps') == ['matched', count * 2, []])
           assert(proof['bindings'].map { |row| row.dig('resolver', 'usage') }.tally == { 'main' => count, 'test' => count })
           assert(proof['bindings'].all? { |row| row['consumers'].one? && row['reference_sha256'] })
         end
+        assert(receipt.dig('compiler_library_ownership', AAR_CLASSPATH_PROOF, 'selected_bindings') == 4)
         assert(receipt.dig('compiler_library_ownership', CHECKSUM_PROOF, 'bindings').all? do |row|
           row['publisher_authority'] == 'published_sha256_sidecar' && row['publisher_identity'] == row.fetch('identity').slice('sha256') &&
             row['publisher_receipt_sha256'] && row.dig('identity', 'bytes').positive?
@@ -297,6 +300,38 @@ module CompilerLibrariesTest
       libraries.fetch('references').find { |reference| reference['extension'] == 'aar' }.dig('members', 'classes.jar', 'identity')['bytes'] += 1
       proof = APP_OWNERS.bind(selection, libraries, AAR_PROOF)
       assert(proof.values_at('state', 'matched_bindings', 'gaps') == ['incomplete', 2, [APP_OWNERS::PROOFS.fetch(AAR_PROOF).fetch(:gap)]])
+    end
+  end
+
+  test('Android app AAR classpath ownership retains partial evidence and requires the task graph and captured outer bytes') do
+    graph, data, traces, publications = android_app_library_fixture(additional_aars: [%w[example.widgets panel], %w[example.widgets sheet]])
+    owners = data.fetch('owner_inputs')
+    selection = APP_OWNERS.selections(graph, owners, traces).fetch(AAR_CLASSPATH_PROOF)
+    test_panel = graph.fetch('graphs').last.fetch('nodes').find { |node| node.dig('coordinate', 'name') == 'panel' }
+    test_panel.fetch('coordinate')['selected'] = '2.0'
+    wrong_version = APP_OWNERS.selections(graph, owners, traces).fetch(AAR_CLASSPATH_PROOF)
+
+    capture = Marshal.load(Marshal.dump(owners.fetch('compiler_classpaths')))
+    capture.fetch('inputs').delete(path('example/widgets/panel/1.0/panel-1.0.aar'))
+    no_outer_snapshot = APP_OWNERS.selections(graph, owners.merge('compiler_classpaths' => capture), traces).fetch(AAR_CLASSPATH_PROOF)
+    assert(no_outer_snapshot.fetch('bindings').map { |row| row['reason'] }.compact.sort ==
+      %w[android_app_aar_archive_capture_missing android_app_aar_classpath_version_mismatch])
+
+    Dir.mktmpdir do |directory|
+      http, queue = android_app_publication_client(File.realpath(directory), publications)
+      inputs = spec(data)
+      libraries = queue.collect(http, { 'baseline' => inputs, 'candidate' => inputs }).fetch('baseline')
+      assert(APP_OWNERS.bind(selection, libraries, AAR_CLASSPATH_PROOF).values_at('state', 'selected_bindings', 'matched_bindings') ==
+        ['matched', 4, 4])
+      proof = APP_OWNERS.bind(wrong_version, libraries, AAR_CLASSPATH_PROOF)
+      assert(proof.values_at('state', 'selected_bindings', 'matched_bindings', 'unmatched_reasons') ==
+        ['incomplete', 4, 3, { 'android_app_aar_classpath_version_mismatch' => 1 }])
+
+      publisher = libraries.fetch('references').find { |reference| reference.dig('component', 'name') == 'sheet' }
+      publisher.dig('members', 'classes.jar', 'identity')['bytes'] += 1
+      proof = APP_OWNERS.bind(wrong_version, libraries, AAR_CLASSPATH_PROOF)
+      assert(proof.values_at('state', 'selected_bindings', 'matched_bindings', 'unmatched_reasons') ==
+        ['incomplete', 4, 1, { 'android_app_aar_classpath_version_mismatch' => 1, 'android_app_library_publication_unbound' => 2 }])
     end
   end
 
