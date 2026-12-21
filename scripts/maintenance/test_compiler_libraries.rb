@@ -64,15 +64,18 @@ module CompilerLibrariesTest
     out
   end
 
-  def self.android_app_library_fixture(additional_aars: [], member_only_aars: [])
+  def self.android_app_library_fixture(additional_aars: [], member_only_aars: [], repackaged_aars: [])
     aar_components = APP_OWNERS::PROOFS.fetch(AAR_PROOF).fetch(:components) + additional_aars
     coordinates = aar_components.map { |group, name| { 'group' => group, 'name' => name, 'selected' => '1.0' } }
     files = coordinates.to_h do |component|
       group, name = component.values_at('group', 'name')
-      member = BODY + name
-      [path("#{group.tr('.', '/')}/#{name}/1.0/#{name}-1.0"), [member, aar([['classes.jar', member]])]]
+      members = { 'classes.jar' => BODY + name }
+      members['libs/repackaged.jar'] = members.fetch('classes.jar').reverse if repackaged_aars.include?([group, name])
+      [path("#{group.tr('.', '/')}/#{name}/1.0/#{name}-1.0"), [members, aar(members.to_a)]]
     end
-    paths = files.flat_map { |stem, (member, archive)| [[stem + '/classes.jar', member], [stem + '.aar', archive]] }.to_h
+    paths = files.flat_map do |stem, (members, archive)|
+      members.map { |member, body| [stem + '/' + member, body] } + [[stem + '.aar', archive]]
+    end.to_h
     member_only_aars.each do |group, name|
       paths.delete(path("#{group.tr('.', '/')}/#{name}/1.0/#{name}-1.0.aar"))
     end
@@ -389,6 +392,49 @@ module CompilerLibrariesTest
       member['sha256'] = 'f' * 64
       assert(APP_OWNERS.bind(selected, libraries, AAR_CLASSPATH_PROOF).values_at('state', 'matched_bindings') == ['incomplete', 0])
       assert(http.requests == requests)
+    end
+  end
+
+  test('Android app AAR ownership binds repackaged and classes members separately to one publisher AAR') do
+    emoji = [%w[androidx.emoji2 emoji2]]
+    graph, data, traces, publications = android_app_library_fixture(additional_aars: emoji, member_only_aars: emoji, repackaged_aars: emoji)
+    compile_graphs = graph.fetch('graphs')
+    runtime_graphs = compile_graphs.map { |row| row.merge('scope' => 'runtime', 'nodes' => row.fetch('nodes').dup) }
+    compile_graphs.each { |row| row.fetch('nodes').reject! { |node| node.dig('coordinate', 'name') == 'emoji2' } }
+    graph['graphs'] = compile_graphs + runtime_graphs
+    inputs = Maintenance::AssessmentSecurity.queries(graph, data, compiler_traces: traces)
+    runtime_selection = inputs.dig('android_app_library_selections', AAR_CLASSPATH_PROOF)
+    pair = { 'baseline' => inputs, 'candidate' => inputs }
+
+    Dir.mktmpdir do |directory|
+      http, queue = android_app_publication_client(File.realpath(directory), publications)
+      results = Maintenance::AssessmentSecurity.collect_pair(http, pair, publication_queue: queue)
+      acquisitions = http.receipts.select { |r| r['url'].end_with?('/emoji2-1.0.aar') }
+      assert(acquisitions.one?)
+      results.each_value do |receipt|
+        proof = receipt.dig('compiler_library_ownership', AAR_CLASSPATH_PROOF)
+        assert(proof.values_at('state', 'selected_bindings', 'matched_by_member', 'matched_by_graph', 'matched_without_local_aar') ==
+          ['matched', 4, { 'classes.jar' => 2, 'libs/repackaged.jar' => 2 }, { 'runtime' => 4 }, 4])
+        bindings = proof.fetch('bindings')
+        assert(bindings.map { |binding| binding.values_at('task', 'member') }.uniq.size == 4)
+        assert(bindings.map { |binding| binding['publisher_receipt_sha256'] }.uniq == [Maintenance.digest(acquisitions.first)])
+        bindings.group_by { |binding| binding.fetch('task') }.each_value do |members|
+          assert(members.map { |binding| binding.fetch('identity') }.uniq.size == 2)
+          assert(members.map { |binding| binding.dig('consumers', 0, 'argument_positions') }.uniq.size == 2)
+        end
+      end
+
+      libraries = results.fetch('baseline').fetch('compiler_library_ownership')
+      ref = libraries.fetch('references').find { |reference| reference.dig('component', 'name') == 'emoji2' }
+      original_digest = Maintenance.digest(ref)
+      members = ref.fetch('members')
+      members['libs/repackaged.jar'] = members.fetch('classes.jar')
+      libraries.fetch('bindings').select { |row| row['reference_sha256'] == original_digest }.each do |row|
+        row['reference_sha256'] = Maintenance.digest(ref)
+      end
+      proof = APP_OWNERS.bind(runtime_selection, libraries, AAR_CLASSPATH_PROOF)
+      assert(proof.values_at('state', 'matched_by_member', 'unmatched_reasons') ==
+        ['incomplete', { 'classes.jar' => 2 }, { 'android_app_library_publication_unbound' => 2 }])
     end
   end
 

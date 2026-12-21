@@ -143,7 +143,9 @@ module Maintenance
       paths = calls.flat_map do |call|
         call.fetch('library_inputs').filter_map do |input|
           path = input.fetch('path')
-          path if input['role'] == 'classpath' && path.start_with?(AssessmentCompilerLibraries::CACHE) && path.end_with?('/classes.jar')
+          next unless input['role'] == 'classpath' && path.start_with?(AssessmentCompilerLibraries::CACHE)
+
+          path if AssessmentCompilerLibraries::AAR_MEMBERS.any? { |member| path.end_with?('/' + member) }
         end
       end.uniq.sort
       raise Failure, 'compiler_classpath_input_limit' if paths.size > AssessmentClasspaths::MAX_INPUTS
@@ -151,9 +153,9 @@ module Maintenance
       fixed_components = PROOFS.fetch(AAR_PROOF).fetch(:components)
       paths.filter_map do |path|
         row = { 'path' => path, 'task' => task }
-        component = AssessmentCompilerLibraries.lead(path).fetch('component')
+        component, member = AssessmentCompilerLibraries.lead(path).values_at('component', 'member')
         group, name = component.values_at('group', 'name')
-        next if fixed_components.include?([group, name])
+        next if member == 'classes.jar' && fixed_components.include?([group, name])
 
         row['component'] = component
         resolver = graph
@@ -168,17 +170,17 @@ module Maintenance
           raise Failure, 'android_app_aar_classpath_version_mismatch'
         end
 
-        select_artifact(resolver, component, 'aar', calls, task, capture, require_archive: resolver.equal?(graph))
+        select_artifact(resolver, component, 'aar', calls, task, capture, aar_member: member, require_archive: resolver.equal?(graph))
       rescue Failure, KeyError => error
         row.merge('state' => 'incomplete', 'reason' => error.is_a?(Failure) ? error.message : 'android_app_library_selection_unavailable')
       end
     end
 
-    def select_artifact(graph, component, extension, calls, task, capture, require_archive: true)
+    def select_artifact(graph, component, extension, calls, task, capture, aar_member: 'classes.jar', require_archive: true)
       group, name, version = component.values_at('group', 'name', 'version')
       stem = "#{AssessmentCompilerLibraries::CACHE}#{group.tr('.', '/')}/#{name}/#{version}/#{name}-#{version}"
       archive_path = stem + '.' + extension
-      path = extension == 'aar' ? stem + '/classes.jar' : archive_path
+      path = extension == 'aar' ? stem + '/' + aar_member : archive_path
       identity = fingerprint(capture, path)
 
       consumers = calls.map do |call|
@@ -191,6 +193,7 @@ module Maintenance
         'resolver' => graph.slice('module', 'scope', 'usage', 'platforms').merge('graph_sha256' => Maintenance.digest(graph)),
         'path' => path, 'identity' => identity, 'consumers' => consumers }
       if extension == 'aar'
+        result['member'] = aar_member
         if capture.fetch('inputs').key?(archive_path)
           result.merge!('archive_path' => archive_path, 'archive_identity' => fingerprint(capture, archive_path))
         elsif require_archive
@@ -227,6 +230,7 @@ module Maintenance
       if key == AAR_CLASSPATH_PROOF
         result['selected_bindings'] = bindings.size
         result['matched_by_graph'] = matches.map { |row| row.dig('resolver', 'scope') }.tally.sort.to_h
+        result['matched_by_member'] = matches.map { |row| row.fetch('member') }.tally.sort.to_h
         result['matched_without_local_aar'] = matches.count { |row| row['local_archive_state'] == 'not_captured' }
         result['unmatched_reasons'] = bindings.filter_map { |row| row['reason'] }.tally.sort.to_h
         return result.merge('state' => 'not_applicable', 'gaps' => [], 'matched_bindings' => 0) if bindings.empty?
@@ -277,8 +281,10 @@ module Maintenance
     def bind_aar_publication(row, libraries, lead, reference, digest, allow_member_only:)
       publisher = reference.fetch('identity')
       AssessmentOwnership.identity!(publisher)
+      member = row.fetch('member')
       return unless reference['receipt_sha256'].to_s.match?(/\A[0-9a-f]{64}\z/) &&
-        lead['member'] == 'classes.jar' && reference.dig('members', 'classes.jar', 'identity') == row.fetch('identity').slice('sha256', 'bytes') &&
+        AssessmentCompilerLibraries::AAR_MEMBERS.include?(member) && lead['member'] == member &&
+        reference.dig('members', member, 'identity') == row.fetch('identity').slice('sha256', 'bytes') &&
         input_matches?(libraries, row.fetch('path'), row.fetch('identity'), lead, digest, 'published_aar_member_bytes_match')
 
       archive = row['archive_identity']
@@ -289,7 +295,7 @@ module Maintenance
         return unless allow_member_only
       end
 
-      row.merge('state' => 'matched', 'reference_sha256' => digest, 'member' => 'classes.jar',
+      row.merge('state' => 'matched', 'reference_sha256' => digest,
         'publisher_identity' => publisher, 'publisher_receipt_sha256' => reference.fetch('receipt_sha256'),
         'local_archive_state' => archive ? 'publisher_match' : 'not_captured')
     rescue Failure, KeyError

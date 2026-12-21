@@ -541,20 +541,21 @@ compile scope. It exposes no named resolver variant for this join. The proof
 adds no requests beyond the existing publication queue and stays incomplete
 when the graph, compiler trace or publication cannot be bound.
 
-For other extracted `classes.jar` entries in these Android Debug compiler
-spans, the assessor derives the publication candidates from the recorded
+For other extracted `classes.jar` and `libs/repackaged.jar` entries, the
+assessor derives publication candidates from the recorded Android Debug
 classpath. It uses the task's compile graph when that graph selects the
 component. When the compile graph has no selection, the corresponding main
 or test runtime graph must select the exact coordinate. A conflicting or
 ambiguous compile selection stays unresolved.
 
 The compiler task and argument positions come from the captured spans. The
-post-build fingerprint must match the publisher AAR's exact `classes.jar`
-member. A compile-graph binding requires a matching local enclosing AAR.
+post-build fingerprint must match the same named member in the publisher AAR.
+Each compiler-selected member has its own identity and argument positions.
+A compile-graph binding requires a matching local enclosing AAR.
 A runtime-graph binding also verifies the local AAR when the capture includes
-it. The report records the graph scope and identifies matches based on the
-selected member alone. This reuses the publication queue without additional
-provider requests.
+it. The report counts matches by member and graph scope and identifies
+matches based on the selected member alone. This reuses the publication queue
+without additional provider requests.
 
 The same Android app compiler and graph binding covers the direct
 `kotlin-stdlib`, `kotlin-stdlib-jdk7` and `kotlin-stdlib-jdk8` JARs in Debug main
