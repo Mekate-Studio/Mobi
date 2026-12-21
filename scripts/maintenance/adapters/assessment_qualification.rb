@@ -272,7 +272,7 @@ module Maintenance
           proof = libraries[key]
           next unless proof
 
-          library_summary[key] = proof.slice('state', 'matched_bindings', 'selected_bindings', 'matched_by_graph',
+          library_summary[key] = proof.slice('state', 'matched_bindings', 'selected_bindings', 'matched_by_graph', 'matched_by_member',
             'matched_without_local_aar', 'unmatched_reasons', 'gaps', 'reason')
             .merge('sha256' => Maintenance.digest(proof))
         end
