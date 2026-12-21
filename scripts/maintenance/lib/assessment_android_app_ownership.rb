@@ -3,9 +3,8 @@
 require_relative 'assessment_compiler_libraries'
 
 module Maintenance
-  # Join the Toolchain compile graph to a verified publication and the actual
-  # Kotlin compiler argument. Delegated Gradle configurations describe a
-  # different resolver and cannot establish these owners.
+  # Join the Toolchain resolver, verified publication and actual compiler
+  # argument. Preserve the graph scope that supplied each coordinate.
   module AssessmentAndroidAppOwnership
     AAR_PROOF = 'android_app_aar_ownership'
     AAR_CLASSPATH_PROOF = 'android_app_aar_classpath_ownership'
@@ -77,7 +76,10 @@ module Maintenance
       PROOFS.to_h do |key, proof|
         bindings = roots.flat_map do |task, graph|
           calls = calls_by_task.fetch(task)
-          next aar_classpath(graph, calls, task, capture) if key == AAR_CLASSPATH_PROOF
+          if key == AAR_CLASSPATH_PROOF
+            runtime_graphs = app_graphs.select { |candidate| candidate.values_at('scope', 'usage', 'platforms') == ['runtime', graph.fetch('usage'), ['android']] }
+            next aar_classpath(graph, calls, task, capture, runtime_graphs: runtime_graphs)
+          end
 
           proof.fetch(:components).map do |group, name|
             component = selected_component(graph, group, name, proof.fetch(:extension))
@@ -117,14 +119,18 @@ module Maintenance
       TASKS.values.find { |task| parents == ['inc: execute', 'inc: run: ' + task, 'task ' + task] }
     end
 
-    def selected_component(graph, group, name, extension)
+    def selected_versions(graph, group, name)
       coordinates = graph.fetch('nodes').filter_map do |node|
         next unless node['constraint'] == false
 
         coordinate = node['coordinate']
         coordinate if coordinate&.values_at('group', 'name') == [group, name]
       end
-      selected = coordinates.map { |coordinate| coordinate.fetch('selected') }.uniq
+      coordinates.map { |coordinate| coordinate.fetch('selected') }.uniq
+    end
+
+    def selected_component(graph, group, name, extension)
+      selected = selected_versions(graph, group, name)
       version = selected.first&.delete_suffix('@' + extension)
       unless selected.one? && version.to_s.match?(/\A[0-9A-Za-z_.+\-]+\z/)
         raise Failure, 'android_app_resolver_component_unbound'
@@ -133,7 +139,7 @@ module Maintenance
       { 'group' => group, 'name' => name, 'version' => version }
     end
 
-    def aar_classpath(graph, calls, task, capture)
+    def aar_classpath(graph, calls, task, capture, runtime_graphs:)
       paths = calls.flat_map do |call|
         call.fetch('library_inputs').filter_map do |input|
           path = input.fetch('path')
@@ -150,22 +156,25 @@ module Maintenance
         next if fixed_components.include?([group, name])
 
         row['component'] = component
-        # A cache path nominates a publication. The compiler task's own
-        # resolver graph must independently select that exact coordinate.
-        unless selected_component(graph, group, name, 'aar') == component
+        resolver = graph
+        # A runtime graph can supply the owner of the independently observed
+        # compiler input only when compile resolution supplied no selection.
+        if selected_versions(graph, group, name).empty?
+          raise Failure, 'android_app_aar_runtime_graph_unbound' unless runtime_graphs.one?
+
+          resolver = runtime_graphs.first
+        end
+        unless selected_component(resolver, group, name, 'aar') == component
           raise Failure, 'android_app_aar_classpath_version_mismatch'
         end
-        unless capture.fetch('inputs').key?(path.delete_suffix('/classes.jar') + '.aar')
-          raise Failure, 'android_app_aar_archive_capture_missing'
-        end
 
-        select_artifact(graph, component, 'aar', calls, task, capture)
+        select_artifact(resolver, component, 'aar', calls, task, capture, require_archive: resolver.equal?(graph))
       rescue Failure, KeyError => error
         row.merge('state' => 'incomplete', 'reason' => error.is_a?(Failure) ? error.message : 'android_app_library_selection_unavailable')
       end
     end
 
-    def select_artifact(graph, component, extension, calls, task, capture)
+    def select_artifact(graph, component, extension, calls, task, capture, require_archive: true)
       group, name, version = component.values_at('group', 'name', 'version')
       stem = "#{AssessmentCompilerLibraries::CACHE}#{group.tr('.', '/')}/#{name}/#{version}/#{name}-#{version}"
       archive_path = stem + '.' + extension
@@ -181,7 +190,13 @@ module Maintenance
       result = { 'component' => component, 'task' => task,
         'resolver' => graph.slice('module', 'scope', 'usage', 'platforms').merge('graph_sha256' => Maintenance.digest(graph)),
         'path' => path, 'identity' => identity, 'consumers' => consumers }
-      result.merge!('archive_path' => archive_path, 'archive_identity' => fingerprint(capture, archive_path)) if extension == 'aar'
+      if extension == 'aar'
+        if capture.fetch('inputs').key?(archive_path)
+          result.merge!('archive_path' => archive_path, 'archive_identity' => fingerprint(capture, archive_path))
+        elsif require_archive
+          raise Failure, 'android_app_aar_archive_capture_missing'
+        end
+      end
       result
     end
 
@@ -204,11 +219,15 @@ module Maintenance
       bindings = selection.fetch('bindings').map do |row|
         next row if row['state'] == 'incomplete'
 
-        bind_publication(row, libraries, proof.fetch(:extension), key == CHECKSUM_PROOF ? checksums : {})
+        bind_publication(row, libraries, proof.fetch(:extension), key == CHECKSUM_PROOF ? checksums : {},
+          allow_member_only: key == AAR_CLASSPATH_PROOF && row.dig('resolver', 'scope') == 'runtime')
       end
-      matched = bindings.count { |row| row['state'] == 'matched' }
+      matches = bindings.select { |row| row['state'] == 'matched' }
+      matched = matches.size
       if key == AAR_CLASSPATH_PROOF
         result['selected_bindings'] = bindings.size
+        result['matched_by_graph'] = matches.map { |row| row.dig('resolver', 'scope') }.tally.sort.to_h
+        result['matched_without_local_aar'] = matches.count { |row| row['local_archive_state'] == 'not_captured' }
         result['unmatched_reasons'] = bindings.filter_map { |row| row['reason'] }.tally.sort.to_h
         return result.merge('state' => 'not_applicable', 'gaps' => [], 'matched_bindings' => 0) if bindings.empty?
       end
@@ -218,7 +237,7 @@ module Maintenance
         'matched_bindings' => matched, 'bindings' => bindings)
     end
 
-    def bind_publication(row, libraries, extension, checksums)
+    def bind_publication(row, libraries, extension, checksums, allow_member_only: false)
       incomplete = row.merge('state' => 'incomplete', 'reason' => 'android_app_library_publication_unbound')
       lead = AssessmentCompilerLibraries.lead(row.fetch('path'))
       return incomplete unless lead.values_at('component', 'extension', 'classifier') == [row['component'], extension, nil]
@@ -245,19 +264,36 @@ module Maintenance
       return incomplete unless reference.values_at('authority', 'request_url') == ['published_artifact_bytes', lead['url']]
 
       if extension == 'aar'
-        return incomplete unless input_matches?(libraries, row.fetch('path'), row.fetch('identity'), lead, digest, 'published_aar_member_bytes_match') &&
-          input_matches?(libraries, row.fetch('archive_path'), row.fetch('archive_identity'), lead.merge('member' => nil), digest, 'published_library_bytes_match') &&
-          reference['identity'] == row.fetch('archive_identity').slice('sha256', 'bytes') &&
-          reference.dig('members', 'classes.jar', 'identity') == row.fetch('identity').slice('sha256', 'bytes')
-
-        row = row.merge('member' => 'classes.jar')
-      else
-        return incomplete unless lead['member'].nil? && !reference.key?('members') &&
-          input_matches?(libraries, row.fetch('path'), row.fetch('identity'), lead, digest, 'published_library_bytes_match') &&
-          reference['identity'] == row.fetch('identity').slice('sha256', 'bytes')
+        return bind_aar_publication(row, libraries, lead, reference, digest, allow_member_only: allow_member_only) || incomplete
       end
 
+      return incomplete unless lead['member'].nil? && !reference.key?('members') &&
+        input_matches?(libraries, row.fetch('path'), row.fetch('identity'), lead, digest, 'published_library_bytes_match') &&
+        reference['identity'] == row.fetch('identity').slice('sha256', 'bytes')
+
       row.merge('state' => 'matched', 'reference_sha256' => digest)
+    end
+
+    def bind_aar_publication(row, libraries, lead, reference, digest, allow_member_only:)
+      publisher = reference.fetch('identity')
+      AssessmentOwnership.identity!(publisher)
+      return unless reference['receipt_sha256'].to_s.match?(/\A[0-9a-f]{64}\z/) &&
+        lead['member'] == 'classes.jar' && reference.dig('members', 'classes.jar', 'identity') == row.fetch('identity').slice('sha256', 'bytes') &&
+        input_matches?(libraries, row.fetch('path'), row.fetch('identity'), lead, digest, 'published_aar_member_bytes_match')
+
+      archive = row['archive_identity']
+      if archive
+        return unless publisher == archive.slice('sha256', 'bytes') &&
+          input_matches?(libraries, row.fetch('archive_path'), archive, lead.merge('member' => nil), digest, 'published_library_bytes_match')
+      else
+        return unless allow_member_only
+      end
+
+      row.merge('state' => 'matched', 'reference_sha256' => digest, 'member' => 'classes.jar',
+        'publisher_identity' => publisher, 'publisher_receipt_sha256' => reference.fetch('receipt_sha256'),
+        'local_archive_state' => archive ? 'publisher_match' : 'not_captured')
+    rescue Failure, KeyError
+      nil
     end
 
     def input_matches?(libraries, path, identity, lead, digest, state)
