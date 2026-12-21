@@ -505,6 +505,10 @@ module Maintenance
       sdk_proof = yield if block_given?
       library_owners = AssessmentCompilerLibraries.collect_pair(http, inputs.transform_values { |input| input['library_requirements'] }, queue: publication_queue)
       guava_metadata = AssessmentAndroidGuava.collect_pair(http, inputs, library_owners, max_age_seconds: publication_max_age_seconds)
+      # Use the same capped client after advisories and the compiler queue.
+      runtime_publishers = if inputs.values.any? { |input| input['swift_exporter_runtime_selection'] }
+                             AssessmentSwiftExporterRuntime.collect_publishers(http, inputs)
+                           end
       # Every phase now has an advisory result, even if a checksum budget or
       # provider failure leaves the broader provenance assessment incomplete.
       archive_claims = inputs.to_h do |phase, input|
@@ -547,7 +551,7 @@ module Maintenance
           libraries['gaps'] = (libraries.fetch('gaps') | proof.fetch('gaps')).sort
         end
         if (selection = inputs.fetch(phase)['swift_exporter_runtime_selection'])
-          proof = AssessmentSwiftExporterRuntime.bind(selection, libraries[AssessmentSwiftExporterClasspath::PROOF])
+          proof = AssessmentSwiftExporterRuntime.bind(selection, libraries[AssessmentSwiftExporterClasspath::PROOF], publishers: runtime_publishers)
           libraries[AssessmentSwiftExporterRuntime::PROOF] = proof
           libraries['gaps'] = (libraries.fetch('gaps') | proof.fetch('gaps')).sort
         end

@@ -609,8 +609,11 @@ The exporter runtime report records the ordered `MainKt` launcher classpath,
 the JVM runtime graph, and the same-trace producer of the local exporter JAR.
 It joins Maven paths to the post-build downloaded artifact inventory and
 reuses verified compile receipts where the runtime path and bytes match.
-Runtime-only publisher references and the local producer's byte identity
-remain explicit gaps. The report adds zero provider requests.
+For runtime-only inputs the same assessment client compares the SHA-256 and
+exact size of the published JAR, including any classifier selected in the
+launcher. It deduplicates addresses across phases, caps this step at ten JARs
+and uses the shared request and byte budgets after advisory and compiler
+publication checks. The local producer's byte identity remains an explicit gap.
 
 Selected Android Debug compiler output directories can carry an observed
 local producer. The assessor checks the exact task output declaration and
