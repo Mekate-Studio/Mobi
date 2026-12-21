@@ -10,6 +10,7 @@ require_relative 'test_assessment_ownership'
 module CompilerLibrariesTest
   MOD = Maintenance::AssessmentCompilerLibraries
   APP_OWNERS = Maintenance::AssessmentAndroidAppOwnership
+  SWIFT_EXPORTER = Maintenance::AssessmentSwiftExporterClasspath
   AAR_PROOF = APP_OWNERS::AAR_PROOF
   AAR_CLASSPATH_PROOF = APP_OWNERS::AAR_CLASSPATH_PROOF
   JAR_CLASSPATH_PROOF = APP_OWNERS::JAR_CLASSPATH_PROOF
@@ -224,6 +225,89 @@ module CompilerLibrariesTest
         assert(row['references'].first['authority'] == 'published_sha256_sidecar')
         assert(row['requirements_sha256'] == Maintenance.digest(spec))
         assert(!row['selected_classpath_proven'] && !row['adoption_authorized'] && !row['retirement_authorized'])
+      end
+    end
+  end
+
+  test('Swift exporter JVM inputs require the exact task, compile graph, and phase-matched publisher receipts') do
+    version = '2.5.0-RC'
+    compiler_jar = path("org/jetbrains/kotlin/kotlin-compiler-embeddable/#{version}/kotlin-compiler-embeddable-#{version}.jar")
+    paths = { path => BODY, compiler_jar => BODY.reverse }
+    data = provenance(paths)
+    traces = CompilerClasspathsTest.traces(['-classpath', paths.keys.join(':')], name: SWIFT_EXPORTER::MODULE)
+    spans = traces.first.dig('payloads', 0, 'resourceSpans', 0, 'scopeSpans', 0, 'spans')
+    compiler = spans.first
+    compiler.fetch('attributes').find { |a| a['key'] == 'compiler-version' }['value'] = { 'stringValue' => version }
+    trace_id = 'f' * 32
+    ids = %w[1000000000000001 1000000000000002 1000000000000003 1000000000000004]
+    compiler.merge!('spanId' => ids.first, 'traceId' => trace_id, 'parentSpanId' => ids[1])
+    ['inc: execute', 'inc: run: ' + SWIFT_EXPORTER::TASK, 'task ' + SWIFT_EXPORTER::TASK].each_with_index do |name, index|
+      spans << { 'traceId' => trace_id, 'spanId' => ids[index + 1], 'parentSpanId' => ids[index + 2], 'name' => name }
+    end
+    settings = CompilerClasspathsTest.settings(SWIFT_EXPORTER::MODULE, 'jvm')
+    settings.fetch(SWIFT_EXPORTER::MODULE).fetch('settings@jvm').fetch('kotlin')['version'] = version
+    capture = Dir.mktmpdir do |root|
+      paths.each do |path, body|
+        file = File.join(root, path.delete_prefix('{home}/'))
+        FileUtils.mkdir_p(File.dirname(file))
+        File.binwrite(file, body)
+      end
+      Maintenance::AssessmentClasspaths.capture(traces, settings, { '{home}' => File.realpath(root) }, compiler_version: version)
+    end
+    owners = data.fetch('owner_inputs')
+    owners.merge!('compiler_version' => version, 'effective_settings' => settings, 'effective_settings_sha256' => Maintenance.digest(settings),
+      'compiler_traces_sha256' => Maintenance.digest(traces), 'invocations' => capture['invocations'], 'compiler_classpaths' => capture)
+    nodes = paths.keys.map do |path|
+      lead = MOD.lead(path).fetch('component')
+      { 'constraint' => false, 'coordinate' => lead.slice('group', 'name').merge('selected' => lead.fetch('version')) }
+    end
+    graph = { 'module' => SWIFT_EXPORTER::MODULE, 'scope' => 'compile', 'usage' => 'main', 'platforms' => ['jvm'], 'nodes' => nodes }
+    graphs = { 'format' => 'toolchain-pretty-graph-v1', 'graphs' => [graph] }
+    inputs = Maintenance::AssessmentSecurity.queries(graphs, data, compiler_traces: traces)
+    selection = inputs.fetch('swift_exporter_classpath_selection')
+    assert(selection.fetch('bindings').map { |row| row.fetch('argument_positions') } == [[[0, 0]], [[0, 1]]])
+    assert(SWIFT_EXPORTER.selection(graphs.merge('graphs' => [graph, graph]), owners, traces)['reason'] == 'swift_exporter_compile_graph_unbound')
+    altered_traces = Marshal.load(Marshal.dump(traces))
+    altered_traces.first.dig('payloads', 0, 'resourceSpans', 0, 'scopeSpans', 0, 'spans').last['name'] = 'task :swift-export:compileJvmTest'
+    rebound = owners.merge('compiler_classpaths' => capture.merge('traces_sha256' => Maintenance.digest(altered_traces)))
+    assert(SWIFT_EXPORTER.selection(graphs, rebound, altered_traces)['reason'] == 'swift_exporter_compile_task_unbound')
+    publications = paths.to_h { |path, body| [MOD.lead(path).fetch('url'), body] }
+
+    Dir.mktmpdir do |directory|
+      root = File.realpath(directory)
+      current, control = %w[current control].map do |name|
+        target = File.join(root, name)
+        FileUtils.mkdir(target)
+        android_app_publication_client(target, publications)
+      end
+      without = inputs.reject { |key, _value| key == 'swift_exporter_classpath_selection' }
+      Maintenance::AssessmentSecurity.collect_pair(control.first, { 'baseline' => without, 'candidate' => without },
+        publication_queue: control.last)
+      results = Maintenance::AssessmentSecurity.collect_pair(current.first, { 'baseline' => inputs, 'candidate' => inputs },
+        publication_queue: current.last)
+      assert(current.first.requests == control.first.requests)
+      results.each_value do |receipt|
+        proof = receipt.dig('compiler_library_ownership', SWIFT_EXPORTER::PROOF)
+        assert(proof.values_at('state', 'selected_bindings', 'matched_bindings', 'matched_by_authority') ==
+          ['matched', 2, 2, { 'published_artifact_bytes' => 2 }])
+      end
+
+      libraries = results.fetch('baseline').fetch('compiler_library_ownership')
+      refs = Maintenance::AssessmentSecurity.compiler_jar_evidence(libraries.fetch('references'), receipts: current.first.receipts, output: current.first.output)
+      assert(SWIFT_EXPORTER.bind(selection, libraries, phase: 'baseline', publisher_jars: {})['matched_bindings'].zero?)
+      url = MOD.lead(compiler_jar).fetch('url')
+      reference = libraries.fetch('references').find { |reference| reference['url'] == url }
+      source = 'b' * 64
+      old = Maintenance.digest(reference)
+      reference.merge!('authority' => 'published_artifact_range_replay', 'range_proof_phase' => 'baseline',
+        'range_proof_sha256' => source, 'range_proof_packet_sha256' => 'c' * 64)
+      libraries.fetch('bindings').find { |row| row['reference_sha256'] == old }['reference_sha256'] = Maintenance.digest(reference)
+      libraries.fetch('publication_queue').merge!('retained_compiler_range_publications' => 2, 'retained_compiler_range_proof' => source)
+      with_limit(:KOTLIN_COMPILER_JARS, { 'baseline' => { 'version' => version, 'bytes' => BODY.bytesize } }) do
+        assert(SWIFT_EXPORTER.bind(selection, libraries, phase: 'baseline', publisher_jars: refs).values_at('state', 'matched_by_authority') ==
+          ['matched', { 'published_artifact_bytes' => 1, 'published_artifact_range_replay' => 1 }])
+        assert(SWIFT_EXPORTER.bind(selection, libraries, phase: 'candidate', publisher_jars: refs).values_at('state', 'matched_bindings') ==
+          ['incomplete', 1])
       end
     end
   end

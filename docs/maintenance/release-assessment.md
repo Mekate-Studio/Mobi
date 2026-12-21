@@ -599,6 +599,12 @@ when both phases have the relevant evidence.
 [Toolchain graph display](https://github.com/JetBrains/kotlin-toolchain/blob/f53674bce744f0b5e9ff235110dcc1d565d2c114/sources/amper-cli/src/org/jetbrains/amper/cli/commands/show/ShowDependenciesCommand.kt#L128-L150)
 · [Task resolver](https://github.com/JetBrains/kotlin-toolchain/blob/f53674bce744f0b5e9ff235110dcc1d565d2c114/sources/amper-cli/src/org/jetbrains/amper/tasks/ResolveExternalDependenciesTask.kt#L67-L89)
 
+The Swift exporter tool's `:swift-export:compileJvm` receipt binds its
+fingerprinted compiler arguments to the JVM main compile graph and exact
+publisher JARs. The publication queue supplies the whole-JAR receipts and
+the phase-specific compiler JAR proof when its retained ranges verify.
+The receipt covers this tool compilation and adds zero provider requests.
+
 Selected Android Debug compiler output directories can carry an observed
 local producer. The assessor checks the exact task output declaration and
 compiler execution in the bound trace, requires an unambiguous producer, and
