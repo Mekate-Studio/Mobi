@@ -578,6 +578,14 @@ against the receipt. The selected file size comes from the local capture.
 Fresh assessments require the existing publication freshness window. Historical
 replay uses the sealed run's clock and preserves the original receipt dates.
 
+For the other standalone Maven JARs on those compiler classpaths, the
+assessor derives the candidates from the recorded arguments and requires an
+exact component and version match in each task's compile graph. A whole-JAR
+receipt verifies SHA-256 and exact length. A fresh publisher sidecar verifies
+SHA-256, with the input size supplied by the compiler capture. The report
+counts matches by receipt type and preserves any different version selected by
+the graph. This proof reuses the existing publication queue.
+
 Selected Android Debug compiler output directories can carry an observed
 local producer. The assessor checks the exact task output declaration and
 compiler execution in the bound trace, requires an unambiguous producer, and

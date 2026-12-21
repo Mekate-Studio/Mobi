@@ -8,7 +8,9 @@ module Maintenance
   module AssessmentAndroidAppOwnership
     AAR_PROOF = 'android_app_aar_ownership'
     AAR_CLASSPATH_PROOF = 'android_app_aar_classpath_ownership'
+    JAR_CLASSPATH_PROOF = 'android_app_jar_classpath_ownership'
     CHECKSUM_PROOF = 'android_app_checksum_jar_ownership'
+    CHECKSUM_PROOFS = [CHECKSUM_PROOF, JAR_CLASSPATH_PROOF].freeze
     PROOFS = {
       AAR_PROOF => {
         components: [%w[androidx.activity activity-compose], %w[androidx.core core]].freeze,
@@ -18,6 +20,10 @@ module Maintenance
       AAR_CLASSPATH_PROOF => {
         extension: 'aar', scope: 'toolchain_android_app_compile_classpath_and_published_aar_members',
         gap: 'android_app_aar_classpath_owners_unproven'
+      }.freeze,
+      JAR_CLASSPATH_PROOF => {
+        extension: 'jar', scope: 'toolchain_android_app_compile_classpath_and_published_jars',
+        gap: 'android_app_jar_classpath_owners_unproven'
       }.freeze,
       'android_app_stdlib_ownership' => {
         components: %w[kotlin-stdlib kotlin-stdlib-jdk7 kotlin-stdlib-jdk8].map { |name| ['org.jetbrains.kotlin', name] }.freeze,
@@ -80,6 +86,7 @@ module Maintenance
             runtime_graphs = app_graphs.select { |candidate| candidate.values_at('scope', 'usage', 'platforms') == ['runtime', graph.fetch('usage'), ['android']] }
             next aar_classpath(graph, calls, task, capture, runtime_graphs: runtime_graphs)
           end
+          next jar_classpath(graph, calls, task, capture) if key == JAR_CLASSPATH_PROOF
 
           proof.fetch(:components).map do |group, name|
             component = selected_component(graph, group, name, proof.fetch(:extension))
@@ -139,17 +146,24 @@ module Maintenance
       { 'group' => group, 'name' => name, 'version' => version }
     end
 
-    def aar_classpath(graph, calls, task, capture, runtime_graphs:)
+    def classpath_paths(calls)
       paths = calls.flat_map do |call|
         call.fetch('library_inputs').filter_map do |input|
           path = input.fetch('path')
-          next unless input['role'] == 'classpath' && path.start_with?(AssessmentCompilerLibraries::CACHE)
-
-          path if AssessmentCompilerLibraries::AAR_MEMBERS.any? { |member| path.end_with?('/' + member) }
+          path if input['role'] == 'classpath' && path.start_with?(AssessmentCompilerLibraries::CACHE)
         end
       end.uniq.sort
       raise Failure, 'compiler_classpath_input_limit' if paths.size > AssessmentClasspaths::MAX_INPUTS
 
+      paths
+    end
+
+    def aar_member_path?(path)
+      AssessmentCompilerLibraries::AAR_MEMBERS.any? { |member| path.end_with?('/' + member) }
+    end
+
+    def aar_classpath(graph, calls, task, capture, runtime_graphs:)
+      paths = classpath_paths(calls).select { |path| aar_member_path?(path) }
       fixed_components = PROOFS.fetch(AAR_PROOF).fetch(:components)
       paths.filter_map do |path|
         row = { 'path' => path, 'task' => task }
@@ -171,6 +185,32 @@ module Maintenance
         end
 
         select_artifact(resolver, component, 'aar', calls, task, capture, aar_member: member, require_archive: resolver.equal?(graph))
+      rescue Failure, KeyError => error
+        row.merge('state' => 'incomplete', 'reason' => error.is_a?(Failure) ? error.message : 'android_app_library_selection_unavailable')
+      end
+    end
+
+    def jar_classpath(graph, calls, task, capture)
+      paths = classpath_paths(calls).select { |path| path.end_with?('.jar') && !aar_member_path?(path) }
+      fixed_components = PROOFS.values.select { |proof| proof.fetch(:extension) == 'jar' }.flat_map { |proof| proof.fetch(:components, []) }
+      paths.filter_map do |path|
+        row = { 'path' => path, 'task' => task }
+        lead = AssessmentCompilerLibraries.lead(path)
+        component = lead.fetch('component')
+        group, name = component.values_at('group', 'name')
+        next if lead['classifier'].nil? && fixed_components.include?([group, name])
+
+        row['component'] = component
+        raise Failure, 'android_app_jar_classpath_classifier_unbound' if lead['classifier']
+
+        # A matching publisher digest cannot reconcile a different graph
+        # coordinate. Keep the compiler path and the compile selection visible.
+        unless selected_component(graph, group, name, 'jar') == component
+          row['graph_selected_versions'] = selected_versions(graph, group, name)
+          raise Failure, 'android_app_jar_classpath_version_mismatch'
+        end
+
+        select_artifact(graph, component, 'jar', calls, task, capture)
       rescue Failure, KeyError => error
         row.merge('state' => 'incomplete', 'reason' => error.is_a?(Failure) ? error.message : 'android_app_library_selection_unavailable')
       end
@@ -222,18 +262,22 @@ module Maintenance
       bindings = selection.fetch('bindings').map do |row|
         next row if row['state'] == 'incomplete'
 
-        bind_publication(row, libraries, proof.fetch(:extension), key == CHECKSUM_PROOF ? checksums : {},
+        bind_publication(row, libraries, proof.fetch(:extension), CHECKSUM_PROOFS.include?(key) ? checksums : {},
           allow_member_only: key == AAR_CLASSPATH_PROOF && row.dig('resolver', 'scope') == 'runtime')
       end
       matches = bindings.select { |row| row['state'] == 'matched' }
       matched = matches.size
-      if key == AAR_CLASSPATH_PROOF
+      if key == AAR_CLASSPATH_PROOF || key == JAR_CLASSPATH_PROOF
         result['selected_bindings'] = bindings.size
+        result['unmatched_reasons'] = bindings.filter_map { |row| row['reason'] }.tally.sort.to_h
+        return result.merge('state' => 'not_applicable', 'gaps' => [], 'matched_bindings' => 0) if bindings.empty?
+      end
+      if key == AAR_CLASSPATH_PROOF
         result['matched_by_graph'] = matches.map { |row| row.dig('resolver', 'scope') }.tally.sort.to_h
         result['matched_by_member'] = matches.map { |row| row.fetch('member') }.tally.sort.to_h
         result['matched_without_local_aar'] = matches.count { |row| row['local_archive_state'] == 'not_captured' }
-        result['unmatched_reasons'] = bindings.filter_map { |row| row['reason'] }.tally.sort.to_h
-        return result.merge('state' => 'not_applicable', 'gaps' => [], 'matched_bindings' => 0) if bindings.empty?
+      elsif key == JAR_CLASSPATH_PROOF
+        result['matched_by_authority'] = matches.map { |row| row.fetch('publisher_authority') }.tally.sort.to_h
       end
       expected = proof[:components] ? proof.fetch(:components).size * TASKS.size : bindings.size
       complete = matched == expected && matched == bindings.size
@@ -273,9 +317,10 @@ module Maintenance
 
       return incomplete unless lead['member'].nil? && !reference.key?('members') &&
         input_matches?(libraries, row.fetch('path'), row.fetch('identity'), lead, digest, 'published_library_bytes_match') &&
-        reference['identity'] == row.fetch('identity').slice('sha256', 'bytes')
+        reference['identity'] == row.fetch('identity').slice('sha256', 'bytes') && reference['receipt_sha256'].to_s.match?(/\A[0-9a-f]{64}\z/)
 
-      row.merge('state' => 'matched', 'reference_sha256' => digest)
+      row.merge('state' => 'matched', 'reference_sha256' => digest, 'publisher_authority' => reference.fetch('authority'),
+        'publisher_identity' => reference.fetch('identity'), 'publisher_receipt_sha256' => reference.fetch('receipt_sha256'))
     end
 
     def bind_aar_publication(row, libraries, lead, reference, digest, allow_member_only:)
