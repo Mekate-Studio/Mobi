@@ -229,8 +229,9 @@ module CompilerLibrariesTest
     end
   end
 
-  test('Swift exporter JVM inputs require the exact task, compile graph, and phase-matched publisher receipts') do
+  test('Swift exporter JVM compile and runtime inputs require their exact tasks, graphs, and publisher receipts') do
     version = '2.5.0-RC'
+    runtime = Maintenance::AssessmentSwiftExporterRuntime
     compiler_jar = path("org/jetbrains/kotlin/kotlin-compiler-embeddable/#{version}/kotlin-compiler-embeddable-#{version}.jar")
     paths = { path => BODY, compiler_jar => BODY.reverse }
     data = provenance(paths)
@@ -243,6 +244,19 @@ module CompilerLibrariesTest
     compiler.merge!('spanId' => ids.first, 'traceId' => trace_id, 'parentSpanId' => ids[1])
     ['inc: execute', 'inc: run: ' + SWIFT_EXPORTER::TASK, 'task ' + SWIFT_EXPORTER::TASK].each_with_index do |name, index|
       spans << { 'traceId' => trace_id, 'spanId' => ids[index + 1], 'parentSpanId' => ids[index + 2], 'name' => name }
+    end
+    runtime_only = path('example/runtime/1/runtime-1-all.jar')
+    local_jar = runtime::LOCAL_JAR
+    launch_attrs = [{ 'key' => 'classpath', 'value' => { 'stringValue' => [local_jar, *paths.keys, runtime_only].join(':') } },
+                    { 'key' => 'main-class', 'value' => { 'stringValue' => 'MainKt' } },
+                    { 'key' => 'exit-code', 'value' => { 'intValue' => '0' } }]
+    jar_attrs = [{ 'key' => 'status', 'value' => { 'stringValue' => 'CacheHit' } },
+                 { 'key' => 'output-files', 'value' => { 'arrayValue' => { 'values' => [{ 'stringValue' => local_jar }] } } }]
+    runtime_spans = [[runtime::TASK, 5, 9, []], ['java-exec', 6, 5, launch_attrs], [runtime::PRODUCER, 7, 9, []],
+                     ['inc: run: :swift-export:jarJvm', 8, 7, jar_attrs]]
+    runtime_spans.each do |name, span, parent, attributes|
+      spans << { 'traceId' => trace_id, 'spanId' => format('%016x', span), 'parentSpanId' => format('%016x', parent),
+                 'name' => name, 'attributes' => attributes }
     end
     settings = CompilerClasspathsTest.settings(SWIFT_EXPORTER::MODULE, 'jvm')
     settings.fetch(SWIFT_EXPORTER::MODULE).fetch('settings@jvm').fetch('kotlin')['version'] = version
@@ -262,15 +276,27 @@ module CompilerLibrariesTest
       { 'constraint' => false, 'coordinate' => lead.slice('group', 'name').merge('selected' => lead.fetch('version')) }
     end
     graph = { 'module' => SWIFT_EXPORTER::MODULE, 'scope' => 'compile', 'usage' => 'main', 'platforms' => ['jvm'], 'nodes' => nodes }
-    graphs = { 'format' => 'toolchain-pretty-graph-v1', 'graphs' => [graph] }
-    inputs = Maintenance::AssessmentSecurity.queries(graphs, data, compiler_traces: traces)
+    runtime_node = { 'constraint' => false, 'coordinate' => { 'group' => 'example', 'name' => 'runtime', 'selected' => '1' } }
+    runtime_graph = graph.merge('scope' => 'runtime', 'nodes' => nodes + [runtime_node])
+    graphs = { 'format' => 'toolchain-pretty-graph-v1', 'graphs' => [graph, runtime_graph] }
+    downloads = { 'home' => paths.merge(runtime_only => BODY.swapcase).to_h { |input, body| [input.delete_prefix('{home}/'), identity(body)] } }
+    inputs = Maintenance::AssessmentSecurity.queries(graphs, data, compiler_traces: traces, downloaded_artifacts: downloads)
     selection = inputs.fetch('swift_exporter_classpath_selection')
     assert(selection.fetch('bindings').map { |row| row.fetch('argument_positions') } == [[[0, 0]], [[0, 1]]])
     assert(SWIFT_EXPORTER.selection(graphs.merge('graphs' => [graph, graph]), owners, traces)['reason'] == 'swift_exporter_compile_graph_unbound')
     altered_traces = Marshal.load(Marshal.dump(traces))
-    altered_traces.first.dig('payloads', 0, 'resourceSpans', 0, 'scopeSpans', 0, 'spans').last['name'] = 'task :swift-export:compileJvmTest'
+    altered_traces.first.dig('payloads', 0, 'resourceSpans', 0, 'scopeSpans', 0, 'spans')[3]['name'] = 'task :swift-export:compileJvmTest'
     rebound = owners.merge('compiler_classpaths' => capture.merge('traces_sha256' => Maintenance.digest(altered_traces)))
     assert(SWIFT_EXPORTER.selection(graphs, rebound, altered_traces)['reason'] == 'swift_exporter_compile_task_unbound')
+    launch_selection = inputs.fetch('swift_exporter_runtime_selection')
+    assert(launch_selection.fetch('bindings').map { |row| row.fetch('path') } == [local_jar, *paths.keys, runtime_only])
+    assert(launch_selection.fetch('bindings').last['classifier'] == 'all')
+    assert(runtime.selection(graphs.merge('graphs' => [graph, graph]), owners, traces, downloads)['reason'] == 'swift_exporter_runtime_graph_unbound')
+    assert(runtime.selection(graphs, owners, altered_traces, downloads)['reason'] == 'swift_exporter_runtime_trace_unbound')
+    wrong_parent = Marshal.load(Marshal.dump(traces))
+    wrong_parent.first.dig('payloads', 0, 'resourceSpans', 0, 'scopeSpans', 0, 'spans')[5]['parentSpanId'] = format('%016x', 9)
+    changed_owner = owners.merge('compiler_traces_sha256' => Maintenance.digest(wrong_parent))
+    assert(runtime.selection(graphs, changed_owner, wrong_parent, downloads)['reason'] == 'swift_exporter_runtime_launch_unbound')
     publications = paths.to_h { |path, body| [MOD.lead(path).fetch('url'), body] }
 
     Dir.mktmpdir do |directory|
@@ -280,7 +306,7 @@ module CompilerLibrariesTest
         FileUtils.mkdir(target)
         android_app_publication_client(target, publications)
       end
-      without = inputs.reject { |key, _value| key == 'swift_exporter_classpath_selection' }
+      without = inputs.reject { |key, _value| %w[swift_exporter_classpath_selection swift_exporter_runtime_selection].include?(key) }
       Maintenance::AssessmentSecurity.collect_pair(control.first, { 'baseline' => without, 'candidate' => without },
         publication_queue: control.last)
       results = Maintenance::AssessmentSecurity.collect_pair(current.first, { 'baseline' => inputs, 'candidate' => inputs },
@@ -290,6 +316,13 @@ module CompilerLibrariesTest
         proof = receipt.dig('compiler_library_ownership', SWIFT_EXPORTER::PROOF)
         assert(proof.values_at('state', 'selected_bindings', 'matched_bindings', 'matched_by_authority') ==
           ['matched', 2, 2, { 'published_artifact_bytes' => 2 }])
+        runtime_proof = receipt.dig('compiler_library_ownership', runtime::PROOF)
+        assert(runtime_proof.values_at('state', 'selected_bindings', 'fingerprinted_maven_inputs', 'matched_bindings', 'launch_count') ==
+          ['incomplete', 4, 3, 2, 1])
+        assert(runtime_proof.fetch('bindings').map { |row| row['state'] } == %w[producer_observed matched matched fingerprinted])
+        changed = Marshal.load(Marshal.dump(launch_selection))
+        changed.fetch('bindings')[1].fetch('identity')['bytes'] += 1
+        assert(runtime.bind(changed, proof)['matched_bindings'] == 1)
       end
 
       libraries = results.fetch('baseline').fetch('compiler_library_ownership')

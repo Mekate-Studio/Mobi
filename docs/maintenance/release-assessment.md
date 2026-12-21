@@ -605,6 +605,13 @@ publisher JARs. The publication queue supplies the whole-JAR receipts and
 the phase-specific compiler JAR proof when its retained ranges verify.
 The receipt covers this tool compilation and adds zero provider requests.
 
+The exporter runtime report records the ordered `MainKt` launcher classpath,
+the JVM runtime graph, and the same-trace producer of the local exporter JAR.
+It joins Maven paths to the post-build downloaded artifact inventory and
+reuses verified compile receipts where the runtime path and bytes match.
+Runtime-only publisher references and the local producer's byte identity
+remain explicit gaps. The report adds zero provider requests.
+
 Selected Android Debug compiler output directories can carry an observed
 local producer. The assessor checks the exact task output declaration and
 compiler execution in the bound trace, requires an unambiguous producer, and
