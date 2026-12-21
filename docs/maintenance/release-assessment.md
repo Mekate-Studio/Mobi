@@ -153,6 +153,30 @@ request, and byte limits. The usual assessment still acquires JAR bodies
 only as bounded fallbacks when the sidecar is missing. See the
 [paired archive reuse evidence](evidence/2026-12-17-archive-jar-reuse.md).
 
+### Embedded ANTLR in the Gradle settings classpath
+
+Toolchain 0.14.1 selects `databinding-compiler-common-9.3.1.jar` as an opaque
+Gradle settings input. Its Maven metadata supplies an ANTLR 4.5.3 advisory
+query. The class proof compares all 198 embedded ANTLR runtime classes against
+the publisher JAR after applying the observed namespace relocation and the
+single relocated reflective class name in `misc/TestRig.class`.
+
+Warm local runs read one ignored `.maintenance/embedded-antlr/` bundle. Place
+the exact captured Databinding JAR, the `antlr4-runtime-4.5.3.jar` publisher
+body, its unmodified HTTPS acquisition receipt as `publisher-receipt.json`,
+and `asm-9.9.jar` and `asm-commons-9.9.jar` from the reviewed Toolchain bundle
+in that directory. Retain the publisher receipt at acquisition time. The
+assessment checks its URL, exact size, SHA-256, transport and policy age,
+rehashes the four JARs, and reruns the comparison with the native
+qualification JDK. Both current phase captures must bind the same Databinding
+bytes. This replay uses zero provider requests and replaces only the
+standalone archive comparison for those exact enclosing bytes.
+
+The security report records the class count and receipt/comparison hashes
+under each phase's `embedded_antlr_provenance`. Other archive claims and
+advisory collection still run. A missing, changed or stale bundle leaves the
+selected ANTLR class provenance incomplete.
+
 The first command prints decision counts, the qualified candidate and the ignored report directory.
 Read `summary.md` for decisions and blockers. `report.json` binds source, policy,
 candidate patch, provider receipts, applicability, constraints, native results,

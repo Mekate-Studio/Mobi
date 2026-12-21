@@ -185,6 +185,7 @@ module Maintenance
       phase_evidence = {}
       phase_traces = {}
       sdk_captures = {}
+      java_homes = {}
       phase_inputs = %w[baseline candidate].to_h do |phase|
         control = File.join(store.path(id), 'steps', phase + '-toolchain-mobile')
         check = JSON.parse(File.read(File.join(control, 'check.json')))
@@ -225,6 +226,10 @@ module Maintenance
           phase_traces[phase] = { 'file' => File.join(control, ref.fetch('file')).delete_prefix(root + '/'), 'sha256' => ref.fetch('sha256') }
         end
         inputs = AssessmentSecurity.queries(graphs, provenance, plugin_authority: authority, compiler_traces: traces)
+        if inputs['embedded_antlr_selection']
+          resources ||= JSON.parse(File.read(File.join(control, 'native-resources.json')))
+          java_homes[phase] = resources.fetch('java_home')
+        end
         inputs['provider_method_observations'] = owners['provider_method_observations'] if owners['provider_method_observations']
         trace = inputs['provider_method_observations']
         inputs['gaps'] = (inputs.fetch('gaps') + trace.fetch('gaps')).uniq if trace && trace['state'] == 'incomplete'
@@ -243,8 +248,12 @@ module Maintenance
       sdk_platform = nil
       archive_cache = AssessmentArchiveJarCache.new(root, policy_sha256: context.fetch('policy_sha256'),
         max_age_seconds: publication_max_age_seconds)
+      java_home = java_homes['baseline'] if java_homes['baseline'] == java_homes['candidate']
+      embedded_antlr = AssessmentEmbeddedAntlr.replay(File.join(root, '.maintenance', 'embedded-antlr'),
+        phase_inputs.transform_values { |inputs| inputs['embedded_antlr_selection'] },
+        java_home: java_home, max_age_seconds: publication_max_age_seconds)
       receipts = AssessmentSecurity.collect_pair(http, phase_inputs, publication_queue: queue, archive_cache: archive_cache,
-        publication_max_age_seconds: publication_max_age_seconds) do
+        publication_max_age_seconds: publication_max_age_seconds, embedded_antlr: embedded_antlr) do
         sdk_platform = AssessmentAndroidSDKPlatform.collect_pair(http, sdk_captures).merge('qualification_run_id' => id)
       end
       summaries = %w[baseline candidate].to_h do |phase|
@@ -270,6 +279,8 @@ module Maintenance
           'compiler_service_artifacts' => plugin['service_artifacts'] || AssessmentServices.limits!.merge('state' => 'incomplete', 'artifacts' => [], 'gaps' => ['selected_service_artifacts_unavailable']),
           'reused_archive_publications' => receipt.dig('byte_references', 'reused_compiler_publications'),
           'retained_archive_publications' => receipt.dig('byte_references', 'retained_archive_publications'),
+          'embedded_antlr_provenance' => receipt['embedded_antlr_provenance']&.slice('state', 'reason', 'container_identity',
+            'verified_classes', 'publisher_receipt_sha256', 'comparison_sha256'),
           'provider_method_observations' => AssessmentProviderTrace.summary(receipt['provider_method_observations']),
           'compiler_library_ownership' => library_summary.merge('sha256' => Maintenance.digest(libraries)))]
       end

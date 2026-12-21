@@ -12,6 +12,7 @@ require_relative 'assessment_android_app_ownership'
 require_relative 'assessment_android_transform'
 require_relative 'assessment_simulator_stdlib'
 require_relative 'assessment_archive_jar_cache'
+require_relative 'assessment_embedded_antlr'
 
 module Maintenance
   module AssessmentSecurity
@@ -118,6 +119,7 @@ module Maintenance
       { 'queries' => queries.uniq.sort_by { |query| JSON.generate(query) }, 'origins' => origins.transform_values { |value| value.uniq.sort },
         'gaps' => gaps.uniq.sort, 'archive_claims' => claims.uniq, 'downloaded_archive_count' => archives.size, 'swift_locked_package_count' => swift.size,
         'plugin_requirements' => plugin_requirements, 'library_requirements' => library_requirements,
+        'embedded_antlr_selection' => AssessmentEmbeddedAntlr.selection(provenance, ownership),
         'android_app_library_selections' => AssessmentAndroidAppOwnership.selections(graphs, owners, compiler_traces),
         'observed_owner_inputs' => owners.slice('state', 'compiler_version', 'complete_target_graph').merge('selected_plugin_count' => owners.fetch('selected_plugin_artifacts', {}).size,
           'maplibre_native_transform' => transform,
@@ -468,14 +470,15 @@ module Maintenance
       collect_phases(http, { 'single' => inputs }, now: now).fetch('single')
     end
 
-    def collect_pair(http, inputs, now: nil, publication_queue: nil, archive_cache: nil, publication_max_age_seconds: nil, &after_advisories)
+    def collect_pair(http, inputs, now: nil, publication_queue: nil, archive_cache: nil, publication_max_age_seconds: nil,
+      embedded_antlr: {}, &after_advisories)
       raise Failure, 'Expected baseline and candidate security phases' unless
         inputs.is_a?(Hash) && inputs.size == 2 && %w[baseline candidate].all? { |phase| inputs.key?(phase) }
       collect_phases(http, %w[baseline candidate].to_h { |phase| [phase, inputs.fetch(phase)] }, now: now, publication_queue: publication_queue,
-        archive_cache: archive_cache, publication_max_age_seconds: publication_max_age_seconds, &after_advisories)
+        archive_cache: archive_cache, publication_max_age_seconds: publication_max_age_seconds, embedded_antlr: embedded_antlr, &after_advisories)
     end
 
-    def collect_phases(http, inputs, now:, publication_queue: nil, archive_cache: nil, publication_max_age_seconds: nil)
+    def collect_phases(http, inputs, now:, publication_queue: nil, archive_cache: nil, publication_max_age_seconds: nil, embedded_antlr: {})
       # Complete both query sets before optional byte-reference requests can
       # consume the shared budget. Keep the original per-phase batch packets.
       pending = inputs.transform_values { |input| query_receipt(http, input, now: now) }
@@ -499,7 +502,19 @@ module Maintenance
       library_owners = AssessmentCompilerLibraries.collect_pair(http, inputs.transform_values { |input| input['library_requirements'] }, queue: publication_queue)
       # Every phase now has an advisory result, even if a checksum budget or
       # provider failure leaves the broader provenance assessment incomplete.
-      archive_evidence = paired_archive_references(http, inputs.transform_values { |input| input.fetch('archive_claims', []) },
+      archive_claims = inputs.to_h do |phase, input|
+        proof = embedded_antlr[phase]
+        claims = input.fetch('archive_claims', [])
+        if proof && proof['state'] == AssessmentEmbeddedAntlr::MATCH
+          # A standalone checksum cannot attest to the contents of a shaded JAR.
+          # Remove only the obsolete comparison for the exact proven container.
+          claims = claims.reject do |claim|
+            !claim['build_selected'] && claim.values_at('component', 'identity') == proof.values_at('component', 'container_identity')
+          end
+        end
+        [phase, claims]
+      end
+      archive_evidence = paired_archive_references(http, archive_claims,
         compiler_references: library_owners.transform_values { |libraries| libraries.fetch('references', []) },
         acquire: publication_queue.nil? || publication_queue.pending_count == 0, archive_cache: archive_cache)
       pending.to_h do |phase, (receipt, _ids)|
@@ -532,6 +547,10 @@ module Maintenance
         end
         receipt['byte_references'] = archive_evidence.fetch(phase)
         receipt['reasons'].concat(receipt['byte_references']['gaps'])
+        if (proof = embedded_antlr[phase])
+          receipt['embedded_antlr_provenance'] = proof
+          receipt['reasons'] << AssessmentEmbeddedAntlr::GAP unless proof['state'] == AssessmentEmbeddedAntlr::MATCH
+        end
         receipt['reasons'] = receipt['reasons'].uniq.sort
         receipt['state'] = receipt['reasons'].empty? ? 'provider_complete' : 'incomplete'
         [phase, receipt]
