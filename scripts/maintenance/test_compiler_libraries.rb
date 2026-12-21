@@ -524,6 +524,82 @@ module CompilerLibrariesTest
     end
   end
 
+  test('Guava task resolution joins the exact Android variant, captured compiler path and publisher checksum once for both phases') do
+    guava = Maintenance::AssessmentAndroidGuava
+    graph, data, traces, publications = android_app_library_fixture(additional_checksum_jars: [%w[com.google.guava guava 33.7.2-android]])
+    test_compile = graph.fetch('graphs').last
+    test_compile.fetch('nodes').find { |node| node.dig('coordinate', 'name') == 'guava' }.fetch('coordinate')['selected'] = guava::GRAPH_VERSION
+    graph.fetch('graphs') << test_compile.merge('scope' => 'runtime')
+
+    spans = traces.first.dig('payloads', 0, 'resourceSpans', 0, 'scopeSpans', 0, 'spans')
+    compile_task = spans.find { |span| span['name'] == 'task ' + guava::TEST_TASK }
+    trace_id = compile_task.fetch('traceId')
+    add_span = lambda do |id, name, parent, attributes = {}, times = []|
+      span = { 'traceId' => trace_id, 'spanId' => format('%016x', id), 'name' => name, 'parentSpanId' => parent,
+        'attributes' => attributes.map { |key, value| { 'key' => key, 'value' => value } } }
+      span['startTimeUnixNano'], span['endTimeUnixNano'] = times.map(&:to_s) unless times.empty?
+      spans << span
+      span.fetch('spanId')
+    end
+    files = { 'arrayValue' => { 'values' => [{ 'stringValue' => guava::JAR_PATH }] } }
+    root = add_span.call(9, 'Run tasks', nil)
+    compile_task.merge!('parentSpanId' => root, 'startTimeUnixNano' => '50', 'endTimeUnixNano' => '60')
+    resolve = add_span.call(10, guava::RESOLVE_TASK, root, {}, [10, 20])
+    context = add_span.call(11, 'resolve-dependencies', resolve,
+      { 'amper-module' => { 'stringValue' => 'android-app' }, 'isTest' => { 'boolValue' => true }, 'platform' => { 'stringValue' => 'androidJvm' } })
+    output = add_span.call(12, 'inc: run: android-app:android:test', context, { 'output-files' => files })
+    execute = add_span.call(13, 'inc: execute', output)
+    compute = add_span.call(14, 'Compute serializable value', execute)
+    dependency_list = add_span.call(15, 'DR: Resolving dependencies for the list of modules', compute)
+    dependency_graph = add_span.call(16, 'DR.graph:resolveDependencies', dependency_list)
+    leaf = add_span.call(17, guava::COMPILE_NODES.first, dependency_graph, { 'output-files' => files })
+    transform = add_span.call(18, guava::TRANSFORM_TASK, root, {}, [30, 40])
+    add_span.call(19, 'inc: run: :android-app:transformDependenciesAndroidTest', transform, { 'inputFiles' => files })
+    owners = data.fetch('owner_inputs')
+    rebind = lambda do
+      sha = Maintenance.digest(traces)
+      owners['compiler_traces_sha256'] = sha
+      owners.fetch('compiler_classpaths')['traces_sha256'] = sha
+      Maintenance::AssessmentSecurity.queries(graph, data, compiler_traces: traces)
+    end
+    inputs = rebind.call
+    selection = inputs.dig('android_app_library_selections', JAR_CLASSPATH_PROOF)
+    task_binding = selection.fetch('bindings').find { |row| row['task'] == guava::TEST_TASK }
+    assert(task_binding.dig('guava_task_resolution', 'resolver_span_id') == leaf)
+
+    variants = { 'java-api' => 'androidApiElements', 'java-runtime' => 'androidRuntimeElements' }.map do |usage, name|
+      { 'name' => name, 'attributes' => { 'org.gradle.category' => 'library', 'org.gradle.usage' => usage, 'org.gradle.jvm.environment' => 'android' },
+        'files' => [{ 'name' => 'guava-33.7.2-android.jar', 'url' => '../33.7.2-android/guava-33.7.2-android.jar' }] }
+    end
+    metadata = { 'formatVersion' => '1.1', 'component' => { 'group' => 'com.google.guava', 'module' => 'guava', 'version' => guava::GRAPH_VERSION },
+      'variants' => variants }
+    publications[guava.module_url] = JSON.generate(metadata)
+    Dir.mktmpdir do |directory|
+      http, queue = android_app_publication_client(File.realpath(directory), publications)
+      pair = %w[baseline candidate].to_h { |phase| [phase, inputs] }
+      results = Maintenance::AssessmentSecurity.collect_pair(http, pair, publication_queue: queue, publication_max_age_seconds: 86_400)
+      module_receipts = http.receipts.select { |receipt| receipt['url'] == guava.module_url }
+      assert(module_receipts.one?)
+      results.each_value do |receipt|
+        proof = receipt.dig('compiler_library_ownership', JAR_CLASSPATH_PROOF)
+        assert(proof.values_at('state', 'matched_bindings', 'task_resolved_bindings') == ['matched', 2, 1])
+        assert(proof.fetch('bindings').find { |row| row['task'] == guava::TEST_TASK }.dig('guava_variant_publication', 'module_receipt_sha256') ==
+          Maintenance.digest(module_receipts.first))
+      end
+
+      variants.first.fetch('files').first['url'] = 'guava-33.7.2-jre.jar'
+      altered = JSON.generate(metadata)
+      forged = module_receipts.first.merge('sha256' => Digest::SHA256.hexdigest(altered), 'bytes' => altered.bytesize)
+      reject { guava.publisher_reference(altered, forged, now: Time.now.utc, max_age_seconds: 86_400) }
+      reject { guava.publisher_reference(publications.fetch(guava.module_url), module_receipts.first, now: Time.now.utc + 86_401, max_age_seconds: 86_400) }
+    end
+
+    leaf_span = spans.find { |span| span['spanId'] == leaf }
+    leaf_span.fetch('attributes').clear
+    rejected = rebind.call.dig('android_app_library_selections', JAR_CLASSPATH_PROOF, 'bindings').find { |row| row['task'] == guava::TEST_TASK }
+    assert(rejected.values_at('state', 'reason') == ['incomplete', 'android_app_jar_classpath_version_mismatch'])
+  end
+
   test('Android app checksum ownership rejects stale receipts and tampered sidecar bodies') do
     graph, data, traces, publications = android_app_library_fixture
     selection = APP_OWNERS.selections(graph, data.fetch('owner_inputs'), traces).fetch(CHECKSUM_PROOF)

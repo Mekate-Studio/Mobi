@@ -500,6 +500,7 @@ module Maintenance
       # the routine library queue consumes it. Advisory receipts are already fixed.
       sdk_proof = yield if block_given?
       library_owners = AssessmentCompilerLibraries.collect_pair(http, inputs.transform_values { |input| input['library_requirements'] }, queue: publication_queue)
+      guava_metadata = AssessmentAndroidGuava.collect_pair(http, inputs, library_owners, max_age_seconds: publication_max_age_seconds)
       # Every phase now has an advisory result, even if a checksum budget or
       # provider failure leaves the broader provenance assessment incomplete.
       archive_claims = inputs.to_h do |phase, input|
@@ -529,7 +530,7 @@ module Maintenance
                       else
                         {}
                       end
-          proof = AssessmentAndroidAppOwnership.bind(selection, libraries, key, checksums: checksums)
+          proof = AssessmentAndroidAppOwnership.bind(selection, libraries, key, checksums: checksums, guava_metadata: guava_metadata)
           libraries[key] = proof
           libraries['gaps'] = (libraries.fetch('gaps') | proof.fetch('gaps')).sort
         end
