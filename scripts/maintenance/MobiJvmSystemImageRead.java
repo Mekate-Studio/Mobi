@@ -33,7 +33,7 @@ public final class MobiJvmSystemImageRead {
         // An older API release can select ct.sym instead of the runtime image.
         boolean runtimeRelease = jdkRelease == null || jdkRelease.equals(Integer.toString(Runtime.version().feature()));
         if (OUTPUT != null && !noJdk && runtimeRelease && home != null &&
-                ("android-app".equals(module) || "android-app_test".equals(module))) {
+                ("android-app".equals(module) || "android-app_test".equals(module) || "swift-export".equals(module))) {
             SCOPE.set(new Scope(module, home));
         }
     }

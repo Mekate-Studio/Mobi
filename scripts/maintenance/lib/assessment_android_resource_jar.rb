@@ -10,8 +10,9 @@ module Maintenance
     MAX_BYTES = 64 * 1024
     MAX_EVENTS = 8
     SDK_EVENTS_PER_COMMAND = 64
-    TRACE_SOURCE = %r{\Abuild/logs/amper_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_([1-9]\d{0,8})-[1-9]\d{0,8}_(test|build)/telemetry/kotlin_cli_traces\.jsonl\z}
+    TRACE_SOURCE = %r{\Abuild/logs/amper_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_([1-9]\d{0,8})-[1-9]\d{0,8}_(test|build|run)/telemetry/kotlin_cli_traces\.jsonl\z}
     COMMANDS = %w[android-test android-build-debug].freeze
+    TRACE_COMMANDS = { 'android-test' => 'test', 'android-build-debug' => 'build' }.freeze
     module_function
 
     def prepare(control, java)
@@ -81,7 +82,7 @@ module Maintenance
       nil
     end
 
-    def compiler_span(call, candidates, windows)
+    def compiler_span(call, candidates, windows, trace_commands: TRACE_COMMANDS)
       return unless candidates.one?
 
       span = candidates.first
@@ -97,7 +98,7 @@ module Maintenance
 
       command = matches.keys.first
       source = TRACE_SOURCE.match(span['trace_source'].to_s)
-      return unless source && source[1].to_i > 1 && source[2] == (command == 'android-test' ? 'test' : 'build')
+      return unless source && source[1].to_i > 1 && source[2] == trace_commands[command]
 
       modules = span.fetch('arguments').grep(/\A-module-name=[a-z0-9][a-z0-9_-]{0,99}\z/).map { |arg| arg.delete_prefix('-module-name=') }
       return unless modules.one? && [call.fetch('module'), call.fetch('module') + '_test'].include?(modules.first)
@@ -138,7 +139,7 @@ module Maintenance
 
       command, window = matches.first
       source = TRACE_SOURCE.match(span['trace_source'].to_s)
-      return unless source && source[1].to_i > 1 && source[2] == (command == 'android-test' ? 'test' : 'build')
+      return unless source && source[1].to_i > 1 && source[2] == TRACE_COMMANDS[command]
 
       events = window.fetch('events').sort_by { |row| row.fetch('sequence') }
       return unless events.count { |row| row['type'] == 'index' } == 1 && events.map { |row| row['sequence'] } == (0...events.size).to_a &&

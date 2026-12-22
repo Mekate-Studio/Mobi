@@ -235,13 +235,16 @@ module CompilerLibrariesTest
     compiler_jar = path("org/jetbrains/kotlin/kotlin-compiler-embeddable/#{version}/kotlin-compiler-embeddable-#{version}.jar")
     paths = { path => BODY, compiler_jar => BODY.reverse }
     data = provenance(paths)
-    traces = CompilerClasspathsTest.traces(['-classpath', paths.keys.join(':')], name: SWIFT_EXPORTER::MODULE)
+    traces = CompilerClasspathsTest.traces(['-classpath', paths.keys.join(':'), '-jdk-home=/qualified-jdk',
+      '-module-name=swift-export', '-Xjdk-release=25'], name: SWIFT_EXPORTER::MODULE)
+    traces.first['source'] = 'build/logs/amper_2026-12-22_10-42-10_67-58_run/telemetry/kotlin_cli_traces.jsonl'
     spans = traces.first.dig('payloads', 0, 'resourceSpans', 0, 'scopeSpans', 0, 'spans')
     compiler = spans.first
     compiler.fetch('attributes').find { |a| a['key'] == 'compiler-version' }['value'] = { 'stringValue' => version }
     trace_id = 'f' * 32
     ids = %w[1000000000000001 1000000000000002 1000000000000003 1000000000000004]
-    compiler.merge!('spanId' => ids.first, 'traceId' => trace_id, 'parentSpanId' => ids[1])
+    compiler.merge!('spanId' => ids.first, 'traceId' => trace_id, 'parentSpanId' => ids[1],
+      'startTimeUnixNano' => '150', 'endTimeUnixNano' => '175')
     ['inc: execute', 'inc: run: ' + SWIFT_EXPORTER::TASK, 'task ' + SWIFT_EXPORTER::TASK].each_with_index do |name, index|
       spans << { 'traceId' => trace_id, 'spanId' => ids[index + 1], 'parentSpanId' => ids[index + 2], 'name' => name }
     end
@@ -281,7 +284,32 @@ module CompilerLibrariesTest
     graphs = { 'format' => 'toolchain-pretty-graph-v1', 'graphs' => [graph, runtime_graph] }
     runtime_body = BODY.swapcase
     downloads = { 'home' => paths.merge(runtime_only => runtime_body).to_h { |input, body| [input.delete_prefix('{home}/'), identity(body)] } }
+    without_image = Maintenance::AssessmentSecurity.queries(graphs, data, compiler_traces: traces, downloaded_artifacts: downloads)
+    image_proof = Maintenance::AssessmentJvmSystemImage
+    image_id = identity('runtime image').merge('kind' => 'file', 'stat_sha256' => '8' * 64)
+    home = Digest::SHA256.hexdigest('/qualified-jdk')
+    image = { 'home_sha256' => home, 'files' => image_proof::FILES.to_h { |file| [file, image_id] } }
+    member = '/modules/java.base/module-info.class'
+    sample = identity('selected class').slice('sha256', 'bytes')
+    event = sample.merge('pid' => 67, 'time_ns' => 168, 'compiler_module' => 'swift-export', 'home_sha256' => home, 'member' => member)
+    capture[image_proof::EXPORTER_PROOF] = { 'reference_image' => image, 'references' => { member => sample }, 'windows' => {
+      'ios-test' => { 'start_ns' => 100, 'end_ns' => 200, 'before' => image, 'after' => image, 'events' => [event] },
+      'ios-build-debug' => { 'start_ns' => 300, 'end_ns' => 400, 'before' => image, 'after' => image, 'events' => [] }
+    } }
     inputs = Maintenance::AssessmentSecurity.queries(graphs, data, compiler_traces: traces, downloaded_artifacts: downloads)
+    assert(inputs.values_at('queries', 'archive_claims') == without_image.values_at('queries', 'archive_claims'))
+    jdk = inputs.dig('observed_owner_inputs', image_proof::EXPORTER_PROOF)
+    assert(jdk['state'] == image_proof::MATCHED && jdk.fetch('bindings').map { |binding| binding.values_at('span_id', 'command', 'identity') } ==
+      [[ids.first, 'ios-test', sample]])
+    derive = ->(observed, raw = traces) { image_proof.derive(observed, raw, version, proof: image_proof::EXPORTER_PROOF) }
+    [{ 'pid' => 68 }, { 'time_ns' => 176 }, { 'sha256' => 'f' * 64 }, { 'compiler_module' => 'android-app' }].each do |change|
+      altered = Marshal.load(Marshal.dump(capture))
+      altered.dig(image_proof::EXPORTER_PROOF, 'windows', 'ios-test', 'events').first.merge!(change)
+      assert(derive.call(altered)['gaps'] == [image_proof::EXPORTER_GAP])
+    end
+    missing = Marshal.load(Marshal.dump(capture))
+    missing.dig(image_proof::EXPORTER_PROOF, 'windows', 'ios-test', 'events').clear
+    assert(derive.call(missing)['gaps'] == [image_proof::EXPORTER_GAP])
     selection = inputs.fetch('swift_exporter_classpath_selection')
     assert(selection.fetch('bindings').map { |row| row.fetch('argument_positions') } == [[[0, 0]], [[0, 1]]])
     assert(SWIFT_EXPORTER.selection(graphs.merge('graphs' => [graph, graph]), owners, traces)['reason'] == 'swift_exporter_compile_graph_unbound')
@@ -289,6 +317,7 @@ module CompilerLibrariesTest
     altered_traces.first.dig('payloads', 0, 'resourceSpans', 0, 'scopeSpans', 0, 'spans')[3]['name'] = 'task :swift-export:compileJvmTest'
     rebound = owners.merge('compiler_classpaths' => capture.merge('traces_sha256' => Maintenance.digest(altered_traces)))
     assert(SWIFT_EXPORTER.selection(graphs, rebound, altered_traces)['reason'] == 'swift_exporter_compile_task_unbound')
+    assert(derive.call(rebound.fetch('compiler_classpaths'), altered_traces)['gaps'] == [image_proof::EXPORTER_GAP])
     launch_selection = inputs.fetch('swift_exporter_runtime_selection')
     assert(launch_selection.fetch('bindings').map { |row| row.fetch('path') } == [local_jar, *paths.keys, runtime_only])
     assert(launch_selection.fetch('bindings').last['classifier'] == 'all')
