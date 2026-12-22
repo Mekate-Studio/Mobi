@@ -5,6 +5,7 @@ require_relative '../ios/swift_export_archive_evidence'
 require_relative 'lib/build_inputs'
 require_relative 'lib/assessment_ownership'
 require_relative 'lib/assessment_classpaths'
+require_relative 'lib/assessment_jvm_system_image'
 require_relative 'lib/assessment_simulator_stdlib'
 require_relative 'lib/assessment_provider_trace'
 require_relative 'adapters/assessment_qualification'
@@ -32,7 +33,7 @@ module Maintenance
     end
 
     ARCHIVE_READ_ENV = %w[KOTLIN_CLI_JAVA_OPTIONS MOBI_RESOURCE_JAR_PATH MOBI_RESOURCE_JAR_OUTPUT
-      MOBI_ANDROID_SDK_JAR_PATH MOBI_ANDROID_SDK_JAR_OUTPUT MOBI_OUTPUT_DIRECTORY_WORK MOBI_OUTPUT_DIRECTORY_EVIDENCE].freeze
+      MOBI_ANDROID_SDK_JAR_PATH MOBI_ANDROID_SDK_JAR_OUTPUT MOBI_OUTPUT_DIRECTORY_WORK MOBI_OUTPUT_DIRECTORY_EVIDENCE MOBI_JVM_IMAGE_EVIDENCE].freeze
 
     def command(name, argv)
       if @native && AssessmentLocalKlibs::COMMANDS.include?(name)
@@ -46,7 +47,8 @@ module Maintenance
         output = File.join(File.dirname(@resource_jar_agent), name)
         sdk_output = File.join(File.dirname(@resource_jar_agent), 'sdk-' + name)
         dirs_output = File.join(File.dirname(@resource_jar_agent), 'directories-' + name)
-        FileUtils.mkdir_p([output, sdk_output, dirs_output], mode: 0o700)
+        image_output = File.join(File.dirname(@resource_jar_agent), 'jvm-image-' + name)
+        FileUtils.mkdir_p([output, sdk_output, dirs_output, image_output], mode: 0o700)
         prior = @env.slice(*ARCHIVE_READ_ENV)
         @env['KOTLIN_CLI_JAVA_OPTIONS'] = [prior['KOTLIN_CLI_JAVA_OPTIONS'], "-javaagent:#{@resource_jar_agent}"].compact.join(' ')
         @env['MOBI_RESOURCE_JAR_PATH'] = File.join(@work, AssessmentClasspaths::ANDROID_RESOURCE_JAR.delete_prefix('{work}/'))
@@ -55,13 +57,20 @@ module Maintenance
         @env['MOBI_ANDROID_SDK_JAR_OUTPUT'] = sdk_output
         @env['MOBI_OUTPUT_DIRECTORY_WORK'] = @work
         @env['MOBI_OUTPUT_DIRECTORY_EVIDENCE'] = dirs_output
+        @env['MOBI_JVM_IMAGE_EVIDENCE'] = image_output
       end
       before = AssessmentAndroidSDKPlatform.command_sample(sdk)
+      java = @env.fetch('JAVA_HOME')
+      image_before = AssessmentJvmSystemImage.sample(java) if image_output
       start_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
       text = super
       end_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
       after = AssessmentAndroidSDKPlatform.command_sample(sdk)
       (@sdk_command_windows ||= {})[name] = { 'before' => before, 'after' => after, 'start_ns' => start_ns, 'end_ns' => end_ns }
+      if image_output
+        (@jvm_image_windows ||= {})[name] = { 'before' => image_before, 'after' => AssessmentJvmSystemImage.sample(java),
+          'start_ns' => start_ns, 'end_ns' => end_ns }
+      end
       text
     ensure
       if prior
@@ -213,6 +222,9 @@ module Maintenance
       classpaths['android_sdk_jar_reads'] = sdk_reads if sdk_reads
       output_snapshots = AssessmentAndroidOutputs.capture(@resource_jar_agent, @sdk_command_windows)
       classpaths['android_output_directory_snapshots'] = output_snapshots if output_snapshots
+      if @native
+        classpaths[AssessmentJvmSystemImage::PROOF] = AssessmentJvmSystemImage.capture(@resource_jar_agent, @env.fetch('JAVA_HOME'), @jvm_image_windows)
+      end
       klib_snapshots = AssessmentLocalKlibs.capture(File.join(@control, 'ios-klibs'), @klib_command_windows)
       classpaths['ios_local_klib_snapshots'] = klib_snapshots if klib_snapshots
       test_stdlib = AssessmentSimulatorStdlib.capture(File.join(@control, 'ios-simulator-stdlib'), @klib_command_windows&.fetch('ios-test', nil))

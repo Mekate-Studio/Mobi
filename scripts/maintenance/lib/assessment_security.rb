@@ -7,6 +7,7 @@ require_relative 'jetifier_conditions'
 require_relative 'assessment_ownership'
 require_relative 'assessment_compiler_plugins'
 require_relative 'assessment_classpaths'
+require_relative 'assessment_jvm_system_image'
 require_relative 'assessment_compiler_libraries'
 require_relative 'assessment_swift_exporter_classpath'
 require_relative 'assessment_swift_exporter_runtime'
@@ -38,6 +39,10 @@ module Maintenance
       gaps << 'non_jar_downloaded_artifact_owner_provenance_unassigned' unless provenance.fetch('uninspected_downloaded_artifact_kinds', {}).empty?
       owners = provenance.fetch('owner_inputs', {})
       capture = owners.fetch('compiler_classpaths', {})
+      jvm_image = if capture.key?(AssessmentJvmSystemImage::PROOF)
+                    AssessmentJvmSystemImage.derive(capture, compiler_traces, owners['compiler_version'])
+                  end
+      gaps.concat(jvm_image.fetch('gaps')) if jvm_image
       stdlib = AssessmentSimulatorStdlib.derive(capture, compiler_traces, owners['compiler_version'])
       gaps << AssessmentSimulatorStdlib::GAP unless stdlib['state'] == 'test_link_stdlib_bytes_matched'
       simulator_platforms = AssessmentSimulatorStdlib.derive_platforms(capture, stdlib)
@@ -130,7 +135,8 @@ module Maintenance
           'simulator_test_stdlib' => stdlib,
           'simulator_test_platform_klibs' => simulator_platforms,
           'byte_bindings' => ownership.slice('state', 'authority', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(ownership)),
-          'compiler_classpaths' => classpaths.slice('state', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(classpaths))) }
+          'compiler_classpaths' => classpaths.slice('state', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(classpaths)))
+          .merge(jvm_image ? { AssessmentJvmSystemImage::PROOF => jvm_image } : {}) }
     rescue KeyError, TypeError, NoMethodError, URI::InvalidURIError
       raise Failure, 'Malformed assessment security provenance'
     end

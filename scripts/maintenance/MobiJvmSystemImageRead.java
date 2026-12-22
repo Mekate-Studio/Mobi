@@ -1,0 +1,119 @@
+package mobi.maintenance;
+
+import java.io.IOException;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.util.HexFormat;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public final class MobiJvmSystemImageRead {
+    private static final String OUTPUT = System.getenv("MOBI_JVM_IMAGE_EVIDENCE");
+    private static final ThreadLocal<Scope> SCOPE = new ThreadLocal<>();
+    private static final AtomicInteger SEQUENCE = new AtomicInteger();
+    private static final String MEMBER = "/modules/[a-z][a-z0-9.]{0,80}/[A-Za-z0-9_$/-]{1,250}\\.class";
+
+    private static final class Scope {
+        final String module;
+        final String home;
+        boolean sampled;
+        String sample;
+
+        Scope(String module, String home) {
+            this.module = module;
+            this.home = home;
+        }
+    }
+
+    public static void begin(String module, String home, boolean noJdk, String jdkRelease) {
+        SCOPE.remove();
+        // An older API release can select ct.sym instead of the runtime image.
+        boolean runtimeRelease = jdkRelease == null || jdkRelease.equals(Integer.toString(Runtime.version().feature()));
+        if (OUTPUT != null && !noJdk && runtimeRelease && home != null &&
+                ("android-app".equals(module) || "android-app_test".equals(module))) {
+            SCOPE.set(new Scope(module, home));
+        }
+    }
+
+    public static byte[] read(Path file, String home) throws IOException {
+        byte[] bytes = Files.readAllBytes(file);
+        Scope scope = selected(file, home);
+        if (scope != null) {
+            scope.sampled = true;
+            if (bytes.length > 0 && bytes.length <= 1024 * 1024) remember(scope, file, bytes);
+        }
+        return bytes;
+    }
+
+    public static java.io.InputStream stream(Path file, java.nio.file.OpenOption[] options, String home) throws IOException {
+        Scope scope = selected(file, home);
+        if (scope != null) {
+            scope.sampled = true;
+            try (var source = Files.newInputStream(file, options)) {
+                byte[] bytes = source.readNBytes(1024 * 1024 + 1);
+                if (bytes.length > 0 && bytes.length <= 1024 * 1024) {
+                    remember(scope, file, bytes);
+                    return new java.io.ByteArrayInputStream(bytes);
+                }
+            }
+        }
+        return Files.newInputStream(file, options);
+    }
+
+    private static Scope selected(Path file, String home) {
+        Scope scope = SCOPE.get();
+        return scope != null && !scope.sampled && scope.home.equals(home) &&
+                "jrt".equals(file.getFileSystem().provider().getScheme()) && file.toAbsolutePath().toString().matches(MEMBER) ? scope : null;
+    }
+
+    private static void remember(Scope scope, Path file, byte[] bytes) {
+        scope.sample = file.toAbsolutePath() + "\t" + sha(bytes) + "\t" + bytes.length;
+    }
+
+    public static void finish(Object exitCode) {
+        Scope scope = SCOPE.get();
+        SCOPE.remove();
+        if (scope == null || scope.sample == null || !(exitCode instanceof Enum<?> code) || !"OK".equals(code.name())) return;
+        int sequence = SEQUENCE.getAndIncrement();
+        if (sequence > 8) return;
+        Instant now = Instant.now();
+        long nanos = now.getEpochSecond() * 1_000_000_000L + now.getNano();
+        String row = nanos + "\t" + scope.module + "\t" +
+                sha(scope.home.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + "\t" + scope.sample + "\n";
+        try {
+            Files.writeString(Path.of(OUTPUT, "compiler-" + ProcessHandle.current().pid() + "-" + sequence + ".tsv"), row,
+                    java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE);
+        } catch (IOException unavailable) {
+            // The missing event leaves this span incomplete.
+        }
+    }
+
+    public static void abort() {
+        SCOPE.remove();
+    }
+
+    // Read one bounded reference entry with the selected JDK's own JRT provider.
+    public static void main(String[] args) throws IOException {
+        if (args.length == 0 || args.length > 2) throw new IllegalArgumentException("Expected one or two JRT members");
+        var jrt = FileSystems.getFileSystem(java.net.URI.create("jrt:/"));
+        for (String member : args) {
+            if (!member.matches(MEMBER)) throw new IllegalArgumentException("Invalid JRT member");
+            try (var stream = Files.newInputStream(jrt.getPath(member))) {
+                byte[] bytes = stream.readNBytes(1024 * 1024 + 1);
+                if (bytes.length == 0 || bytes.length > 1024 * 1024) throw new IOException("JRT member out of bounds");
+                System.out.println(member + "\t" + sha(bytes) + "\t" + bytes.length);
+            }
+        }
+    }
+
+    private static String sha(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+}
