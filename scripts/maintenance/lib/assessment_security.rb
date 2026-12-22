@@ -39,7 +39,8 @@ module Maintenance
       gaps << 'non_jar_downloaded_artifact_owner_provenance_unassigned' unless provenance.fetch('uninspected_downloaded_artifact_kinds', {}).empty?
       owners = provenance.fetch('owner_inputs', {})
       capture = owners.fetch('compiler_classpaths', {})
-      jvm_images = [AssessmentJvmSystemImage::PROOF, AssessmentJvmSystemImage::EXPORTER_PROOF].select { |proof| capture.key?(proof) }.to_h do |proof|
+      jvm_image_proofs = [AssessmentJvmSystemImage::PROOF, AssessmentJvmSystemImage::SHARED_PROOF, AssessmentJvmSystemImage::EXPORTER_PROOF]
+      jvm_images = jvm_image_proofs.select { |proof| capture.key?(proof) }.to_h do |proof|
         result = AssessmentJvmSystemImage.derive(capture, compiler_traces, owners['compiler_version'], proof: proof)
         gaps.concat(result.fetch('gaps'))
         [proof, result]

@@ -7,6 +7,8 @@ module Maintenance
   module AssessmentJvmSystemImage
     PROOF = 'android_app_jvm_system_image'
     GAP = 'android_app_jvm_system_image_bytes_unproven'
+    SHARED_PROOF = 'shared_android_jvm_system_image'
+    SHARED_GAP = 'shared_android_jvm_system_image_bytes_unproven'
     EXPORTER_PROOF = 'swift_exporter_jvm_system_image'
     EXPORTER_GAP = 'swift_exporter_jvm_system_image_bytes_unproven'
     EXPORTER_COMMANDS = AssessmentLocalKlibs::COMMANDS
@@ -15,8 +17,13 @@ module Maintenance
     FILES = %w[lib/modules lib/jrt-fs.jar].freeze
     COMMANDS = AssessmentAndroidResourceJar::COMMANDS
     MODULES = %w[android-app android-app_test].freeze
+    SHARED_TEST_MODULES = %w[shared-core shared-di shared-feature-home shared-feature-nearby-vehicle-map].freeze
+    SHARED_MODULES = (SHARED_TEST_MODULES + ['shared-ui-home'] + SHARED_TEST_MODULES.map { |name| name + '_test' }).freeze
+    EXPORTER_MODULE = AssessmentSwiftExporterClasspath::MODULE
+    ANDROID_MODULES = (MODULES + SHARED_MODULES).freeze
+    CAPTURED_MODULES = Regexp.union(ANDROID_MODULES + [EXPORTER_MODULE])
     MEMBER = %r{/modules/[a-z][a-z0-9.]{0,80}/[A-Za-z0-9_$/-]{1,250}\.class}
-    ROW = /\A([1-9]\d{0,19})\t(android-app(?:_test)?|swift-export)\t([a-f0-9]{64})\t(#{MEMBER})\t([a-f0-9]{64})\t([1-9]\d{0,6})\n\z/
+    ROW = /\A([1-9]\d{0,19})\t(#{CAPTURED_MODULES})\t([a-f0-9]{64})\t(#{MEMBER})\t([a-f0-9]{64})\t([1-9]\d{0,6})\n\z/
     SHA = /\A[a-f0-9]{64}\z/
     module_function
 
@@ -42,13 +49,13 @@ module Maintenance
       nil
     end
 
-    def events(dir)
+    def events(dir, limit:)
       files = Dir.children(dir).sort
-      return unless files.size <= 2
+      return unless files.size <= limit
 
       files.map do |file|
-        pid = /\Acompiler-([1-9]\d{0,8})-[01]\.tsv\z/.match(file)
-        return unless pid
+        pid = /\Acompiler-([1-9]\d{0,8})-(0|[1-9]\d?)\.tsv\z/.match(file)
+        return unless pid && pid[2].to_i < limit
 
         path = File.join(dir, file)
         BuildInputs.safe_file!(path, dir)
@@ -63,17 +70,32 @@ module Maintenance
       nil
     end
 
-    def capture(agent, java_home, windows, commands: COMMANDS)
+    def capture_android(agent, java_home, windows)
+      captured = capture(agent, java_home, windows, modules: ANDROID_MODULES)
+      { PROOF => MODULES, SHARED_PROOF => SHARED_MODULES }.transform_values do |modules|
+        next {} if captured.empty?
+
+        filtered = captured.fetch('windows').transform_values do |window|
+          window.merge('events' => window.fetch('events').select { |event| modules.include?(event.fetch('compiler_module')) })
+        end
+        members = filtered.values.flat_map { |window| window.fetch('events').map { |event| event.fetch('member') } }.uniq
+        captured.merge('windows' => filtered, 'references' => captured.fetch('references').slice(*members))
+      end
+    end
+
+    def capture(agent, java_home, windows, modules:, commands: COMMANDS)
       return {} unless agent && windows&.keys&.sort == commands.sort
 
       windows = windows.to_h do |name, window|
-        rows = events(File.join(File.dirname(agent), 'jvm-image-' + name))
-        return {} unless rows
+        rows = events(File.join(File.dirname(agent), 'jvm-image-' + name), limit: modules.size)
+        return {} unless rows && rows.all? { |event| modules.include?(event.fetch('compiler_module')) }
 
         [name, window.merge('events' => rows)]
       end
-      members = windows.values.flat_map { |window| window.fetch('events').map { |row| row.fetch('member') } }.uniq
-      return {} unless members.size.between?(1, 2)
+      observed = windows.values.flat_map { |window| window.fetch('events') }
+      return {} unless observed.size.between?(1, modules.size)
+
+      members = observed.map { |row| row.fetch('member') }.uniq
 
       root = File.dirname(agent)
       log = File.join(root, 'jvm-image-members-' + commands.first + '.log')
@@ -81,7 +103,7 @@ module Maintenance
       env = { 'PATH' => '/usr/bin:/bin', 'JAVA_HOME' => java_home, 'LANG' => 'C', 'LC_ALL' => 'C' }
       return {} unless Maintenance.run(argv, cwd: root, env: env, log: log, timeout: 10).success?
 
-      raw = File.binread(log, 2048)
+      raw = File.binread(log, modules.size * 512)
       return {} unless raw.bytesize == File.size(log)
 
       references = raw.lines.to_h do |line|
@@ -109,23 +131,29 @@ module Maintenance
       exporter = proof == EXPORTER_PROOF
       commands = exporter ? EXPORTER_COMMANDS : COMMANDS
       trace_commands = exporter ? EXPORTER_TRACE_COMMANDS : AssessmentAndroidResourceJar::TRACE_COMMANDS
-      target = exporter ? [AssessmentSwiftExporterClasspath::MODULE, 'jvm'] : %w[android-app android]
-      modules = exporter ? [AssessmentSwiftExporterClasspath::MODULE] : MODULES
-      result = { 'state' => 'incomplete',
-        'scope' => exporter ? 'local_jrt_class_sample_for_swift_exporter_compile_jvm' : 'local_jrt_class_sample_per_android_app_debug_compiler_span',
-        'gaps' => [exporter ? EXPORTER_GAP : GAP] }
+      modules, scope, gap = case proof
+                           when EXPORTER_PROOF
+                             [[EXPORTER_MODULE], 'local_jrt_class_sample_for_swift_exporter_compile_jvm', EXPORTER_GAP]
+                           when SHARED_PROOF
+                             [SHARED_MODULES, 'local_jrt_class_sample_per_shared_android_compiler_span', SHARED_GAP]
+                           else
+                             [MODULES, 'local_jrt_class_sample_per_android_app_debug_compiler_span', GAP]
+                           end
+      platform = exporter ? 'jvm' : 'android'
+      target_modules = modules.map { |name| name.delete_suffix('_test') }.uniq
+      result = { 'state' => 'incomplete', 'scope' => scope, 'gaps' => [gap] }
       evidence = capture.fetch(proof)
       image = evidence.fetch('reference_image')
       windows = evidence.fetch('windows')
       return result unless valid_image?(image) && windows.keys.sort == commands.sort && windows.values.all? do |window|
         window['before'] == image && window['after'] == image && window.values_at('start_ns', 'end_ns').all?(Integer) &&
-          window['start_ns'].positive? && window['start_ns'] < window['end_ns'] && window['events'].is_a?(Array) && window['events'].size <= 2
+          window['start_ns'].positive? && window['start_ns'] < window['end_ns'] && window['events'].is_a?(Array) && window['events'].size <= modules.size
       end
       return result unless windows.fetch(commands.first)['end_ns'] <= windows.fetch(commands.last)['start_ns']
       return result unless capture['traces_sha256'] == Maintenance.digest(traces)
 
       calls = capture.fetch('invocations').select do |call|
-        call['producer'] == 'kotlin-compilation' && call.values_at('module', 'platform') == target
+        call.values_at('producer', 'platform') == ['kotlin-compilation', platform] && target_modules.include?(call['module'])
       end
       return result unless calls.size == modules.size && calls.map { |call| call['span_id'] }.uniq.size == modules.size
 
