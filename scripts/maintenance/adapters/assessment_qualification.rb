@@ -89,10 +89,11 @@ module Maintenance
       @code_files += %w[assessment_provider_trace.java lib/assessment_provider_trace.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files << File.join(root, 'scripts/maintenance/lib/assessment_kotlin_tuple.rb')
       @code_files += %w[swift_export_archive_evidence.rb native_stdlib_evidence.rb skparagraph_evidence.rb inspect_skparagraph.py].map { |path| File.join(root, 'scripts/ios', path) }
-      @code_files += %w[MobiResourceJarAgent.java MobiResourceJarRead.java MobiOutputDirectoryRead.java MobiLocalKlibRead.java MobiNativeStdlibTrace.java MobiSimulatorStdlibRead.java MobiJvmSystemImageRead.java lib/assessment_android_resource_jar.rb lib/assessment_local_klibs.rb lib/assessment_simulator_stdlib.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
+      @code_files += %w[MobiResourceJarAgent.java MobiResourceJarRead.java MobiOutputDirectoryRead.java MobiLocalKlibRead.java MobiNativeStdlibTrace.java MobiSimulatorStdlibRead.java MobiJvmSystemImageRead.java MobiSwiftExporterJarRead.java MobiSwiftExporterRuntimeJdkRead.java lib/assessment_swift_exporter_runtime_jdk.rb lib/assessment_android_resource_jar.rb lib/assessment_local_klibs.rb lib/assessment_simulator_stdlib.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files += %w[javac jar].map { |name| File.join(java, 'bin', name) }.select { |path| File.executable?(path) }
       @code_files += %w[java jfr].map { |name| File.join(java, 'bin', name) }.select { |path| File.executable?(path) }
       @code_files << '/usr/bin/python3' if File.executable?('/usr/bin/python3')
+      @code_files << '/usr/sbin/lsof' if File.executable?('/usr/sbin/lsof')
       @plan = { 'schema' => 1, 'id' => 'release-assessment-mobile', 'scope' => 'local_development_candidate_assessment',
         'resource_types' => %w[filesystem process-group kotlin-native], 'phase_workspace_retention' => 'evidence_only',
         'missing_capabilities' => %w[complete_selected_build_owner_attribution signed_delivery device_exact_os_floor restoration_process_death shared_home_ui_runner],

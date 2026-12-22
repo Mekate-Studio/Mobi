@@ -432,6 +432,71 @@ module CompilerLibrariesTest
     end
   end
 
+  test('Swift exporter fresh and cached launches require the mapped JDK file identities of their own processes') do
+    jdk = Maintenance::AssessmentSwiftExporterRuntimeJdk
+    launcher = Maintenance::AssessmentSwiftExporterRuntime
+    java = '/qualified-jdk/bin/java'
+    executable = Digest::SHA256.hexdigest(java)
+    image = { 'home_sha256' => 'a' * 64, 'java_executable_sha256' => executable, 'files' => jdk::FILES.each_with_index.to_h do |name, index|
+      [name, identity(name).merge('kind' => 'file', 'device' => 7, 'inode' => 40 + index, 'stat_sha256' => 'b' * 64)]
+    end }
+    mapped = image.fetch('files').transform_values { |entry| entry.slice('device', 'inode', 'sha256', 'bytes') }
+    jar = identity(BODY).merge('kind' => 'file')
+    attributes = ->(values) do
+      values.map do |key, value|
+        field = case value
+                when Integer then { 'intValue' => value.to_s }
+                when Array then { 'arrayValue' => { 'values' => value.map { |item| { 'stringValue' => item } } } }
+                else { 'stringValue' => value }
+                end
+        { 'key' => key, 'value' => field }
+      end
+    end
+    windows = {}
+    jar_windows = {}
+    traces = jdk::COMMANDS.each_with_index.map do |command, index|
+      base = 100 + 50 * index
+      pid = 60 + index
+      parent = 20 + index
+      status = index.zero? ? 'NoPreviousState' : 'CacheHit'
+      trace_id = format('%032x', index + 10)
+      spans = [
+        [launcher::TASK, 1, 5, {}, base],
+        ['java-exec', 2, 1, { 'classpath' => [launcher::LOCAL_JAR, path].join(':'), 'main-class' => 'MainKt',
+          'exit-code' => 0, 'java-executable' => java, 'java-version' => '25.0.5.1' }, base + 1],
+        [launcher::PRODUCER, 3, 5, {}, base - 4],
+        ['inc: run: :swift-export:jarJvm', 4, 3, { 'status' => status, 'output-files' => [launcher::LOCAL_JAR] }, base - 3]
+      ].map do |name, id, ancestor, values, start|
+        { 'name' => name, 'traceId' => trace_id, 'spanId' => format('%016x', id), 'parentSpanId' => format('%016x', ancestor),
+          'attributes' => attributes.call(values), 'startTimeUnixNano' => start.to_s, 'endTimeUnixNano' => (id == 4 ? base : base + 20).to_s }
+      end
+      window = { 'start_ns' => base - 10, 'end_ns' => base + 25 }
+      jar_windows[command] = window.merge('producer_identity' => jar, 'events' => [
+        { 'pid' => pid, 'parent_pid' => parent, 'start_ns' => base + 2, 'end_ns' => base + 3, 'identity' => jar, 'main_class_sha256' => 'c' * 64 }
+      ])
+      windows[command] = window.merge('before' => image, 'after' => image,
+        'event' => { 'pid' => pid, 'start_ns' => base + 4, 'end_ns' => base + 8, 'java_executable_sha256' => executable, 'files' => mapped })
+      { 'source' => "build/logs/amper_2026-12-22_10-42-10_#{parent}-19_run/telemetry/kotlin_cli_traces.jsonl",
+        'payloads' => [{ 'resourceSpans' => [{ 'scopeSpans' => [{ 'spans' => spans }] }] }] }
+    end
+    owners = { 'compiler_traces_sha256' => Maintenance.digest(traces), 'swift_exporter_local_jar' => jar_windows, jdk::PROOF => windows }
+    proof = jdk.derive(traces, owners)
+    assert(proof['state'] == jdk::MATCHED && proof['launches'].map { |launch| launch['local_jar_producer_status'] } == %w[NoPreviousState CacheHit])
+    [
+      ->(input) { input.fetch('event')['pid'] -= 1 },
+      ->(input) { input.fetch('event')['end_ns'] += 40 },
+      ->(input) { input.fetch('event')['java_executable_sha256'] = 'f' * 64 },
+      ->(input) { input['after'] = {} },
+      ->(input) { input.dig('event', 'files', 'bin/java')['sha256'] = 'f' * 64 },
+      ->(input) { input.dig('event', 'files', 'lib/modules')['inode'] += 1 },
+      ->(input) { input.dig('event', 'files', 'lib/modules')['sha256'] = 'f' * 64 }
+    ].each do |change|
+      altered = Marshal.load(Marshal.dump(owners))
+      change.call(altered.dig(jdk::PROOF, 'ios-build-debug'))
+      assert(jdk.derive(traces, altered)['gaps'] == [jdk::GAP])
+    end
+  end
+
   test('malformed oversized mismatched and unavailable checksum references remain gaps') do
     ['0' * 64, 'sha1-only', 'a' * 4097, identity['sha256'] + ' wrong.jar'].each do |body|
       result = collect(transport: ->(_url) { body })['baseline']

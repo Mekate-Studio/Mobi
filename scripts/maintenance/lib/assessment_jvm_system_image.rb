@@ -27,11 +27,11 @@ module Maintenance
     SHA = /\A[a-f0-9]{64}\z/
     module_function
 
-    def sample(java_home)
+    def sample(java_home, files: FILES, file_keys: false)
       home = File.realpath(java_home)
       roots = { '{home}' => home }
       budget = { 'deadline' => Process.clock_gettime(Process::CLOCK_MONOTONIC) + 10, 'bytes' => 0, 'entries' => 0 }
-      files = FILES.to_h do |name|
+      images = files.to_h do |name|
         path = '{home}/' + name
         absolute = AssessmentClasspaths.safe_path(path, roots)
         return unless File.file?(absolute)
@@ -40,11 +40,14 @@ module Maintenance
         id = result['identity']
         return unless id && id['bytes'].positive? && budget.fetch('checks')[absolute] == AssessmentClasspaths.signature(absolute)
 
-        [name, id.merge('stat_sha256' => Maintenance.digest(budget.fetch('checks').fetch(absolute).map(&:to_s)))]
+        signature = budget.fetch('checks').fetch(absolute)
+        id = id.merge('stat_sha256' => Maintenance.digest(signature.map(&:to_s)))
+        id = id.merge('device' => signature[0], 'inode' => signature[1]) if file_keys
+        [name, id]
       end
       return unless budget.fetch('checks').all? { |file, signature| AssessmentClasspaths.signature(file) == signature }
 
-      { 'home_sha256' => Digest::SHA256.hexdigest(home), 'files' => files }
+      { 'home_sha256' => Digest::SHA256.hexdigest(home), 'files' => images }
     rescue Failure, SystemCallError
       nil
     end

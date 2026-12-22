@@ -6,6 +6,7 @@ require_relative 'lib/build_inputs'
 require_relative 'lib/assessment_ownership'
 require_relative 'lib/assessment_classpaths'
 require_relative 'lib/assessment_jvm_system_image'
+require_relative 'lib/assessment_swift_exporter_runtime_jdk'
 require_relative 'lib/assessment_simulator_stdlib'
 require_relative 'lib/assessment_provider_trace'
 require_relative 'adapters/assessment_qualification'
@@ -81,17 +82,20 @@ module Maintenance
 
     def observe_local_klibs(name)
       keys = %w[JAVA_TOOL_OPTIONS MOBI_KLIB_WORK MOBI_KLIB_CACHE MOBI_KLIB_HOME MOBI_KLIB_EVIDENCE MOBI_SWIFT_ARCHIVE_EVIDENCE
-        MOBI_SIM_TEST_STDLIB_EVIDENCE MOBI_SWIFT_EXPORTER_JAR_EVIDENCE MOBI_JVM_IMAGE_EVIDENCE]
+        MOBI_SIM_TEST_STDLIB_EVIDENCE MOBI_SWIFT_EXPORTER_JAR_EVIDENCE MOBI_SWIFT_EXPORTER_JDK_EVIDENCE MOBI_JVM_IMAGE_EVIDENCE]
       prior = @env.slice(*keys)
       @env['MOBI_SWIFT_ARCHIVE_EVIDENCE'] = '1'
       if @resource_jar_agent
         output = File.join(@control, 'ios-klibs', name)
         exporter_output = File.join(@control, 'swift-exporter-jar', name)
         image_output = File.join(File.dirname(@resource_jar_agent), 'jvm-image-' + name)
-        FileUtils.mkdir_p([output, exporter_output, image_output], mode: 0o700)
+        @exporter_jdk_root = File.join(File.dirname(@resource_jar_agent), 'swift-exporter-runtime-jdk')
+        runtime_jdk_output = File.join(@exporter_jdk_root, name)
+        FileUtils.mkdir_p([output, exporter_output, image_output, runtime_jdk_output], mode: 0o700)
         @env.merge!('JAVA_TOOL_OPTIONS' => [prior['JAVA_TOOL_OPTIONS'], "-javaagent:#{@resource_jar_agent}"].compact.join(' '),
           'MOBI_KLIB_WORK' => @work, 'MOBI_KLIB_CACHE' => @cache, 'MOBI_KLIB_HOME' => @env.fetch('HOME'), 'MOBI_KLIB_EVIDENCE' => output,
-          'MOBI_SWIFT_EXPORTER_JAR_EVIDENCE' => exporter_output, 'MOBI_JVM_IMAGE_EVIDENCE' => image_output)
+          'MOBI_SWIFT_EXPORTER_JAR_EVIDENCE' => exporter_output, 'MOBI_JVM_IMAGE_EVIDENCE' => image_output,
+          'MOBI_SWIFT_EXPORTER_JDK_EVIDENCE' => runtime_jdk_output)
         if name == 'ios-test'
           stdlib_output = File.join(@control, 'ios-simulator-stdlib')
           FileUtils.mkdir_p(stdlib_output, mode: 0o700)
@@ -100,12 +104,17 @@ module Maintenance
       end
       java = @env.fetch('JAVA_HOME') if image_output
       image_before = AssessmentJvmSystemImage.sample(java) if image_output
+      runtime_before = AssessmentSwiftExporterRuntimeJdk.sample(java) if runtime_jdk_output
       start_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
       text = yield
       (@klib_command_windows ||= {})[name] = { 'start_ns' => start_ns, 'end_ns' => Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond) }
       if image_output
         (@exporter_image_windows ||= {})[name] = @klib_command_windows.fetch(name).merge('before' => image_before,
           'after' => AssessmentJvmSystemImage.sample(java))
+      end
+      if runtime_jdk_output
+        (@exporter_jdk_windows ||= {})[name] = @klib_command_windows.fetch(name).merge('before' => runtime_before,
+          'after' => AssessmentSwiftExporterRuntimeJdk.sample(java))
       end
       if exporter_output
         (@swift_exporter_jar_windows ||= {})[name] = @klib_command_windows.fetch(name).merge(
@@ -257,12 +266,16 @@ module Maintenance
         end
       end
       write_evidence('compiler-classpaths', classpaths)
-      { 'state' => 'collected', 'compiler_version' => versions.first, 'toolchain_version' => @version,
+      owners = { 'state' => 'collected', 'compiler_version' => versions.first, 'toolchain_version' => @version,
         'effective_settings' => settings, 'effective_settings_sha256' => Maintenance.digest(settings),
         'invocations' => classpaths.fetch('invocations'), 'compiler_classpaths' => classpaths, 'compiler_traces_sha256' => Maintenance.digest(traces),
         'swift_exporter_local_jar' => AssessmentSwiftExporterLocalJar.capture(File.join(@control, 'swift-exporter-jar'), @swift_exporter_jar_windows),
         'selected_plugin_artifacts' => plugins,
         'delegated_graphs' => delegated, 'complete_target_graph' => false }
+      if @native
+        owners[AssessmentSwiftExporterRuntimeJdk::PROOF] = AssessmentSwiftExporterRuntimeJdk.capture(@exporter_jdk_root, @exporter_jdk_windows)
+      end
+      owners
     rescue Failure, KeyError, TypeError, NoMethodError, JSON::ParserError, Errno::ENOENT => error
       { 'state' => 'incomplete', 'gaps' => [error.is_a?(Failure) ? error.message : 'build_input_capture_unavailable'] }
     end
