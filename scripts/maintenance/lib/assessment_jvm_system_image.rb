@@ -1,17 +1,22 @@
 # frozen_string_literal: true
 
 require_relative 'assessment_classpaths'
+require_relative 'assessment_swift_exporter_classpath'
 
 module Maintenance
   module AssessmentJvmSystemImage
     PROOF = 'android_app_jvm_system_image'
     GAP = 'android_app_jvm_system_image_bytes_unproven'
+    EXPORTER_PROOF = 'swift_exporter_jvm_system_image'
+    EXPORTER_GAP = 'swift_exporter_jvm_system_image_bytes_unproven'
+    EXPORTER_COMMANDS = AssessmentLocalKlibs::COMMANDS
+    EXPORTER_TRACE_COMMANDS = EXPORTER_COMMANDS.to_h { |name| [name, 'run'] }.freeze
     MATCHED = 'selected_jrt_samples_match_local_system_image'
     FILES = %w[lib/modules lib/jrt-fs.jar].freeze
     COMMANDS = AssessmentAndroidResourceJar::COMMANDS
     MODULES = %w[android-app android-app_test].freeze
     MEMBER = %r{/modules/[a-z][a-z0-9.]{0,80}/[A-Za-z0-9_$/-]{1,250}\.class}
-    ROW = /\A([1-9]\d{0,19})\t(android-app(?:_test)?)\t([a-f0-9]{64})\t(#{MEMBER})\t([a-f0-9]{64})\t([1-9]\d{0,6})\n\z/
+    ROW = /\A([1-9]\d{0,19})\t(android-app(?:_test)?|swift-export)\t([a-f0-9]{64})\t(#{MEMBER})\t([a-f0-9]{64})\t([1-9]\d{0,6})\n\z/
     SHA = /\A[a-f0-9]{64}\z/
     module_function
 
@@ -58,8 +63,8 @@ module Maintenance
       nil
     end
 
-    def capture(agent, java_home, windows)
-      return {} unless agent && windows&.keys&.sort == COMMANDS.sort
+    def capture(agent, java_home, windows, commands: COMMANDS)
+      return {} unless agent && windows&.keys&.sort == commands.sort
 
       windows = windows.to_h do |name, window|
         rows = events(File.join(File.dirname(agent), 'jvm-image-' + name))
@@ -71,7 +76,7 @@ module Maintenance
       return {} unless members.size.between?(1, 2)
 
       root = File.dirname(agent)
-      log = File.join(root, 'jvm-image-members.log')
+      log = File.join(root, 'jvm-image-members-' + commands.first + '.log')
       argv = [File.join(java_home, 'bin/java'), '-cp', File.join(root, 'reader.jar'), 'mobi.maintenance.MobiJvmSystemImageRead', *members]
       env = { 'PATH' => '/usr/bin:/bin', 'JAVA_HOME' => java_home, 'LANG' => 'C', 'LC_ALL' => 'C' }
       return {} unless Maintenance.run(argv, cwd: root, env: env, log: log, timeout: 10).success?
@@ -100,27 +105,40 @@ module Maintenance
         end
     end
 
-    def derive(capture, traces, version)
-      result = { 'state' => 'incomplete', 'scope' => 'local_jrt_class_sample_per_android_app_debug_compiler_span', 'gaps' => [GAP] }
-      evidence = capture.fetch(PROOF)
+    def derive(capture, traces, version, proof: PROOF)
+      exporter = proof == EXPORTER_PROOF
+      commands = exporter ? EXPORTER_COMMANDS : COMMANDS
+      trace_commands = exporter ? EXPORTER_TRACE_COMMANDS : AssessmentAndroidResourceJar::TRACE_COMMANDS
+      target = exporter ? [AssessmentSwiftExporterClasspath::MODULE, 'jvm'] : %w[android-app android]
+      modules = exporter ? [AssessmentSwiftExporterClasspath::MODULE] : MODULES
+      result = { 'state' => 'incomplete',
+        'scope' => exporter ? 'local_jrt_class_sample_for_swift_exporter_compile_jvm' : 'local_jrt_class_sample_per_android_app_debug_compiler_span',
+        'gaps' => [exporter ? EXPORTER_GAP : GAP] }
+      evidence = capture.fetch(proof)
       image = evidence.fetch('reference_image')
       windows = evidence.fetch('windows')
-      return result unless valid_image?(image) && windows.keys.sort == COMMANDS.sort && windows.values.all? do |window|
+      return result unless valid_image?(image) && windows.keys.sort == commands.sort && windows.values.all? do |window|
         window['before'] == image && window['after'] == image && window.values_at('start_ns', 'end_ns').all?(Integer) &&
           window['start_ns'].positive? && window['start_ns'] < window['end_ns'] && window['events'].is_a?(Array) && window['events'].size <= 2
       end
-      return result unless windows.fetch(COMMANDS.first)['end_ns'] <= windows.fetch(COMMANDS.last)['start_ns']
+      return result unless windows.fetch(commands.first)['end_ns'] <= windows.fetch(commands.last)['start_ns']
       return result unless capture['traces_sha256'] == Maintenance.digest(traces)
 
-      calls = capture.fetch('invocations').select { |call| call.values_at('producer', 'module', 'platform') == %w[kotlin-compilation android-app android] }
-      return result unless calls.size == 2 && calls.map { |call| call['span_id'] }.uniq.size == 2
+      calls = capture.fetch('invocations').select do |call|
+        call['producer'] == 'kotlin-compilation' && call.values_at('module', 'platform') == target
+      end
+      return result unless calls.size == modules.size && calls.map { |call| call['span_id'] }.uniq.size == modules.size
 
       timed_calls = BuildInputs.invocations(traces, compiler_version: version, include_arguments: true, include_timing: true)
       seen = []
       bindings = calls.map do |call|
         candidates = timed_calls.select { |candidate| candidate['span_id'] == call['span_id'] }
-        span = AssessmentAndroidResourceJar.compiler_span(call, candidates, windows)
+        span = AssessmentAndroidResourceJar.compiler_span(call, candidates, windows, trace_commands: trace_commands)
         return result unless span
+        if exporter
+          task = AssessmentSwiftExporterClasspath.compiler_task_span(call, traces)
+          return result unless task && task.values_at('traceId', 'spanId') == span.values_at('trace_id', 'span_id')
+        end
 
         controls = call.fetch('input_controls').select { |control| control['option'] == '-jdk-home' }
         return result unless controls.one? && controls.first['value_sha256'] == image['home_sha256']
@@ -141,7 +159,7 @@ module Maintenance
         seen << event
         span.slice('span_id', 'trace_id', 'command', 'compiler_module').merge('member' => member, 'identity' => id)
       end
-      return result unless bindings.map { |row| row['compiler_module'] }.sort == MODULES.sort && windows.values.sum { |window| window['events'].size } == seen.uniq.size
+      return result unless bindings.map { |row| row['compiler_module'] }.sort == modules.sort && windows.values.sum { |window| window['events'].size } == seen.uniq.size
 
       identity = image.fetch('files').transform_values { |id| id.slice('sha256', 'bytes') }
       result.merge('state' => MATCHED, 'gaps' => [], 'image' => identity, 'bindings' => bindings.sort_by { |row| row['compiler_module'] })

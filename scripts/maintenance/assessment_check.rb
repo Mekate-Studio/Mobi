@@ -81,25 +81,32 @@ module Maintenance
 
     def observe_local_klibs(name)
       keys = %w[JAVA_TOOL_OPTIONS MOBI_KLIB_WORK MOBI_KLIB_CACHE MOBI_KLIB_HOME MOBI_KLIB_EVIDENCE MOBI_SWIFT_ARCHIVE_EVIDENCE
-        MOBI_SIM_TEST_STDLIB_EVIDENCE MOBI_SWIFT_EXPORTER_JAR_EVIDENCE]
+        MOBI_SIM_TEST_STDLIB_EVIDENCE MOBI_SWIFT_EXPORTER_JAR_EVIDENCE MOBI_JVM_IMAGE_EVIDENCE]
       prior = @env.slice(*keys)
       @env['MOBI_SWIFT_ARCHIVE_EVIDENCE'] = '1'
       if @resource_jar_agent
         output = File.join(@control, 'ios-klibs', name)
         exporter_output = File.join(@control, 'swift-exporter-jar', name)
-        FileUtils.mkdir_p([output, exporter_output], mode: 0o700)
+        image_output = File.join(File.dirname(@resource_jar_agent), 'jvm-image-' + name)
+        FileUtils.mkdir_p([output, exporter_output, image_output], mode: 0o700)
         @env.merge!('JAVA_TOOL_OPTIONS' => [prior['JAVA_TOOL_OPTIONS'], "-javaagent:#{@resource_jar_agent}"].compact.join(' '),
           'MOBI_KLIB_WORK' => @work, 'MOBI_KLIB_CACHE' => @cache, 'MOBI_KLIB_HOME' => @env.fetch('HOME'), 'MOBI_KLIB_EVIDENCE' => output,
-          'MOBI_SWIFT_EXPORTER_JAR_EVIDENCE' => exporter_output)
+          'MOBI_SWIFT_EXPORTER_JAR_EVIDENCE' => exporter_output, 'MOBI_JVM_IMAGE_EVIDENCE' => image_output)
         if name == 'ios-test'
           stdlib_output = File.join(@control, 'ios-simulator-stdlib')
           FileUtils.mkdir_p(stdlib_output, mode: 0o700)
           @env['MOBI_SIM_TEST_STDLIB_EVIDENCE'] = stdlib_output
         end
       end
+      java = @env.fetch('JAVA_HOME') if image_output
+      image_before = AssessmentJvmSystemImage.sample(java) if image_output
       start_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
       text = yield
       (@klib_command_windows ||= {})[name] = { 'start_ns' => start_ns, 'end_ns' => Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond) }
+      if image_output
+        (@exporter_image_windows ||= {})[name] = @klib_command_windows.fetch(name).merge('before' => image_before,
+          'after' => AssessmentJvmSystemImage.sample(java))
+      end
       if exporter_output
         (@swift_exporter_jar_windows ||= {})[name] = @klib_command_windows.fetch(name).merge(
           'producer_identity' => AssessmentSwiftExporterLocalJar.fingerprint(@work))
@@ -223,7 +230,10 @@ module Maintenance
       output_snapshots = AssessmentAndroidOutputs.capture(@resource_jar_agent, @sdk_command_windows)
       classpaths['android_output_directory_snapshots'] = output_snapshots if output_snapshots
       if @native
-        classpaths[AssessmentJvmSystemImage::PROOF] = AssessmentJvmSystemImage.capture(@resource_jar_agent, @env.fetch('JAVA_HOME'), @jvm_image_windows)
+        java = @env.fetch('JAVA_HOME')
+        classpaths[AssessmentJvmSystemImage::PROOF] = AssessmentJvmSystemImage.capture(@resource_jar_agent, java, @jvm_image_windows)
+        classpaths[AssessmentJvmSystemImage::EXPORTER_PROOF] = AssessmentJvmSystemImage.capture(@resource_jar_agent, java, @exporter_image_windows,
+          commands: AssessmentJvmSystemImage::EXPORTER_COMMANDS)
       end
       klib_snapshots = AssessmentLocalKlibs.capture(File.join(@control, 'ios-klibs'), @klib_command_windows)
       classpaths['ios_local_klib_snapshots'] = klib_snapshots if klib_snapshots

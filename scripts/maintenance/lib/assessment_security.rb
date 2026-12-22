@@ -39,10 +39,11 @@ module Maintenance
       gaps << 'non_jar_downloaded_artifact_owner_provenance_unassigned' unless provenance.fetch('uninspected_downloaded_artifact_kinds', {}).empty?
       owners = provenance.fetch('owner_inputs', {})
       capture = owners.fetch('compiler_classpaths', {})
-      jvm_image = if capture.key?(AssessmentJvmSystemImage::PROOF)
-                    AssessmentJvmSystemImage.derive(capture, compiler_traces, owners['compiler_version'])
-                  end
-      gaps.concat(jvm_image.fetch('gaps')) if jvm_image
+      jvm_images = [AssessmentJvmSystemImage::PROOF, AssessmentJvmSystemImage::EXPORTER_PROOF].select { |proof| capture.key?(proof) }.to_h do |proof|
+        result = AssessmentJvmSystemImage.derive(capture, compiler_traces, owners['compiler_version'], proof: proof)
+        gaps.concat(result.fetch('gaps'))
+        [proof, result]
+      end
       stdlib = AssessmentSimulatorStdlib.derive(capture, compiler_traces, owners['compiler_version'])
       gaps << AssessmentSimulatorStdlib::GAP unless stdlib['state'] == 'test_link_stdlib_bytes_matched'
       simulator_platforms = AssessmentSimulatorStdlib.derive_platforms(capture, stdlib)
@@ -136,7 +137,7 @@ module Maintenance
           'simulator_test_platform_klibs' => simulator_platforms,
           'byte_bindings' => ownership.slice('state', 'authority', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(ownership)),
           'compiler_classpaths' => classpaths.slice('state', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(classpaths)))
-          .merge(jvm_image ? { AssessmentJvmSystemImage::PROOF => jvm_image } : {}) }
+          .merge(jvm_images) }
     rescue KeyError, TypeError, NoMethodError, URI::InvalidURIError
       raise Failure, 'Malformed assessment security provenance'
     end
