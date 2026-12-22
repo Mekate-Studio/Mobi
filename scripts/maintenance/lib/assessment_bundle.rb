@@ -7,7 +7,7 @@ module Maintenance
   # caches. The same digest manifest travels with local and hosted packets.
   module AssessmentBundle
     MAX_BYTES = 256 * 1024 * 1024
-    RECORDER_DIRECTORIES = %r{\Asteps/(?:baseline|candidate)-toolchain-mobile/(?:android-resource-jar|ios-klibs|ios-simulator-stdlib)\z}
+    RECORDER_DIRECTORIES = %r{\Asteps/(?:baseline|candidate)-toolchain-mobile/(?:android-resource-jar|ios-klibs|ios-simulator-stdlib|swift-exporter-jar)\z}
     module_function
 
     def export(root, directory, qualification, security: {})
@@ -38,8 +38,8 @@ module Maintenance
         relative = 'result.json' if relative == id + '.result.json'
         raise Failure, 'Unsafe qualification bundle path' unless relative.match?(%r{\A(?:steps/(?:baseline|candidate)-toolchain-mobile/[a-zA-Z0-9_.-]+|result\.json|assessment-advisories-(?:baseline|candidate)\.json)\z})
         raise Failure, 'Unsafe qualification bundle source' unless !File.symlink?(source) && File.realpath(source) == source
-        # The recorder scratch trees feed the bound top-level compiler capture.
-        # Export the capture and leave the private recorder contents in the run store.
+        # Recorder scratch trees feed the bound compiler capture and owner inputs.
+        # Export those files and leave the raw recorder contents in the run store.
         next if RECORDER_DIRECTORIES.match?(relative) && File.directory?(source)
 
         raise Failure, 'Unsafe qualification bundle source' unless File.file?(source)

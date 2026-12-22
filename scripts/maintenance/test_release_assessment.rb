@@ -3190,7 +3190,7 @@ module ReleaseAssessmentTest
       evidence = File.join(step, 'evidence.json')
       File.write(capture, '{}')
       File.write(evidence, JSON.generate('compiler-classpaths' => { 'file' => File.basename(capture), 'sha256' => Maintenance.file_sha(capture) }))
-      %w[android-resource-jar ios-klibs ios-simulator-stdlib].each do |name|
+      %w[android-resource-jar ios-klibs ios-simulator-stdlib swift-exporter-jar].each do |name|
         scratch = File.join(step, name)
         FileUtils.mkdir_p(scratch)
         File.write(File.join(scratch, 'raw.json'), 'recorder scratch')
