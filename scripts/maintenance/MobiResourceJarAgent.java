@@ -24,6 +24,9 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
     private static final String JVM_COMPILER = "org/jetbrains/kotlin/cli/jvm/K2JVMCompiler";
     private static final String JVM_COMPILER_SHA = "04835d66773175310f146ca5a9fbd21b9e3ab4130110d261aa2fef0c9472f346";
     private static final ClassDesc JVM_ARGUMENTS = ClassDesc.of("org.jetbrains.kotlin.cli.common.arguments.K2JVMCompilerArguments");
+    private static final String JRT_FILE = "org/jetbrains/kotlin/cli/jvm/modules/CoreJrtVirtualFile";
+    private static final String JRT_FILE_SHA = "2dcad96db6c80a2d029e3e48b7e3e6d3ed549ae7cd1f01555fd8e73a9a01a07b";
+    private static final ClassDesc SYSTEM_IMAGE = ClassDesc.of("mobi.maintenance.MobiJvmSystemImageRead");
     private static final String JARFS = "org/jetbrains/kotlin/cli/jvm/compiler/jarfs/";
     private static final String HANDLER = JARFS + "FastJarHandler";
     private static final String CACHE = JARFS + "FastJarFileSystem$cachedOpenFileHandles$1";
@@ -57,6 +60,11 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
                 code.aload(1).invokevirtual(JVM_ARGUMENTS, "getModuleName", string)
                         .aload(1).invokevirtual(JVM_ARGUMENTS, "getClasspath", string)
                         .invokestatic(READER, "beginCompiler", MethodTypeDesc.ofDescriptor("(Ljava/lang/String;Ljava/lang/String;)V"));
+                code.aload(1).invokevirtual(JVM_ARGUMENTS, "getModuleName", string)
+                        .aload(1).invokevirtual(JVM_ARGUMENTS, "getJdkHome", string)
+                        .aload(1).invokevirtual(JVM_ARGUMENTS, "getNoJdk", MethodTypeDesc.ofDescriptor("()Z"))
+                        .aload(1).invokevirtual(JVM_ARGUMENTS, "getJdkRelease", string)
+                        .invokestatic(SYSTEM_IMAGE, "begin", MethodTypeDesc.ofDescriptor("(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;)V"));
                 code.aload(1).invokestatic(DIRECTORIES, "supply", MethodTypeDesc.ofDescriptor("(Ljava/lang/Object;)Ljava/lang/Object;"))
                         .checkcast(JVM_ARGUMENTS).astore(1);
                 start = code.newLabel();
@@ -69,6 +77,7 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
                 Label handler = code.newLabel();
                 code.labelBinding(end).labelBinding(handler)
                         .invokestatic(DIRECTORIES, "aborted", MethodTypeDesc.ofDescriptor("()V"))
+                        .invokestatic(SYSTEM_IMAGE, "abort", MethodTypeDesc.ofDescriptor("()V"))
                         .invokestatic(READER, "endCompiler", MethodTypeDesc.ofDescriptor("()V")).athrow()
                         .exceptionCatchAll(start, end, handler);
             }
@@ -78,6 +87,7 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
                 if (element instanceof ReturnInstruction) {
 
                     code.dup().invokestatic(DIRECTORIES, "finished", MethodTypeDesc.ofDescriptor("(Ljava/lang/Object;)V"));
+                    code.dup().invokestatic(SYSTEM_IMAGE, "finish", MethodTypeDesc.ofDescriptor("(Ljava/lang/Object;)V"));
                     code.invokestatic(READER, "endCompiler", MethodTypeDesc.ofDescriptor("()V"));
                 }
                 code.with(element);
@@ -88,6 +98,32 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
                         method.methodType().stringValue().startsWith("(Lorg/jetbrains/kotlin/cli/common/arguments/K2JVMCompilerArguments;"),
                 MethodTransform.transformingCode(scoped)));
         return matched[0] == 1 && file.verify(updated).isEmpty() ? updated : null;
+    }
+
+    private static byte[] observeJrtReads(ClassFile file, byte[] bytes) {
+        int[] reads = {0, 0};
+        var observe = MethodTransform.transformingCode((code, element) -> {
+            if (element instanceof InvokeInstruction call && call.opcode() == Opcode.INVOKESTATIC &&
+                    call.owner().asInternalName().equals("java/nio/file/Files")) {
+                if (call.name().equalsString("readAllBytes") && call.type().equalsString("(Ljava/nio/file/Path;)[B")) {
+                    code.aload(0).getfield(ClassDesc.ofInternalName(JRT_FILE), "jdkHomePath", ClassDesc.of("java.lang.String"))
+                            .invokestatic(SYSTEM_IMAGE, "read", MethodTypeDesc.ofDescriptor("(Ljava/nio/file/Path;Ljava/lang/String;)[B"));
+                    reads[0]++;
+                    return;
+                }
+                if (call.name().equalsString("newInputStream") && call.type().equalsString("(Ljava/nio/file/Path;[Ljava/nio/file/OpenOption;)Ljava/io/InputStream;")) {
+                    code.aload(0).getfield(ClassDesc.ofInternalName(JRT_FILE), "jdkHomePath", ClassDesc.of("java.lang.String"))
+                            .invokestatic(SYSTEM_IMAGE, "stream", MethodTypeDesc.ofDescriptor("(Ljava/nio/file/Path;[Ljava/nio/file/OpenOption;Ljava/lang/String;)Ljava/io/InputStream;"));
+                    reads[1]++;
+                    return;
+                }
+            }
+            code.with(element);
+        });
+        byte[] updated = file.transformClass(file.parse(bytes), ClassTransform.transformingMethods(
+                method -> method.methodName().equalsString("contentsToByteArray") && method.methodType().equalsString("()[B") ||
+                        method.methodName().equalsString("getInputStream") && method.methodType().equalsString("()Ljava/io/InputStream;"), observe));
+        return reads[0] == 1 && reads[1] == 1 && file.verify(updated).isEmpty() ? updated : null;
     }
 
     private static byte[] scopeNative(ClassFile file, byte[] bytes, boolean entry) {
@@ -155,20 +191,22 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
                 return null;
             }
         }
+        boolean jrt = JRT_FILE.equals(name) && System.getenv("MOBI_JVM_IMAGE_EVIDENCE") != null;
         boolean cache = CACHE.equals(name);
         boolean compiler = JVM_COMPILER.equals(name);
         boolean nativeMain = NATIVE_MAIN.equals(name);
         boolean nativeArgs = NATIVE_ARGS.equals(name);
-        if ((!compiler && !cache && !nativeMain && !nativeArgs && !HANDLER.equals(name)) || loader == null || previous != null) return null;
+        if ((!jrt && !compiler && !cache && !nativeMain && !nativeArgs && !HANDLER.equals(name)) || loader == null || previous != null) return null;
         if ((nativeMain || nativeArgs) && System.getenv("MOBI_KLIB_EVIDENCE") == null) return null;
         try {
             String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
             String expected = (nativeMain || nativeArgs) ? (nativeMain ? NATIVE_MAIN_SHA : NATIVE_ARGS_SHA)
-                    : (compiler ? JVM_COMPILER_SHA : cache ? CACHE_SHA : HANDLER_SHA);
+                    : (jrt ? JRT_FILE_SHA : compiler ? JVM_COMPILER_SHA : cache ? CACHE_SHA : HANDLER_SHA);
             if (!digest.equals(expected)) return null;
             var file = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(ClassHierarchyResolver.ofResourceParsing(loader).cached()));
             if (nativeMain || nativeArgs) return scopeNative(file, bytes, nativeMain);
             if (compiler) return scopeCompiler(file, bytes);
+            if (jrt) return observeJrtReads(file, bytes);
             int[] rewritten = {0, 0, 0};
             var loaderHooks = MethodTransform.transformingCode((code, element) -> {
                 if (element instanceof InvokeInstruction call) {

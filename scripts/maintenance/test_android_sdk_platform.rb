@@ -295,6 +295,50 @@ module AndroidSDKPlatformTest
     assert(partial['state'] == 'incomplete' && partial['unmatched_span_ids'] == ['2' * 16], 'one SDK read masked a missing overlapping read')
   end
 
+  def compiler_jrt_samples(root)
+    verify = Maintenance::AssessmentJvmSystemImage
+    java = File.realpath(root)
+    home = Digest::SHA256.hexdigest(java)
+    ids = { 'sha256' => '5' * 64, 'bytes' => 80, 'kind' => 'file', 'stat_sha256' => '6' * 64 }
+    image = { 'home_sha256' => home, 'files' => verify::FILES.to_h { |name| [name, ids.dup] } }
+    member = '/modules/java.base/java/lang/Object.class'
+    reference = { 'sha256' => '7' * 64, 'bytes' => 100 }
+    spans = verify::MODULES.each_with_index.map do |mod, index|
+      id = (index + 1).to_s
+      span = BuildInputsTest.span('android-app', 'android').merge('spanId' => id * 16, 'traceId' => '3' * 32,
+        'startTimeUnixNano' => '150', 'endTimeUnixNano' => '175')
+      args = span.fetch('attributes').find { |a| a['key'] == 'compiler-args' }
+      args.dig('value', 'arrayValue', 'values').concat(["-jdk-home=#{java}", "-module-name=#{mod}"].map { |arg| { 'stringValue' => arg } })
+      span
+    end
+    traces = [{ 'source' => 'build/logs/amper_2026-12-18_09-00-00_59-58_test/telemetry/kotlin_cli_traces.jsonl', 'raw_sha256' => 'c' * 64,
+      'payloads' => [{ 'resourceSpans' => [{ 'scopeSpans' => [{ 'spans' => spans }] }] }] }]
+    capture = Maintenance::AssessmentClasspaths.capture(traces, { 'android-app' => { 'settings@android' => {} } }, {}, compiler_version: '2.4.10')
+    events = verify::MODULES.map do |mod|
+      reference.merge('pid' => 59, 'time_ns' => 160, 'compiler_module' => mod, 'home_sha256' => home, 'member' => member)
+    end
+    capture[verify::PROOF] = { 'reference_image' => image, 'references' => { member => reference }, 'windows' => {
+      'android-test' => { 'start_ns' => 100, 'end_ns' => 200, 'before' => image, 'after' => image, 'events' => events },
+      'android-build-debug' => { 'start_ns' => 300, 'end_ns' => 400, 'before' => image, 'after' => image, 'events' => [] }
+    } }
+    proof = verify.derive(capture, traces, '2.4.10')
+    assert(proof['state'] == verify::MATCHED && proof.fetch('bindings').map { |row| row['span_id'] } == ['1' * 16, '2' * 16],
+      'JRT bytes lost the main and test compiler spans')
+
+    [
+      { 'pid' => 60 }, { 'time_ns' => 176 }, { 'home_sha256' => 'a' * 64 },
+      { 'compiler_module' => 'android-app' }, { 'sha256' => 'b' * 64 }, { 'member' => '/modules/java.base/../Object.class' }
+    ].each do |change|
+      altered = Marshal.load(Marshal.dump(capture))
+      altered.dig(verify::PROOF, 'windows', 'android-test', 'events').last.merge!(change)
+      assert(verify.derive(altered, traces, '2.4.10')['gaps'] == [verify::GAP], 'mismatched JRT sample earned credit')
+    end
+    altered = Marshal.load(Marshal.dump(capture))
+    altered.dig(verify::PROOF, 'windows', 'android-test')['after'] = image.merge('files' => {})
+    assert(verify.derive(altered, traces, '2.4.10')['state'] == 'incomplete', 'changed JDK image earned credit')
+    assert(verify.derive(capture, traces + traces, '2.4.10')['state'] == 'incomplete', 'unbound spans earned credit')
+  end
+
   def compiler_binding_refusals(root, body, baseline_stability)
 
     specs = {}
@@ -347,6 +391,7 @@ module AndroidSDKPlatformTest
       root = File.realpath(directory)
       paired_security(root, body)
       compiler_read_controls(root)
+      compiler_jrt_samples(root)
       compiler_binding_refusals(root, body, command_windows(root))
       refs = fixture(root)
       result, requests = verify(root, body)
