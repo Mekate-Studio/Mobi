@@ -231,9 +231,9 @@ module Maintenance
       classpaths['android_output_directory_snapshots'] = output_snapshots if output_snapshots
       if @native
         java = @env.fetch('JAVA_HOME')
-        classpaths[AssessmentJvmSystemImage::PROOF] = AssessmentJvmSystemImage.capture(@resource_jar_agent, java, @jvm_image_windows)
+        classpaths.merge!(AssessmentJvmSystemImage.capture_android(@resource_jar_agent, java, @jvm_image_windows))
         classpaths[AssessmentJvmSystemImage::EXPORTER_PROOF] = AssessmentJvmSystemImage.capture(@resource_jar_agent, java, @exporter_image_windows,
-          commands: AssessmentJvmSystemImage::EXPORTER_COMMANDS)
+          modules: [AssessmentJvmSystemImage::EXPORTER_MODULE], commands: AssessmentJvmSystemImage::EXPORTER_COMMANDS)
       end
       klib_snapshots = AssessmentLocalKlibs.capture(File.join(@control, 'ios-klibs'), @klib_command_windows)
       classpaths['ios_local_klib_snapshots'] = klib_snapshots if klib_snapshots

@@ -303,9 +303,9 @@ module AndroidSDKPlatformTest
     image = { 'home_sha256' => home, 'files' => verify::FILES.to_h { |name| [name, ids.dup] } }
     member = '/modules/java.base/java/lang/Object.class'
     reference = { 'sha256' => '7' * 64, 'bytes' => 100 }
-    spans = verify::MODULES.each_with_index.map do |mod, index|
-      id = (index + 1).to_s
-      span = BuildInputsTest.span('android-app', 'android').merge('spanId' => id * 16, 'traceId' => '3' * 32,
+    spans = verify::ANDROID_MODULES.each_with_index.map do |mod, index|
+      id = format('%016x', index + 1)
+      span = BuildInputsTest.span(mod.delete_suffix('_test'), 'android').merge('spanId' => id, 'traceId' => '3' * 32,
         'startTimeUnixNano' => '150', 'endTimeUnixNano' => '175')
       args = span.fetch('attributes').find { |a| a['key'] == 'compiler-args' }
       args.dig('value', 'arrayValue', 'values').concat(["-jdk-home=#{java}", "-module-name=#{mod}"].map { |arg| { 'stringValue' => arg } })
@@ -313,17 +313,38 @@ module AndroidSDKPlatformTest
     end
     traces = [{ 'source' => 'build/logs/amper_2026-12-18_09-00-00_59-58_test/telemetry/kotlin_cli_traces.jsonl', 'raw_sha256' => 'c' * 64,
       'payloads' => [{ 'resourceSpans' => [{ 'scopeSpans' => [{ 'spans' => spans }] }] }] }]
-    capture = Maintenance::AssessmentClasspaths.capture(traces, { 'android-app' => { 'settings@android' => {} } }, {}, compiler_version: '2.4.10')
-    events = verify::MODULES.map do |mod|
-      reference.merge('pid' => 59, 'time_ns' => 160, 'compiler_module' => mod, 'home_sha256' => home, 'member' => member)
+    settings = verify::ANDROID_MODULES.map { |mod| mod.delete_suffix('_test') }.uniq.to_h { |mod| [mod, { 'settings@android' => {} }] }
+    capture = Maintenance::AssessmentClasspaths.capture(traces, settings, {}, compiler_version: '2.4.10')
+    { verify::PROOF => verify::MODULES, verify::SHARED_PROOF => verify::SHARED_MODULES }.each do |proof, modules|
+      events = modules.map do |mod|
+        reference.merge('pid' => 59, 'time_ns' => 160, 'compiler_module' => mod, 'home_sha256' => home, 'member' => member)
+      end
+      capture[proof] = { 'reference_image' => image, 'references' => { member => reference }, 'windows' => {
+        'android-test' => { 'start_ns' => 100, 'end_ns' => 200, 'before' => image, 'after' => image, 'events' => events },
+        'android-build-debug' => { 'start_ns' => 300, 'end_ns' => 400, 'before' => image, 'after' => image, 'events' => [] }
+      } }
+      matched = verify.derive(capture, traces, '2.4.10', proof: proof)
+      assert(matched['state'] == verify::MATCHED && matched.fetch('bindings').map { |row| row['compiler_module'] } == modules.sort,
+        'JRT bytes lost a main or test compiler span')
     end
-    capture[verify::PROOF] = { 'reference_image' => image, 'references' => { member => reference }, 'windows' => {
-      'android-test' => { 'start_ns' => 100, 'end_ns' => 200, 'before' => image, 'after' => image, 'events' => events },
-      'android-build-debug' => { 'start_ns' => 300, 'end_ns' => 400, 'before' => image, 'after' => image, 'events' => [] }
-    } }
-    proof = verify.derive(capture, traces, '2.4.10')
-    assert(proof['state'] == verify::MATCHED && proof.fetch('bindings').map { |row| row['span_id'] } == ['1' * 16, '2' * 16],
-      'JRT bytes lost the main and test compiler spans')
+
+    Dir.mktmpdir('shared-jrt-', root) do |events_dir|
+      verify::ANDROID_MODULES.each_with_index do |mod, sequence|
+        line = [160, mod, home, member, reference.fetch('sha256'), reference.fetch('bytes')].join("\t") + "\n"
+        File.binwrite(File.join(events_dir, "compiler-59-#{sequence}.tsv"), line)
+      end
+      assert(verify.events(events_dir, limit: 11).size == 11, 'JRT records from a shared compiler process were lost')
+      FileUtils.cp(File.join(events_dir, 'compiler-59-0.tsv'), File.join(events_dir, 'compiler-59-11.tsv'))
+      assert(!verify.events(events_dir, limit: 11), 'overflowing JRT records earned credit')
+    end
+
+    [->(events) { events.pop }, ->(events) { events[-1] = events.first }, ->(events) { events.last['sha256'] = 'f' * 64 }].each do |change|
+      altered = Marshal.load(Marshal.dump(capture))
+      change.call(altered.dig(verify::SHARED_PROOF, 'windows', 'android-test', 'events'))
+      assert(verify.derive(altered, traces, '2.4.10', proof: verify::SHARED_PROOF)['gaps'] == [verify::SHARED_GAP],
+        'missing, repeated, or changed shared JRT reads earned credit')
+      assert(verify.derive(altered, traces, '2.4.10')['state'] == verify::MATCHED, 'shared proof invalidated the app read')
+    end
 
     [
       { 'pid' => 60 }, { 'time_ns' => 176 }, { 'home_sha256' => 'a' * 64 },

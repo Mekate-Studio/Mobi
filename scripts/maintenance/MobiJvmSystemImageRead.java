@@ -8,12 +8,17 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.HexFormat;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class MobiJvmSystemImageRead {
     private static final String OUTPUT = System.getenv("MOBI_JVM_IMAGE_EVIDENCE");
     private static final ThreadLocal<Scope> SCOPE = new ThreadLocal<>();
     private static final AtomicInteger SEQUENCE = new AtomicInteger();
+    private static final int MAX_ANDROID_SAMPLES = 11;
+    private static final Set<String> MODULES = Set.of("android-app", "android-app_test", "swift-export",
+            "shared-core", "shared-core_test", "shared-di", "shared-di_test", "shared-feature-home", "shared-feature-home_test",
+            "shared-feature-nearby-vehicle-map", "shared-feature-nearby-vehicle-map_test", "shared-ui-home");
     private static final String MEMBER = "/modules/[a-z][a-z0-9.]{0,80}/[A-Za-z0-9_$/-]{1,250}\\.class";
 
     private static final class Scope {
@@ -32,8 +37,7 @@ public final class MobiJvmSystemImageRead {
         SCOPE.remove();
         // An older API release can select ct.sym instead of the runtime image.
         boolean runtimeRelease = jdkRelease == null || jdkRelease.equals(Integer.toString(Runtime.version().feature()));
-        if (OUTPUT != null && !noJdk && runtimeRelease && home != null &&
-                ("android-app".equals(module) || "android-app_test".equals(module) || "swift-export".equals(module))) {
+        if (OUTPUT != null && !noJdk && runtimeRelease && home != null && module != null && MODULES.contains(module)) {
             SCOPE.set(new Scope(module, home));
         }
     }
@@ -78,7 +82,8 @@ public final class MobiJvmSystemImageRead {
         SCOPE.remove();
         if (scope == null || scope.sample == null || !(exitCode instanceof Enum<?> code) || !"OK".equals(code.name())) return;
         int sequence = SEQUENCE.getAndIncrement();
-        if (sequence > 8) return;
+        // Keep one extra record so the collector can distinguish overflow from an exact fit.
+        if (sequence > MAX_ANDROID_SAMPLES) return;
         Instant now = Instant.now();
         long nanos = now.getEpochSecond() * 1_000_000_000L + now.getNano();
         String row = nanos + "\t" + scope.module + "\t" +
@@ -95,9 +100,9 @@ public final class MobiJvmSystemImageRead {
         SCOPE.remove();
     }
 
-    // Read one bounded reference entry with the selected JDK's own JRT provider.
+    // Read the bounded reference entries with the selected JDK's own JRT provider.
     public static void main(String[] args) throws IOException {
-        if (args.length == 0 || args.length > 2) throw new IllegalArgumentException("Expected one or two JRT members");
+        if (args.length == 0 || args.length > MAX_ANDROID_SAMPLES) throw new IllegalArgumentException("JRT member count out of bounds");
         var jrt = FileSystems.getFileSystem(java.net.URI.create("jrt:/"));
         for (String member : args) {
             if (!member.matches(MEMBER)) throw new IllegalArgumentException("Invalid JRT member");
