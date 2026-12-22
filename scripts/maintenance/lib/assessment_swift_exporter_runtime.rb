@@ -87,7 +87,11 @@ module Maintenance
             paths.first == LOCAL_JAR && paths.uniq == paths && producer['output-files'] == [LOCAL_JAR]
           raise Failure, 'swift_exporter_runtime_classpath_unbound'
         end
+        executable = fields['java-executable']
+        executable_sha = Digest::SHA256.hexdigest(executable) if executable.is_a?(String) &&
+          executable.match?(%r{\A/[^\x00\r\n]+/bin/java\z}) && (executable.split('/') & %w[. ..]).empty?
         { 'trace_id' => trace, 'task_span' => task.fetch('spanId'), 'java_exec_span' => launcher.fetch('spanId'),
+          'java_executable_sha256' => executable_sha, 'java_version' => fields['java-version'],
           'local_jar_producer_span' => jar.fetch('spanId'), 'local_jar_producer_status' => producer.fetch('status'),
           'source' => launcher.fetch('source'), 'launch_start_ns' => span_time(launcher, 'startTimeUnixNano'),
           'launch_end_ns' => span_time(launcher, 'endTimeUnixNano'), 'producer_end_ns' => span_time(jar, 'endTimeUnixNano'),

@@ -10,7 +10,7 @@ require_relative 'assessment_classpaths'
 require_relative 'assessment_jvm_system_image'
 require_relative 'assessment_compiler_libraries'
 require_relative 'assessment_swift_exporter_classpath'
-require_relative 'assessment_swift_exporter_runtime'
+require_relative 'assessment_swift_exporter_runtime_jdk'
 require_relative 'assessment_android_app_ownership'
 require_relative 'assessment_android_transform'
 require_relative 'assessment_simulator_stdlib'
@@ -44,6 +44,11 @@ module Maintenance
         result = AssessmentJvmSystemImage.derive(capture, compiler_traces, owners['compiler_version'], proof: proof)
         gaps.concat(result.fetch('gaps'))
         [proof, result]
+      end
+      if owners.key?(AssessmentSwiftExporterRuntimeJdk::PROOF)
+        runtime_jdk = AssessmentSwiftExporterRuntimeJdk.derive(compiler_traces, owners)
+        gaps.concat(runtime_jdk.fetch('gaps'))
+        jvm_images[AssessmentSwiftExporterRuntimeJdk::PROOF] = runtime_jdk
       end
       stdlib = AssessmentSimulatorStdlib.derive(capture, compiler_traces, owners['compiler_version'])
       gaps << AssessmentSimulatorStdlib::GAP unless stdlib['state'] == 'test_link_stdlib_bytes_matched'
