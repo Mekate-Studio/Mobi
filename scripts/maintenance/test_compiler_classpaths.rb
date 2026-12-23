@@ -904,8 +904,9 @@ module CompilerClasspathsTest
         dependency = File.join(derived, proof::ARCHIVE::DEPENDENCY_INFO)
         argv = [clang, '-target', 'arm64-apple-ios26.0-simulator', '-dynamiclib', '-lMobiNative',
           '-Xlinker', '-dependency_info', '-Xlinker', dependency, '-o', product, '-v']
+        sdk_suffix = '/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk'
         child = [ld, '-arch', 'arm64', '-platform_version', 'ios-simulator', '26.0', '27.3', '-dylib',
-          '-lMobiNative', '-dependency_info', dependency, '-o', product]
+          '-lMobiNative', '-dependency_info', dependency, '-syslibroot', developer + sdk_suffix, '-lSystem', '-lc++', '-o', product]
         log = "Ld #{product} normal (in target 'app' from project 'module')\n    cd #{Shellwords.escape(work)}\n    #{Shellwords.join(argv)}\n"
         verbose = log + "Apple clang version fixture\n #{Shellwords.join(child)}\n\n"
         selection = proof.selection(log, work, command, developer)
@@ -925,6 +926,9 @@ module CompilerClasspathsTest
           'archive_link_receipt_sha256' => Maintenance.digest(receipt) }
         actual = linker.selection(verbose, work, command, developer, selection)
         assert(actual && actual['linker_argv_sha256'] == Maintenance.digest(child))
+        assert(actual.values_at('libsystem_sysroot', 'libcpp_sysroot') == ['{developer}' + sdk_suffix] * 2)
+        ambiguous = linker.selection(verbose.sub('-lc++', '-lc++ -lc++'), work, command, developer, selection)
+        assert(ambiguous['libsystem_sysroot'] == '{developer}' + sdk_suffix && !ambiguous.key?('libcpp_sysroot'))
         assert(linker.selection(log, work, command, developer, selection).nil?)
         assert(linker.selection(log + " #{Shellwords.join(child)}\n" * 2, work, command, developer, selection).nil?)
         assert(linker.selection(log + " #{Shellwords.join(child).sub('ios-simulator', 'ios')}\n", work, command, developer, selection).nil?)
@@ -965,74 +969,90 @@ module CompilerClasspathsTest
     end
   end
 
-  test('iOS libSystem provenance binds the recorded SDK stub alias and canonical bytes to the app link') do
-    proof = Maintenance::AssessmentIosLibSystemStub
-    driver = Maintenance::AssessmentIosAppLinkDriver
-    linker = Maintenance::AssessmentIosAppLinker
-    Dir.mktmpdir do |root|
-      root = File.realpath(root)
-      work = File.join(root, 'work')
-      developer = File.join(root, 'Developer')
-      real_sdk = File.join(developer, proof::SDK_ROOT, 'iPhoneSimulator.sdk')
-      sdk = real_sdk.sub(/iPhoneSimulator\.sdk\z/, 'iPhoneSimulator27.3.sdk')
-      file = File.join(real_sdk, proof::REAL_STUB)
-      FileUtils.mkdir_p(File.dirname(file))
-      File.symlink(File.basename(real_sdk), sdk)
-      alias_path = File.join(sdk, proof::STUB)
-      File.binwrite(file, "SDK stub\n")
-      File.symlink(File.basename(file), alias_path)
-      sample = proof.snapshot(developer, sdk)
-      identity = { 'sha256' => Maintenance.file_sha(file), 'bytes' => File.size(file) }
-      assert(sample.fetch('identity') == identity && sample['resolved_path'].end_with?('/libSystem.B.tbd'))
+  Maintenance::AssessmentIosSdkStub::LIBRARIES.each do |library, (stub, resolved_stub)|
+    test("iOS #{library} provenance binds the SDK dependency and resolved bytes to the app link") do
+      proof = Maintenance::AssessmentIosSdkStub
+      proof_key = proof.proof(library)
+      gap = "#{proof_key}_bytes_unproven"
+      driver = Maintenance::AssessmentIosAppLinkDriver
+      linker = Maintenance::AssessmentIosAppLinker
+      Dir.mktmpdir do |root|
+        root = File.realpath(root)
+        work = File.join(root, 'work')
+        developer = File.join(root, 'Developer')
+        real_sdk = File.join(developer, proof::SDK_ROOT, 'iPhoneSimulator.sdk')
+        sdk = real_sdk.sub(/iPhoneSimulator\.sdk\z/, 'iPhoneSimulator27.3.sdk')
+        file = File.join(real_sdk, resolved_stub)
+        FileUtils.mkdir_p(File.dirname(file))
+        File.symlink(File.basename(real_sdk), sdk)
+        alias_path = File.join(sdk, stub)
+        File.binwrite(file, "SDK stub\n")
+        File.symlink(File.basename(file), alias_path)
+        sample = proof.snapshots(developer, sdk)[library]
+        identity = { 'sha256' => Maintenance.file_sha(file), 'bytes' => File.size(file) }
+        assert(sample.fetch('identity') == identity && sample['resolved_path'].end_with?('/' + resolved_stub))
 
-      archives = {}
-      driver_windows = {}
-      linker_windows = {}
-      bindings = []
-      windows = driver::COMMANDS.zip(%w[built reused]).each_with_index.to_h do |(command, mode), index|
-        derived = File.join(work, proof::ARCHIVE::DERIVED.fetch(command))
-        product = File.join(derived, driver::PRODUCT)
-        dep = File.join(derived, proof::ARCHIVE::DEPENDENCY_INFO)
-        FileUtils.mkdir_p(File.dirname(dep))
-        bytes = "\0@(#)PROGRAM:ld fixture\0\x10#{alias_path}\0\x40#{product}\0"
-        File.binwrite(dep, bytes)
-        start = 10 + 50 * index
-        digest = Maintenance.file_sha(dep)
-        archive = { 'state' => 'app_linked_archive_bytes_matched', 'linked_product_path' => '{work}' + product.delete_prefix(work),
-          'linker_dependency_sha256' => digest, 'linked_at_ns' => start + 5 }
-        archives[command] = archive
-        driver_windows[command] = { 'start_ns' => start, 'end_ns' => start + 10 }
-        linker_windows[command] = { 'log_sha256' => Digest::SHA256.hexdigest(command) }
-        input = proof.dependency(work, command, developer, sdk, archive)
-        assert(input == { 'path' => sample['input_alias'], 'linker_dependency_sha256' => digest })
-        File.binwrite(dep, bytes.sub(alias_path, File.join(root, 'different', 'libSystem.tbd')))
-        assert(proof.dependency(work, command, developer, sdk, archive).nil?)
-        bindings << { 'command' => command, 'archive_mode' => mode, 'linker_dependency_sha256' => digest,
-          'selection' => { 'libsystem_sysroot' => sample.fetch('sysroot') } }
-        [command, { 'before' => sample.merge('observed_at_ns' => start - 1), 'after' => sample.merge('observed_at_ns' => start + 11),
-          'dependency_input' => input, 'linker_observation_sha256' => Maintenance.digest(linker_windows.fetch(command)) }]
-      end
-      capture = { proof::PROOF => windows, 'swift_export_archive_links' => archives, driver::PROOF => driver_windows, linker::PROOF => linker_windows }
-      links = { 'state' => linker::MATCHED, 'kotlin' => '2.5.0', 'bindings' => bindings }
-      result = proof.derive(capture, links)
-      assert(result['state'] == proof::MATCHED && result.dig('stub', 'identity') == identity && result.fetch('bindings').size == 2)
+        sibling, (sibling_stub, _) = proof::LIBRARIES.find { |name, _| name != library }
+        sibling_path = File.join(sdk, sibling_stub)
+        archives = {}
+        driver_windows = {}
+        linker_windows = {}
+        bindings = []
+        windows = driver::COMMANDS.zip(%w[built reused]).each_with_index.to_h do |(command, mode), index|
+          derived = File.join(work, proof::ARCHIVE::DERIVED.fetch(command))
+          product = File.join(derived, driver::PRODUCT)
+          dep = File.join(derived, proof::ARCHIVE::DEPENDENCY_INFO)
+          FileUtils.mkdir_p(File.dirname(dep))
+          bytes = "\0@(#)PROGRAM:ld fixture\0\x10#{alias_path}\0\x10#{sibling_path}\0\x40#{product}\0"
+          File.binwrite(dep, bytes)
+          start = 10 + 50 * index
+          digest = Maintenance.file_sha(dep)
+          archive = { 'state' => 'app_linked_archive_bytes_matched', 'linked_product_path' => '{work}' + product.delete_prefix(work),
+            'linker_dependency_sha256' => digest, 'linked_at_ns' => start + 5 }
+          archives[command] = archive
+          driver_windows[command] = { 'start_ns' => start, 'end_ns' => start + 10 }
+          linker_windows[command] = { 'log_sha256' => Digest::SHA256.hexdigest(command) }
+          dependencies = proof.dependencies(work, command, developer, sdk, archive)
+          input = dependencies.fetch(library)
+          assert(dependencies.dig(sibling, 'path') == proof.token(developer, sibling_path))
+          assert(input == { 'path' => sample['input_alias'], 'linker_dependency_sha256' => digest })
+          File.binwrite(dep, bytes.sub(alias_path, File.join(root, 'different', File.basename(stub))))
+          assert(proof.dependencies(work, command, developer, sdk, archive).empty?)
+          updated = archive.merge('linker_dependency_sha256' => Maintenance.file_sha(dep))
+          updated_dependencies = proof.dependencies(work, command, developer, sdk, updated)
+          assert(updated_dependencies[library].nil? && updated_dependencies.dig(sibling, 'path') == proof.token(developer, sibling_path))
+          bindings << { 'command' => command, 'archive_mode' => mode, 'linker_dependency_sha256' => digest,
+            'selection' => { "#{library}_sysroot" => sample.fetch('sysroot') } }
+          [command, { 'before' => sample.merge('observed_at_ns' => start - 1), 'after' => sample.merge('observed_at_ns' => start + 11),
+            'dependency_input' => input, 'linker_observation_sha256' => Maintenance.digest(linker_windows.fetch(command)) }]
+        end
+        capture = { proof_key => windows, 'swift_export_archive_links' => archives, driver::PROOF => driver_windows, linker::PROOF => linker_windows }
+        links = { 'state' => linker::MATCHED, 'kotlin' => '2.5.0', 'bindings' => bindings }
+        result = proof.derive(capture, links, library)
+        assert(result['state'] == "#{proof_key}_bytes_matched" && result.dig('stub', 'identity') == identity && result.fetch('bindings').size == 2)
 
-      [
-        ->(window) { window.delete('before') },
-        ->(window) { window['after']['identity'] = identity.merge('sha256' => '0' * 64) },
-        ->(window) { window['dependency_input']['path'] = '{developer}/another/libSystem.tbd' },
-        ->(window) { window['dependency_input']['linker_dependency_sha256'] = '0' * 64 },
-        ->(window) { window['linker_observation_sha256'] = '0' * 64 }
-      ].each do |change|
-        altered = Marshal.load(Marshal.dump(capture))
-        change.call(altered.dig(proof::PROOF, 'ios-build-debug'))
-        assert(proof.derive(altered, links)['gaps'] == [proof::GAP])
+        [
+          ->(window) { window.delete('before') },
+          ->(window) { window['after']['identity'] = identity.merge('sha256' => '0' * 64) },
+          ->(window) { window['dependency_input']['path'] = "{developer}/another/#{File.basename(stub)}" },
+          ->(window) { window['dependency_input']['linker_dependency_sha256'] = '0' * 64 },
+          ->(window) { window['linker_observation_sha256'] = '0' * 64 }
+        ].each do |change|
+          altered = Marshal.load(Marshal.dump(capture))
+          change.call(altered.dig(proof_key, 'ios-build-debug'))
+          assert(proof.derive(altered, links, library)['gaps'] == [gap])
+        end
+        altered_links = Marshal.load(Marshal.dump(links))
+        altered_links.fetch('bindings').last.fetch('selection').delete("#{library}_sysroot")
+        assert(proof.derive(capture, altered_links, library)['gaps'] == [gap])
+
+        File.unlink(alias_path)
+        File.symlink(File.join(root, 'other.tbd'), alias_path)
+        File.binwrite(File.join(root, 'other.tbd'), 'different')
+        assert(proof.snapshots(developer, sdk)[library].nil?)
       end
-      File.unlink(alias_path)
-      File.symlink(File.join(root, 'other.tbd'), alias_path)
-      File.binwrite(File.join(root, 'other.tbd'), 'different')
-      assert(proof.snapshot(developer, sdk).nil?)
     end
+
   end
 
   if $PROGRAM_NAME == __FILE__
