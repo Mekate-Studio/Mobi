@@ -7,6 +7,7 @@ require_relative 'lib/assessment_ownership'
 require_relative 'lib/assessment_classpaths'
 require_relative 'lib/assessment_jvm_system_image'
 require_relative 'lib/assessment_jvm_compiler_jar'
+require_relative 'lib/assessment_native_compiler_jar'
 require_relative 'lib/assessment_swift_exporter_runtime_jdk'
 require_relative 'lib/assessment_simulator_stdlib'
 require_relative 'lib/assessment_provider_trace'
@@ -83,18 +84,20 @@ module Maintenance
 
     def observe_local_klibs(name)
       keys = %w[JAVA_TOOL_OPTIONS MOBI_KLIB_WORK MOBI_KLIB_CACHE MOBI_KLIB_HOME MOBI_KLIB_EVIDENCE MOBI_SWIFT_ARCHIVE_EVIDENCE
-        MOBI_SIM_TEST_STDLIB_EVIDENCE MOBI_SWIFT_EXPORTER_JAR_EVIDENCE MOBI_SWIFT_EXPORTER_JDK_EVIDENCE MOBI_JVM_IMAGE_EVIDENCE]
+        MOBI_NATIVE_COMPILER_JAR_EVIDENCE MOBI_SIM_TEST_STDLIB_EVIDENCE MOBI_SWIFT_EXPORTER_JAR_EVIDENCE MOBI_SWIFT_EXPORTER_JDK_EVIDENCE MOBI_JVM_IMAGE_EVIDENCE]
       prior = @env.slice(*keys)
       @env['MOBI_SWIFT_ARCHIVE_EVIDENCE'] = '1'
       if @resource_jar_agent
         output = File.join(@control, 'ios-klibs', name)
+        native_compiler_output = File.join(@control, 'ios-native-compiler-jar', name)
         exporter_output = File.join(@control, 'swift-exporter-jar', name)
         image_output = File.join(File.dirname(@resource_jar_agent), 'jvm-image-' + name)
         @exporter_jdk_root = File.join(File.dirname(@resource_jar_agent), 'swift-exporter-runtime-jdk')
         runtime_jdk_output = File.join(@exporter_jdk_root, name)
-        FileUtils.mkdir_p([output, exporter_output, image_output, runtime_jdk_output], mode: 0o700)
+        FileUtils.mkdir_p([output, native_compiler_output, exporter_output, image_output, runtime_jdk_output], mode: 0o700)
         @env.merge!('JAVA_TOOL_OPTIONS' => [prior['JAVA_TOOL_OPTIONS'], "-javaagent:#{@resource_jar_agent}"].compact.join(' '),
           'MOBI_KLIB_WORK' => @work, 'MOBI_KLIB_CACHE' => @cache, 'MOBI_KLIB_HOME' => @env.fetch('HOME'), 'MOBI_KLIB_EVIDENCE' => output,
+          'MOBI_NATIVE_COMPILER_JAR_EVIDENCE' => native_compiler_output,
           'MOBI_SWIFT_EXPORTER_JAR_EVIDENCE' => exporter_output, 'MOBI_JVM_IMAGE_EVIDENCE' => image_output,
           'MOBI_SWIFT_EXPORTER_JDK_EVIDENCE' => runtime_jdk_output)
         if name == 'ios-test'
@@ -243,6 +246,8 @@ module Maintenance
         java = @env.fetch('JAVA_HOME')
         classpaths.merge!(AssessmentJvmSystemImage.capture_android(@resource_jar_agent, java, @jvm_image_windows))
         classpaths[AssessmentJvmCompilerJar::CAPTURE] = true
+        classpaths[AssessmentNativeCompilerJar::PROOF] = AssessmentNativeCompilerJar.capture(
+          File.join(@control, 'ios-native-compiler-jar'), @klib_command_windows)
         classpaths[AssessmentJvmSystemImage::EXPORTER_PROOF] = AssessmentJvmSystemImage.capture(@resource_jar_agent, java, @exporter_image_windows,
           modules: [AssessmentJvmSystemImage::EXPORTER_MODULE], commands: AssessmentJvmSystemImage::EXPORTER_COMMANDS)
       end

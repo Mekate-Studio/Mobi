@@ -22,7 +22,7 @@ import java.util.HexFormat;
 
 public final class MobiResourceJarAgent implements ClassFileTransformer {
     private static final String JVM_COMPILER = "org/jetbrains/kotlin/cli/jvm/K2JVMCompiler";
-    private static final String JVM_COMPILER_SHA = MobiJvmCompilerJarRead.CLASS_SHA256;
+    private static final String JVM_COMPILER_SHA = MobiCompilerJarRead.JVM_CLASS_SHA256;
     private static final ClassDesc JVM_ARGUMENTS = ClassDesc.of("org.jetbrains.kotlin.cli.common.arguments.K2JVMCompilerArguments");
     private static final String JRT_FILE = "org/jetbrains/kotlin/cli/jvm/modules/CoreJrtVirtualFile";
     private static final String JRT_FILE_SHA = "2dcad96db6c80a2d029e3e48b7e3e6d3ed549ae7cd1f01555fd8e73a9a01a07b";
@@ -39,7 +39,7 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
 
     // Identical class bodies in the reviewed Kotlin/Native RC and stable distributions.
     private static final String NATIVE_MAIN = "org/jetbrains/kotlin/cli/bc/K2NativeKt";
-    private static final String NATIVE_MAIN_SHA = "95585c61b79ee2c4858dcc5c014ad05af6731335a8d9d9fa65b26e0e10a6912d";
+    private static final String NATIVE_MAIN_SHA = MobiCompilerJarRead.NATIVE_CLASS_SHA256;
     private static final String NATIVE_ARGS = "org/jetbrains/kotlin/cli/common/arguments/PreprocessCommandLineArgumentsKt";
     private static final String NATIVE_ARGS_SHA = "53108fb5d976214081aee6f66e00056d6727185b56d6382f26023c5d49ef9434";
     private static final ClassDesc KLIBS = ClassDesc.of("mobi.maintenance.MobiLocalKlibRead");
@@ -136,7 +136,8 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
             public void atStart(CodeBuilder code) {
                 matched[0]++;
                 if (entry) {
-                    code.invokestatic(KLIBS, "begin", MethodTypeDesc.ofDescriptor("()V"));
+                    code.ldc(ClassDesc.ofInternalName(NATIVE_MAIN))
+                            .invokestatic(KLIBS, "begin", MethodTypeDesc.ofDescriptor("(Ljava/lang/Class;)V"));
                     start = code.newLabel();
                     code.labelBinding(start);
                 }
@@ -205,10 +206,18 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
                     : (jrt ? JRT_FILE_SHA : compiler ? JVM_COMPILER_SHA : cache ? CACHE_SHA : HANDLER_SHA);
             if (!digest.equals(expected)) return null;
             var file = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(ClassHierarchyResolver.ofResourceParsing(loader).cached()));
-            if (nativeMain || nativeArgs) return scopeNative(file, bytes, nativeMain);
+            if (nativeMain || nativeArgs) {
+                byte[] scoped = scopeNative(file, bytes, nativeMain);
+                if (scoped != null && nativeMain && System.getenv("MOBI_NATIVE_COMPILER_JAR_EVIDENCE") != null) {
+                    MobiCompilerJarRead.defined(MobiCompilerJarRead.Compiler.NATIVE, loader, origin);
+                }
+                return scoped;
+            }
             if (compiler) {
                 byte[] scoped = scopeCompiler(file, bytes);
-                if (scoped != null) MobiJvmCompilerJarRead.defined(loader, origin);
+                if (scoped != null && System.getenv("MOBI_JVM_IMAGE_EVIDENCE") != null) {
+                    MobiCompilerJarRead.defined(MobiCompilerJarRead.Compiler.JVM, loader, origin);
+                }
                 return scoped;
             }
             if (jrt) return observeJrtReads(file, bytes);

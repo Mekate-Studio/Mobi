@@ -30,7 +30,8 @@ public final class MobiLocalKlibRead {
 
     private MobiLocalKlibRead() {}
 
-    public static void begin() {
+    public static void begin(Class<?> compiler) {
+        MobiNativeCompilerJarRead.begin(compiler);
         if (System.getenv("MOBI_KLIB_EVIDENCE") != null) ACTIVE.set(new Session(null, null, null, 0, Map.of(), Map.of()));
     }
 
@@ -105,6 +106,7 @@ public final class MobiLocalKlibRead {
     }
 
     public static List<String> supply(List<String> arguments) {
+        MobiNativeCompilerJarRead.arguments(arguments);
         MobiSimulatorStdlibRead.begin(arguments);
         Session active = ACTIVE.get();
         if (active == null || active.directory() != null || arguments.size() > 512 ||
@@ -169,6 +171,7 @@ public final class MobiLocalKlibRead {
     }
 
     public static void finished() {
+        MobiNativeCompilerJarRead.finished();
         MobiSimulatorStdlibRead.finished();
         Session session = ACTIVE.get();
         ACTIVE.remove();
@@ -196,6 +199,7 @@ public final class MobiLocalKlibRead {
     }
 
     public static void aborted() {
+        MobiNativeCompilerJarRead.aborted();
         MobiSimulatorStdlibRead.aborted();
         Session session = ACTIVE.get();
         ACTIVE.remove();

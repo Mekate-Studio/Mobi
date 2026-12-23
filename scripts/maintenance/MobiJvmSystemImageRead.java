@@ -25,7 +25,7 @@ public final class MobiJvmSystemImageRead {
         final String module;
         final String home;
         final Class<?> compiler;
-        final String jar;
+        final MobiCompilerJarRead.Jar jar;
         boolean sampled;
         String sample;
 
@@ -33,7 +33,7 @@ public final class MobiJvmSystemImageRead {
             this.module = module;
             this.home = home;
             this.compiler = compiler;
-            this.jar = MobiJvmCompilerJarRead.observe(compiler);
+            this.jar = MobiCompilerJarRead.observe(MobiCompilerJarRead.Compiler.JVM, compiler);
         }
     }
 
@@ -90,7 +90,8 @@ public final class MobiJvmSystemImageRead {
         if (sequence > MAX_ANDROID_SAMPLES) return;
         Instant now = Instant.now();
         long nanos = now.getEpochSecond() * 1_000_000_000L + now.getNano();
-        String jar = scope.jar != null && scope.jar.equals(MobiJvmCompilerJarRead.observe(scope.compiler)) ? "\t" + scope.jar : "";
+        String jar = scope.jar != null && scope.jar.equals(MobiCompilerJarRead.observe(MobiCompilerJarRead.Compiler.JVM, scope.compiler))
+                ? "\t" + scope.jar.fields() : "";
         String row = nanos + "\t" + scope.module + "\t" +
                 sha(scope.home.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + "\t" + scope.sample + jar + "\n";
         try {

@@ -11,35 +11,52 @@ import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.jar.JarFile;
 
-public final class MobiJvmCompilerJarRead {
-    static final String CLASS_SHA256 = "04835d66773175310f146ca5a9fbd21b9e3ab4130110d261aa2fef0c9472f346";
-    private static final String CLASS_ENTRY = "org/jetbrains/kotlin/cli/jvm/K2JVMCompiler.class";
+public final class MobiCompilerJarRead {
+    static final String JVM_CLASS_SHA256 = "04835d66773175310f146ca5a9fbd21b9e3ab4130110d261aa2fef0c9472f346";
+    static final String NATIVE_CLASS_SHA256 = "95585c61b79ee2c4858dcc5c014ad05af6731335a8d9d9fa65b26e0e10a6912d";
     private static final int CLASS_LIMIT = 1024 * 1024;
-    private static final long JAR_LIMIT = 64L * 1024 * 1024;
 
-    private record Jar(Path path, Map<String, Object> initial, String sha256, long bytes) {
+    public enum Compiler {
+        JVM("org/jetbrains/kotlin/cli/jvm/K2JVMCompiler.class", JVM_CLASS_SHA256,
+                "kotlin-compiler-embeddable-2\\.5\\.0(?:-RC)?\\.jar", 64),
+        NATIVE("org/jetbrains/kotlin/cli/bc/K2NativeKt.class", NATIVE_CLASS_SHA256,
+                "kotlin-native-compiler-embeddable\\.jar", 96);
+
+        final String entry;
+        final String sha256;
+        final String filename;
+        final long limit;
+        final Map<ClassLoader, Jar> origins = new WeakHashMap<>();
+
+        Compiler(String entry, String sha256, String filename, int mebibytes) {
+            this.entry = entry;
+            this.sha256 = sha256;
+            this.filename = filename;
+            this.limit = mebibytes * 1024L * 1024;
+        }
+    }
+
+    record Jar(Path path, Map<String, Object> initial, String sha256, long bytes) {
         String fields() {
             return path.getFileName() + "\t" + sha256 + "\t" + bytes;
         }
     }
 
-    private static final Map<ClassLoader, Jar> ORIGINS = new WeakHashMap<>();
-
-    public static synchronized void defined(ClassLoader loader, ProtectionDomain domain) {
-        if (System.getenv("MOBI_JVM_IMAGE_EVIDENCE") == null || ORIGINS.containsKey(loader)) return;
+    public static synchronized void defined(Compiler compiler, ClassLoader loader, ProtectionDomain domain) {
+        if (compiler.origins.containsKey(loader)) return;
         try {
             Path jar = origin(domain);
-            if (jar == null || !jar.getFileName().toString().matches("kotlin-compiler-embeddable-2\\.5\\.0(?:-RC)?\\.jar")) return;
+            if (jar == null || !jar.getFileName().toString().matches(compiler.filename)) return;
 
             var initial = attributes(jar);
             long size = (long) initial.get("size");
-            if (!(boolean) initial.get("isRegularFile") || size <= 0 || size > JAR_LIMIT) return;
+            if (!(boolean) initial.get("isRegularFile") || size <= 0 || size > compiler.limit) return;
             try (var archive = new JarFile(jar.toFile())) {
-                var entry = archive.getJarEntry(CLASS_ENTRY);
+                var entry = archive.getJarEntry(compiler.entry);
                 if (entry == null || entry.isDirectory()) return;
                 try (var input = archive.getInputStream(entry)) {
                     byte[] bytes = input.readNBytes(CLASS_LIMIT + 1);
-                    if (bytes.length > CLASS_LIMIT || !CLASS_SHA256.equals(hex(MessageDigest.getInstance("SHA-256").digest(bytes)))) return;
+                    if (bytes.length > CLASS_LIMIT || !compiler.sha256.equals(hex(MessageDigest.getInstance("SHA-256").digest(bytes)))) return;
                 }
             }
 
@@ -55,7 +72,7 @@ public final class MobiJvmCompilerJarRead {
                 }
                 if (input.read() != -1) return;
             }
-            if (initial.equals(attributes(jar))) ORIGINS.put(loader, new Jar(jar, initial, hex(digest.digest()), size));
+            if (initial.equals(attributes(jar))) compiler.origins.put(loader, new Jar(jar, initial, hex(digest.digest()), size));
         } catch (Exception unavailable) {
             // The compiler can run, but its defining archive earns no credit.
         }
@@ -66,14 +83,14 @@ public final class MobiJvmCompilerJarRead {
         return source == null || !"file".equals(source.getLocation().getProtocol()) ? null : Path.of(source.getLocation().toURI());
     }
 
-    private MobiJvmCompilerJarRead() {}
+    private MobiCompilerJarRead() {}
 
-    static synchronized String observe(Class<?> compiler) {
-        Jar jar = ORIGINS.get(compiler.getClassLoader());
+    static synchronized Jar observe(Compiler compiler, Class<?> entry) {
+        Jar jar = compiler.origins.get(entry.getClassLoader());
         if (jar == null) return null;
         try {
             // A reused compiler classloader must still point at the same file.
-            return jar.path().equals(origin(compiler.getProtectionDomain())) && jar.initial().equals(attributes(jar.path())) ? jar.fields() : null;
+            return jar.path().equals(origin(entry.getProtectionDomain())) && jar.initial().equals(attributes(jar.path())) ? jar : null;
         } catch (Exception unavailable) {
             return null;
         }

@@ -626,6 +626,46 @@ module CompilerClasspathsTest
     end
   end
 
+  test('Native defining JAR receipts bind every compiler process to its phase distribution bytes') do
+    proof = Maintenance::AssessmentNativeCompilerJar
+    proof_versions = Maintenance::AssessmentLocalKlibs::VERSIONS
+    proof_versions.each do |version|
+      Dir.mktmpdir do |root|
+        path = "Library/Caches/JetBrains/Kotlin/extract.cache/0123456789-kotlin-native-prebuilt-#{version}-macos-aarch64.tar.gz.123abc.d/konan/lib/kotlin-native-compiler-embeddable.jar"
+        digest = Digest::SHA256.hexdigest(version)
+        downloads = { 'home' => { path => { 'sha256' => digest, 'bytes' => 87_267_039 } } }
+        windows = { 'ios-test' => { 'start_ns' => 1, 'end_ns' => 100 }, 'ios-build-debug' => { 'start_ns' => 100, 'end_ns' => 200 } }
+        windows.each_key { |name| FileUtils.mkdir_p(File.join(root, name)) }
+        raw = (proof::LIBRARY_MODULES + ['shared-ios-app']).each_with_index.flat_map do |name, index|
+          options = index == proof::LIBRARY_MODULES.size ? %w[-produce=program -generate-test-runner] : %w[-produce=library]
+          options += ["-output={work}/output-#{index}"]
+          first = 5 + index * 10
+          tr = local_trace(options, name: name, span: format('%016x', index + 1), start_ns: first.to_s, end_ns: (first + 7).to_s)
+          tr.first['source'] = 'build/logs/amper_2026-12-19_22-00-00_59-58_build/telemetry/kotlin_cli_traces.jsonl'
+          spans(tr).first['attributes'].find { |a| a['key'] == 'version' }['value']['stringValue'] = version
+          args_sha = Digest::SHA256.hexdigest((['-target=ios_simulator_arm64'] + options).join("\0") + "\0")
+          row = [59, first + 1, first + 6, args_sha, '{home}/' + path, digest, 87_267_039].join("\t") + "\n"
+          File.write(File.join(root, 'ios-test', "compiler-#{60 + index}.tsv"), row)
+          tr
+        end
+        captured = proof.capture(root, windows)
+        matched = proof.derive(captured, raw, downloads, version)
+        assert(matched['state'] == proof::MATCHED && matched['bindings'].size == 8 && matched['gaps'].empty?)
+        assert(matched['bindings'].last['operation'] == 'simulator_test_link')
+        assert(proof.derive(captured, raw, downloads, (proof_versions - [version]).first)['gaps'] == [proof::GAP])
+        changed = { 'home' => { path => downloads.dig('home', path).merge('sha256' => '0' * 64) } }
+        assert(proof.derive(captured, raw, changed, version)['gaps'] == [proof::GAP])
+
+        events = captured.dig('ios-test', 'events')
+        events << events.first.merge('pid' => 68)
+        assert(proof.derive(captured, raw, downloads, version)['gaps'] == [proof::GAP])
+        events.pop
+        events.shift
+        assert(proof.derive(captured, raw, downloads, version)['gaps'] == [proof::GAP])
+      end
+    end
+  end
+
   test('simulator stdlib receipts bind actual linker archives to one matching test link') do
     proof = Maintenance::AssessmentSimulatorStdlib
     source_path = '{cache}/extract.cache/abc-kotlin-native-prebuilt-2.5.0-macos-aarch64.tar.gz.123.d/klib/common/stdlib'
