@@ -22,7 +22,7 @@ import java.util.HexFormat;
 
 public final class MobiResourceJarAgent implements ClassFileTransformer {
     private static final String JVM_COMPILER = "org/jetbrains/kotlin/cli/jvm/K2JVMCompiler";
-    private static final String JVM_COMPILER_SHA = "04835d66773175310f146ca5a9fbd21b9e3ab4130110d261aa2fef0c9472f346";
+    private static final String JVM_COMPILER_SHA = MobiJvmCompilerJarRead.CLASS_SHA256;
     private static final ClassDesc JVM_ARGUMENTS = ClassDesc.of("org.jetbrains.kotlin.cli.common.arguments.K2JVMCompilerArguments");
     private static final String JRT_FILE = "org/jetbrains/kotlin/cli/jvm/modules/CoreJrtVirtualFile";
     private static final String JRT_FILE_SHA = "2dcad96db6c80a2d029e3e48b7e3e6d3ed549ae7cd1f01555fd8e73a9a01a07b";
@@ -64,7 +64,8 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
                         .aload(1).invokevirtual(JVM_ARGUMENTS, "getJdkHome", string)
                         .aload(1).invokevirtual(JVM_ARGUMENTS, "getNoJdk", MethodTypeDesc.ofDescriptor("()Z"))
                         .aload(1).invokevirtual(JVM_ARGUMENTS, "getJdkRelease", string)
-                        .invokestatic(SYSTEM_IMAGE, "begin", MethodTypeDesc.ofDescriptor("(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;)V"));
+                        .ldc(ClassDesc.ofInternalName(JVM_COMPILER))
+                        .invokestatic(SYSTEM_IMAGE, "begin", MethodTypeDesc.ofDescriptor("(Ljava/lang/String;Ljava/lang/String;ZLjava/lang/String;Ljava/lang/Class;)V"));
                 code.aload(1).invokestatic(DIRECTORIES, "supply", MethodTypeDesc.ofDescriptor("(Ljava/lang/Object;)Ljava/lang/Object;"))
                         .checkcast(JVM_ARGUMENTS).astore(1);
                 start = code.newLabel();
@@ -205,7 +206,11 @@ public final class MobiResourceJarAgent implements ClassFileTransformer {
             if (!digest.equals(expected)) return null;
             var file = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(ClassHierarchyResolver.ofResourceParsing(loader).cached()));
             if (nativeMain || nativeArgs) return scopeNative(file, bytes, nativeMain);
-            if (compiler) return scopeCompiler(file, bytes);
+            if (compiler) {
+                byte[] scoped = scopeCompiler(file, bytes);
+                if (scoped != null) MobiJvmCompilerJarRead.defined(loader, origin);
+                return scoped;
+            }
             if (jrt) return observeJrtReads(file, bytes);
             int[] rewritten = {0, 0, 0};
             var loaderHooks = MethodTransform.transformingCode((code, element) -> {

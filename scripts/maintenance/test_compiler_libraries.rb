@@ -296,8 +296,11 @@ module CompilerLibrariesTest
       'ios-test' => { 'start_ns' => 100, 'end_ns' => 200, 'before' => image, 'after' => image, 'events' => [event] },
       'ios-build-debug' => { 'start_ns' => 300, 'end_ns' => 400, 'before' => image, 'after' => image, 'events' => [] }
     } }
+    compiler_origin = Maintenance::AssessmentJvmCompilerJar
+    capture[compiler_origin::CAPTURE] = true
     inputs = Maintenance::AssessmentSecurity.queries(graphs, data, compiler_traces: traces, downloaded_artifacts: downloads)
     assert(inputs.values_at('queries', 'archive_claims') == without_image.values_at('queries', 'archive_claims'))
+    assert(inputs.fetch('jvm_compiler_jar_selection')['gaps'] == [compiler_origin::GAP])
     jdk = inputs.dig('observed_owner_inputs', image_proof::EXPORTER_PROOF)
     assert(jdk['state'] == image_proof::MATCHED && jdk.fetch('bindings').map { |binding| binding.values_at('span_id', 'command', 'identity') } ==
       [[ids.first, 'ios-test', sample]])
@@ -347,6 +350,8 @@ module CompilerLibrariesTest
         proof = receipt.dig('compiler_library_ownership', SWIFT_EXPORTER::PROOF)
         assert(proof.values_at('state', 'selected_bindings', 'matched_bindings', 'matched_by_authority') ==
           ['matched', 2, 2, { 'published_artifact_bytes' => 2 }])
+        assert(receipt.dig('compiler_library_ownership', compiler_origin::PROOF, 'gaps') == [compiler_origin::GAP])
+        assert(receipt.fetch('reasons').include?(compiler_origin::GAP))
         runtime_proof = receipt.dig('compiler_library_ownership', runtime::PROOF)
         assert(runtime_proof.values_at('state', 'selected_bindings', 'fingerprinted_maven_inputs', 'matched_bindings', 'launch_count', 'runtime_publisher_matches') ==
           ['incomplete', 4, 3, 3, 1, 1])
@@ -494,6 +499,46 @@ module CompilerLibrariesTest
       altered = Marshal.load(Marshal.dump(owners))
       change.call(altered.dig(jdk::PROOF, 'ios-build-debug'))
       assert(jdk.derive(traces, altered)['gaps'] == [jdk::GAP])
+    end
+  end
+
+  test('the running JVM compiler requires a phase-bound whole JAR receipt for all twelve spans') do
+    compiler = Maintenance::AssessmentJvmCompilerJar
+    image = Maintenance::AssessmentJvmSystemImage
+    now = Time.utc(2026, 12, 22)
+    roles = { image::PROOF => image::MODULES, image::SHARED_PROOF => image::SHARED_MODULES,
+      image::EXPORTER_PROOF => [image::EXPORTER_MODULE] }
+    MOD::KOTLIN_COMPILER_JARS.each do |phase, spec|
+      version, bytes = spec.values_at('version', 'bytes')
+      jar = { 'name' => "kotlin-compiler-embeddable-#{version}.jar", 'sha256' => phase == 'baseline' ? 'a' * 64 : 'b' * 64, 'bytes' => bytes }
+      sequence = 0
+      images = roles.transform_values do |modules|
+        { 'state' => image::MATCHED, 'bindings' => modules.map do |mod|
+          sequence += 1
+          { 'trace_id' => 'f' * 32, 'span_id' => format('%016x', sequence), 'compiler_module' => mod,
+            'command' => mod == image::EXPORTER_MODULE ? 'ios-test' : 'android-test', 'compiler_jar' => jar.dup }
+        end }
+      end
+      selection = compiler.selection(images, version)
+      assert(selection['state'] == 'selected' && selection.fetch('bindings').size == 12)
+      reference = { 'url' => MOD.kotlin_compiler_jar_url(version), 'state' => 'collected', 'extension' => 'jar',
+        'authority' => 'published_artifact_range_replay', 'range_proof_phase' => phase, 'identity' => jar.slice('sha256', 'bytes'),
+        'receipt_sha256' => 'c' * 64, 'range_proof_sha256' => 'd' * 64, 'range_proof_packet_sha256' => 'e' * 64,
+        'retrieved_at' => (now - 10).iso8601 }
+      bind = ->(refs) { compiler.bind(selection, refs, phase: phase, now: now, max_age_seconds: 86_400) }
+      assert(bind.call([reference])['state'] == compiler::MATCHED)
+      wrong_phase = phase == 'baseline' ? 'candidate' : 'baseline'
+      [
+        [], [reference, reference], [reference.merge('range_proof_phase' => wrong_phase)],
+        [reference.merge('authority' => 'published_sha256_sidecar')], [reference.merge('retrieved_at' => (now - 86_401).iso8601)],
+        [reference.merge('identity' => { 'sha256' => '9' * 64, 'bytes' => bytes })]
+      ].each { |refs| assert(bind.call(refs)['gaps'] == [compiler::GAP]) }
+
+      altered = Marshal.load(Marshal.dump(images))
+      altered.dig(image::SHARED_PROOF, 'bindings').first.fetch('compiler_jar')['sha256'] = '8' * 64
+      assert(compiler.selection(altered, version)['gaps'] == [compiler::GAP])
+      images.dig(image::EXPORTER_PROOF, 'bindings').first.delete('compiler_jar')
+      assert(compiler.selection(images, version)['gaps'] == [compiler::GAP])
     end
   end
 

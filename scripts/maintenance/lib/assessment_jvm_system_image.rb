@@ -23,7 +23,8 @@ module Maintenance
     ANDROID_MODULES = (MODULES + SHARED_MODULES).freeze
     CAPTURED_MODULES = Regexp.union(ANDROID_MODULES + [EXPORTER_MODULE])
     MEMBER = %r{/modules/[a-z][a-z0-9.]{0,80}/[A-Za-z0-9_$/-]{1,250}\.class}
-    ROW = /\A([1-9]\d{0,19})\t(#{CAPTURED_MODULES})\t([a-f0-9]{64})\t(#{MEMBER})\t([a-f0-9]{64})\t([1-9]\d{0,6})\n\z/
+    COMPILER_JAR = /kotlin-compiler-embeddable-2\.5\.0(?:-RC)?\.jar/
+    ROW = /\A([1-9]\d{0,19})\t(#{CAPTURED_MODULES})\t([a-f0-9]{64})\t(#{MEMBER})\t([a-f0-9]{64})\t([1-9]\d{0,6})(?:\t(#{COMPILER_JAR})\t([a-f0-9]{64})\t([1-9]\d{0,7}))?\n\z/
     SHA = /\A[a-f0-9]{64}\z/
     module_function
 
@@ -66,8 +67,10 @@ module Maintenance
         row = ROW.match(body)
         return unless row && File.size(path) == body.bytesize
 
-        { 'pid' => pid[1].to_i, 'time_ns' => row[1].to_i, 'compiler_module' => row[2],
+        event = { 'pid' => pid[1].to_i, 'time_ns' => row[1].to_i, 'compiler_module' => row[2],
           'home_sha256' => row[3], 'member' => row[4], 'sha256' => row[5], 'bytes' => row[6].to_i }
+        event['compiler_jar'] = { 'name' => row[7], 'sha256' => row[8], 'bytes' => row[9].to_i } if row[7]
+        event
       end
     rescue Failure, SystemCallError
       nil
@@ -189,6 +192,7 @@ module Maintenance
 
         seen << event
         span.slice('span_id', 'trace_id', 'command', 'compiler_module').merge('member' => member, 'identity' => id)
+          .merge(event.slice('compiler_jar'))
       end
       return result unless bindings.map { |row| row['compiler_module'] }.sort == modules.sort && windows.values.sum { |window| window['events'].size } == seen.uniq.size
 
