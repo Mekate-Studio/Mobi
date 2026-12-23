@@ -45,8 +45,13 @@ module Maintenance
         argv[argv.index('-arch') + 1] == 'arm64' && argv.count('-platform_version') == 1 &&
         argv[argv.index('-platform_version') + 1] == 'ios-simulator'
 
-      driver.slice('linked_product_path', 'dependency_info_path', 'archive_argument').merge(
+      selection = driver.slice('linked_product_path', 'dependency_info_path', 'archive_argument').merge(
         'linker' => LINKER_TOKEN, 'driver_argv_sha256' => driver.fetch('argv_sha256'), 'linker_argv_sha256' => Maintenance.digest(argv))
+      if argv.count('-syslibroot') == 1 && argv.count('-lSystem') == 1
+        sysroot = argv[argv.index('-syslibroot') + 1]
+        selection['libsystem_sysroot'] = '{developer}' + sysroot.delete_prefix(developer) if sysroot&.start_with?(developer + '/')
+      end
+      selection
     rescue ArgumentError, KeyError, NoMethodError
       nil
     end

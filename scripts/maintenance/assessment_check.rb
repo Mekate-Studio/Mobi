@@ -14,6 +14,7 @@ require_relative 'lib/assessment_simulator_stdlib'
 require_relative 'lib/assessment_simulator_test_output'
 require_relative 'lib/assessment_ios_app_link_driver'
 require_relative 'lib/assessment_ios_app_linker'
+require_relative 'lib/assessment_ios_libsystem_stub'
 require_relative 'lib/assessment_provider_trace'
 require_relative 'adapters/assessment_qualification'
 require 'base64'
@@ -120,9 +121,12 @@ module Maintenance
       developer = @assessment_host.fetch('developer_dir')
       driver_before = AssessmentIosAppLinkDriver.snapshot(developer)
       linker_before = AssessmentIosAppLinker.snapshot(developer)
+      simulator_sdk = (@ios_simulator_sdk ||= AssessmentIosLibSystemStub.sdk_path(developer))
+      libsystem_before = AssessmentIosLibSystemStub.snapshot(developer, simulator_sdk)
       start_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
       text = yield
       (@klib_command_windows ||= {})[name] = { 'start_ns' => start_ns, 'end_ns' => Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond) }
+      libsystem_after = AssessmentIosLibSystemStub.snapshot(developer, simulator_sdk)
       linker_after = AssessmentIosAppLinker.snapshot(developer)
       driver_after = AssessmentIosAppLinkDriver.snapshot(developer)
       (@simulator_test_output_windows ||= {})[name] = @klib_command_windows.fetch(name).merge(
@@ -146,9 +150,13 @@ module Maintenance
       driver = @klib_command_windows.fetch(name).merge('before' => driver_before, 'after' => driver_after, 'log_sha256' => log_sha256,
         'selection' => driver_selection, 'archive_link_receipt_sha256' => Maintenance.digest(archive))
       (@ios_app_link_drivers ||= {})[name] = driver
-      (@ios_app_linkers ||= {})[name] = { 'before' => linker_before, 'after' => linker_after, 'log_sha256' => log_sha256,
+      linker = { 'before' => linker_before, 'after' => linker_after, 'log_sha256' => log_sha256,
         'selection' => AssessmentIosAppLinker.selection(text, @work, name, developer, driver_selection),
         'driver_observation_sha256' => Maintenance.digest(driver) }
+      (@ios_app_linkers ||= {})[name] = linker
+      (@ios_libsystem_stubs ||= {})[name] = { 'before' => libsystem_before, 'after' => libsystem_after,
+        'dependency_input' => AssessmentIosLibSystemStub.dependency(@work, name, developer, simulator_sdk, archive),
+        'linker_observation_sha256' => Maintenance.digest(linker) }
       text
     ensure
       keys.each { |key| @env.delete(key) }
@@ -286,6 +294,7 @@ module Maintenance
         classpaths['swift_export_archive_links'] = @swift_archive_links
         classpaths[AssessmentIosAppLinkDriver::PROOF] = @ios_app_link_drivers
         classpaths[AssessmentIosAppLinker::PROOF] = @ios_app_linkers
+        classpaths[AssessmentIosLibSystemStub::PROOF] = @ios_libsystem_stubs
         complete_archive_links = @swift_archive_links.keys.sort == AssessmentLocalKlibs::COMMANDS.sort &&
           @swift_archive_links.values.all? { |row| row['state'] == 'app_linked_archive_bytes_matched' && row['kotlin'] == versions.first }
         unless complete_archive_links

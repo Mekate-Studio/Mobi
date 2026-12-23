@@ -19,6 +19,7 @@ require_relative 'assessment_simulator_stdlib'
 require_relative 'assessment_simulator_test_output'
 require_relative 'assessment_ios_app_link_driver'
 require_relative 'assessment_ios_app_linker'
+require_relative 'assessment_ios_libsystem_stub'
 require_relative 'assessment_archive_jar_cache'
 require_relative 'assessment_embedded_antlr'
 
@@ -75,7 +76,10 @@ module Maintenance
       end
       app_link_driver = AssessmentIosAppLinkDriver.derive(capture, owners['compiler_version'])
       app_linker = AssessmentIosAppLinker.derive(capture, app_link_driver)
-      gaps.concat(app_link_driver.fetch('gaps'), app_linker.fetch('gaps')) if capture.key?('swift_export_archive_links')
+      libsystem_stub = AssessmentIosLibSystemStub.derive(capture, app_linker)
+      if capture.key?('swift_export_archive_links')
+        gaps.concat(app_link_driver.fetch('gaps'), app_linker.fetch('gaps'), libsystem_stub.fetch('gaps'))
+      end
       plugin_requirements = AssessmentCompilerPlugins.requirements(owners, authority: plugin_authority)
       gaps.concat(plugin_requirements.fetch('gaps'))
       plugin_requirements.fetch('roots').each do |component|
@@ -168,6 +172,7 @@ module Maintenance
           'simulator_test_executable_output' => simulator_output,
           AssessmentIosAppLinkDriver::PROOF => app_link_driver,
           AssessmentIosAppLinker::PROOF => app_linker,
+          AssessmentIosLibSystemStub::PROOF => libsystem_stub,
           'byte_bindings' => ownership.slice('state', 'authority', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(ownership)),
           'compiler_classpaths' => classpaths.slice('state', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(classpaths)))
           .merge(jvm_images, native_compiler) }

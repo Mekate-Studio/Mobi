@@ -204,7 +204,7 @@ module MobiSwiftExport
         'observed_at_ns' => now_ns, 'archive_state' => state, 'receipt_sha256' => Digest::SHA256.file(stamp).hexdigest })
     end
 
-    def linker_record(path, archive, product_root)
+    def linker_dependency_records(path)
       bytes = File.binread(path, MAX_RECORD + 1)
       if bytes.bytesize > MAX_RECORD || !bytes.start_with?("\0@(#)PROGRAM:ld ".b) || !bytes.end_with?("\0")
         raise Unavailable, 'swift_archive_unsupported_linker_record'
@@ -214,14 +214,19 @@ module MobiSwiftExport
       # opcode is NUL itself, followed by the version string and its terminator.
       _blank, _version, *rows = bytes.split("\0")
       inputs = rows.select { |row| row.getbyte(0) == 0x10 }.map { |row| row.byteslice(1..-1) }
-      archives = inputs.select { |item| File.basename(item) == File.basename(archive) }
       products = rows.select { |row| row.getbyte(0) == 0x40 }.map { |row| row.byteslice(1..-1) }
+      [inputs, products, Digest::SHA256.hexdigest(bytes)]
+    end
+
+    def linker_record(path, archive, product_root)
+      inputs, products, digest = linker_dependency_records(path)
+      archives = inputs.select { |item| File.basename(item) == File.basename(archive) }
       expected = %w[ios-app ios-app.debug.dylib].map { |name| File.join(product_root, name) }
       unless archives.uniq == [archive] && products.one? && expected.include?(products.first)
         raise Unavailable, 'swift_archive_app_link_selection_mismatch'
       end
 
-      [products.first, Digest::SHA256.hexdigest(bytes)]
+      [products.first, digest]
     end
 
     def linked_archive(work, command, start_ns)
