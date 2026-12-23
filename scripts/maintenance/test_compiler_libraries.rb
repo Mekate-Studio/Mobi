@@ -442,7 +442,7 @@ module CompilerLibrariesTest
     launcher = Maintenance::AssessmentSwiftExporterRuntime
     java = '/qualified-jdk/bin/java'
     executable = Digest::SHA256.hexdigest(java)
-    image = { 'home_sha256' => 'a' * 64, 'java_executable_sha256' => executable, 'files' => jdk::FILES.each_with_index.to_h do |name, index|
+    image = { 'home_sha256' => 'a' * 64, 'java_executable_sha256' => executable, 'files' => Maintenance::AssessmentMappedJdk::FILES.each_with_index.to_h do |name, index|
       [name, identity(name).merge('kind' => 'file', 'device' => 7, 'inode' => 40 + index, 'stat_sha256' => 'b' * 64)]
     end }
     mapped = image.fetch('files').transform_values { |entry| entry.slice('device', 'inode', 'sha256', 'bytes') }

@@ -666,6 +666,53 @@ module CompilerClasspathsTest
     end
   end
 
+  test('Native JDK receipts match the mapped files of every bound compiler process, including the test link') do
+    proof = Maintenance::AssessmentNativeRuntimeJdk
+    jars = Maintenance::AssessmentNativeCompilerJar
+    fields = { 'bin/java' => [7, 41, 'a' * 64, 70_432], 'lib/modules' => [7, 42, 'b' * 64, 144_620_861] }
+    executable = 'c' * 64
+    image = { 'home_sha256' => 'd' * 64, 'java_executable_sha256' => executable, 'files' => fields.transform_values do |id|
+      %w[device inode sha256 bytes].zip(id).to_h.merge('kind' => 'file', 'stat_sha256' => 'e' * 64)
+    end }
+    windows = { 'ios-test' => { 'start_ns' => 1, 'end_ns' => 100 }, 'ios-build-debug' => { 'start_ns' => 100, 'end_ns' => 200 } }
+    Dir.mktmpdir do |root|
+      windows.each_key { |name| FileUtils.mkdir_p(File.join(root, name)) }
+      bindings = []
+      jar_events = 8.times.map do |index|
+        pid = 60 + index
+        start = 5 + index * 10
+        entry = { 'pid' => pid, 'start_ns' => start, 'end_ns' => start + 7 }
+        bindings << { 'pid' => pid, 'command' => 'ios-test', 'event_sha256' => Maintenance.digest(entry),
+          'operation' => index == 7 ? 'simulator_test_link' : 'library_compilation' }
+        row = [start + 1, start + 5, executable, *fields.values.flatten].join("\t") + "\n"
+        File.write(File.join(root, 'ios-test', "runtime-#{pid}.tsv"), row)
+        entry
+      end
+      observed = proof.capture(root, windows.transform_values { |window| window.merge('before' => image, 'after' => image) })
+      jar_windows = windows.transform_values { |window| window.merge('events' => []) }
+      jar_windows.fetch('ios-test')['events'] = jar_events
+      jar_proof = { 'state' => jars::MATCHED, 'kotlin' => '2.5.0', 'bindings' => bindings }
+      matched = proof.derive(observed, jar_windows, jar_proof)
+      assert(matched['state'] == proof::MATCHED && matched['bindings'].size == 8 && matched['files'].keys == fields.keys)
+      assert(matched['bindings'].last['operation'] == 'simulator_test_link')
+
+      [
+        ->(capture) { capture.fetch('events').pop },
+        ->(capture) { capture.fetch('events').last['pid'] += 10 },
+        ->(capture) { capture.fetch('events').last['end_ns'] += 10 },
+        ->(capture) { capture.fetch('events').last['java_executable_sha256'] = 'f' * 64 },
+        ->(capture) { capture.fetch('events').last.dig('files', 'bin/java')['sha256'] = '0' * 64 },
+        ->(capture) { capture.fetch('events').last.dig('files', 'lib/modules')['inode'] += 1 },
+        ->(capture) { capture.fetch('events').last.dig('files', 'lib/modules')['bytes'] += 1 },
+        ->(capture) { capture['after'] = {} }
+      ].each do |change|
+        altered = Marshal.load(Marshal.dump(observed))
+        change.call(altered.fetch('ios-test'))
+        assert(proof.derive(altered, jar_windows, jar_proof)['gaps'] == [proof::GAP])
+      end
+    end
+  end
+
   test('simulator stdlib receipts bind actual linker archives to one matching test link') do
     proof = Maintenance::AssessmentSimulatorStdlib
     source_path = '{cache}/extract.cache/abc-kotlin-native-prebuilt-2.5.0-macos-aarch64.tar.gz.123.d/klib/common/stdlib'

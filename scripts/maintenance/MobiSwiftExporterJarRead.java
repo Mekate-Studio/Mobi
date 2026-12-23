@@ -48,7 +48,7 @@ public final class MobiSwiftExporterJarRead {
         String row = parent + "\t" + start + "\t" + MobiLocalKlibRead.now() + "\t" + jarDigest + "\t" + archive.length + "\t" + mainDigest + "\n";
         Files.writeString(evidence.resolve("exporter-" + process.pid() + ".tsv"), row,
                 StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
-        MobiSwiftExporterRuntimeJdkRead.observe(process);
+        MobiMappedJdkRead.observe(process, "MOBI_SWIFT_EXPORTER_JDK_EVIDENCE");
     }
 
     private static boolean containsDefinedClass(byte[] archive, byte[] definedClass) throws Exception {

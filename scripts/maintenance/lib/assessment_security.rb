@@ -9,6 +9,7 @@ require_relative 'assessment_compiler_plugins'
 require_relative 'assessment_classpaths'
 require_relative 'assessment_jvm_compiler_jar'
 require_relative 'assessment_native_compiler_jar'
+require_relative 'assessment_native_runtime_jdk'
 require_relative 'assessment_compiler_libraries'
 require_relative 'assessment_swift_exporter_classpath'
 require_relative 'assessment_swift_exporter_runtime_jdk'
@@ -56,8 +57,11 @@ module Maintenance
       native_compiler = {}
       native_proof = AssessmentNativeCompilerJar::PROOF
       if capture.key?(native_proof) || Array(capture['invocations']).any? { |call| call['producer'] == 'konanc' }
-        native_compiler[native_proof] = AssessmentNativeCompilerJar.derive(capture[native_proof], compiler_traces, downloaded_artifacts, owners['compiler_version'])
-        gaps.concat(native_compiler.fetch(native_proof).fetch('gaps'))
+        defining_jar = AssessmentNativeCompilerJar.derive(capture[native_proof], compiler_traces, downloaded_artifacts, owners['compiler_version'])
+        jdk_proof = AssessmentNativeRuntimeJdk::PROOF
+        runtime_jdk = AssessmentNativeRuntimeJdk.derive(capture[jdk_proof], capture[native_proof], defining_jar)
+        native_compiler.merge!(native_proof => defining_jar, jdk_proof => runtime_jdk)
+        gaps.concat(defining_jar.fetch('gaps'), runtime_jdk.fetch('gaps'))
       end
       simulator_platforms = AssessmentSimulatorStdlib.derive_platforms(capture, stdlib)
       gaps << AssessmentSimulatorStdlib::PLATFORM_GAP unless simulator_platforms['state'] == 'test_link_platform_klib_bytes_matched'
