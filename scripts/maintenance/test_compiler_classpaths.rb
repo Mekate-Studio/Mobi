@@ -805,6 +805,77 @@ module CompilerClasspathsTest
     end
   end
 
+  test('simulator test executable bytes bind the fresh link to the later cache-hit task') do
+    proof = Maintenance::AssessmentSimulatorTestOutput
+    stdlib = Maintenance::AssessmentSimulatorStdlib
+    trace_id = 'c' * 32
+    command = 'a' * 16
+    warm_id = 'd' * 32
+    row = lambda do |name, trace, id, parent, first, last, status = nil|
+      attributes = status ? [
+        { 'key' => 'status', 'value' => { 'stringValue' => status } },
+        { 'key' => 'output-files', 'value' => { 'arrayValue' => { 'values' => [{ 'stringValue' => proof::OUTPUT }] } } }
+      ] : []
+      { 'name' => name, 'traceId' => trace, 'spanId' => id, 'parentSpanId' => parent, 'attributes' => attributes,
+        'startTimeUnixNano' => first.to_s, 'endTimeUnixNano' => last.to_s }
+    end
+    raw = local_trace(['-produce=program', '-generate-test-runner', '-module-name=shared-ios-app_test', "-output=#{proof::OUTPUT}"],
+      name: 'shared-ios-app', span: command, start_ns: '20', end_ns: '40', trace: trace_id)
+    active_spans = spans(raw)
+    active_spans.first['parentSpanId'] = '3' * 16
+    active_spans.concat([
+      row.call(proof::TASK, trace_id, '1' * 16, nil, 12, 45),
+      row.call(proof::INCREMENTAL_TASK, trace_id, '2' * 16, '1' * 16, 13, 44, 'NoPreviousState'),
+      row.call(proof::EXECUTE, trace_id, '3' * 16, '2' * 16, 14, 43),
+      row.call(proof::TASK, warm_id, '4' * 16, nil, 65, 75),
+      row.call(proof::INCREMENTAL_TASK, warm_id, '5' * 16, '4' * 16, 66, 74, 'CacheHit')
+    ])
+    Dir.mktmpdir do |work|
+      path = File.join(work, proof::OUTPUT.delete_prefix('{work}/'))
+      assert(proof.snapshot(work) == { 'state' => 'absent' })
+      FileUtils.mkdir_p(File.dirname(path))
+      File.binwrite(path, "simulator executable\0")
+      File.chmod(0o755, path)
+      identity = proof.snapshot(work)
+      assert(identity == { 'path' => proof::OUTPUT, 'sha256' => Maintenance.file_sha(path), 'bytes' => File.size(path) })
+      File.rename(path, path + '.real')
+      File.symlink(path + '.real', path)
+      assert(proof.snapshot(work).nil?)
+
+      header = [59, 21, 39, 'a' * 64, 'b' * 64].join("\t")
+      library = ["{work}/stdlib", 'c' * 64, 900, 12].join("\t")
+      output = ['link-output', 31, proof::OUTPUT, identity.fetch('sha256'), identity.fetch('bytes')].join("\t")
+      event = stdlib.parse([header, library, output].join("\n") + "\n", 60)
+      assert(event.fetch('link_output') == identity.merge('observed_at_ns' => 31))
+      capture = { 'traces_sha256' => Maintenance.digest(raw), 'ios_simulator_test_stdlib' => { 'event' => event },
+        proof::PROOF => { 'ios-test' => { 'start_ns' => 10, 'end_ns' => 50, 'before' => { 'state' => 'absent' }, 'after' => identity },
+          'ios-build-debug' => { 'start_ns' => 60, 'end_ns' => 80, 'before' => identity.dup, 'after' => identity.dup } } }
+      link = { 'state' => stdlib::LINKER_MATCHED, 'version' => '2.5.0', 'trace_id' => trace_id, 'span_id' => command, 'pid' => 60,
+        'receipt_sha256' => Maintenance.digest(event), 'after' => { 'observed_at_ns' => 30 } }
+      matched = proof.derive(capture, raw, link)
+      assert(matched['state'] == proof::MATCHED && matched['identity'] == identity && matched.dig('cached_task', 'status') == 'CacheHit')
+
+      changed = Marshal.load(Marshal.dump(capture))
+      changed.dig(proof::PROOF, 'ios-build-debug', 'after')['sha256'] = '0' * 64
+      assert(proof.derive(changed, raw, link)['gaps'] == [proof::GAP])
+      changed = Marshal.load(Marshal.dump(capture))
+      changed.dig(proof::PROOF, 'ios-test')['before'] = identity
+      assert(proof.derive(changed, raw, link)['gaps'] == [proof::GAP])
+      changed = Marshal.load(Marshal.dump(capture))
+      changed.dig('ios_simulator_test_stdlib', 'event', 'link_output')['bytes'] += 1
+      assert(proof.derive(changed, raw, link)['gaps'] == [proof::GAP])
+
+      warm = active_spans.last
+      warm['attributes'].first['value']['stringValue'] = 'NoPreviousState'
+      capture['traces_sha256'] = Maintenance.digest(raw)
+      assert(proof.derive(capture, raw, link)['gaps'] == [proof::GAP])
+      warm['attributes'].first['value']['stringValue'] = 'CacheHit'
+      active_spans << row.call(proof::EXECUTE, warm_id, '6' * 16, warm.fetch('spanId'), 67, 73)
+      capture['traces_sha256'] = Maintenance.digest(raw)
+      assert(proof.derive(capture, raw, link)['gaps'] == [proof::GAP])
+    end
+  end
+
   if $PROGRAM_NAME == __FILE__
     failures = 0
     @tests.each do |name, block|
