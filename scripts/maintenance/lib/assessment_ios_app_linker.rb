@@ -47,9 +47,13 @@ module Maintenance
 
       selection = driver.slice('linked_product_path', 'dependency_info_path', 'archive_argument').merge(
         'linker' => LINKER_TOKEN, 'driver_argv_sha256' => driver.fetch('argv_sha256'), 'linker_argv_sha256' => Maintenance.digest(argv))
-      if argv.count('-syslibroot') == 1 && argv.count('-lSystem') == 1
+      if argv.count('-syslibroot') == 1
         sysroot = argv[argv.index('-syslibroot') + 1]
-        selection['libsystem_sysroot'] = '{developer}' + sysroot.delete_prefix(developer) if sysroot&.start_with?(developer + '/')
+        if sysroot&.start_with?(developer + '/')
+          sdk = '{developer}' + sysroot.delete_prefix(developer)
+          selection['libsystem_sysroot'] = sdk if argv.count('-lSystem') == 1
+          selection['libcpp_sysroot'] = sdk if argv.count('-lc++') == 1
+        end
       end
       selection
     rescue ArgumentError, KeyError, NoMethodError
