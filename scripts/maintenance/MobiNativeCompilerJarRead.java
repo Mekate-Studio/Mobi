@@ -52,6 +52,9 @@ final class MobiNativeCompilerJarRead {
         if (session == null || session.arguments() == null) return;
 
         try {
+            var process = ProcessHandle.current();
+            observeRuntime(process);
+
             var jar = MobiCompilerJarRead.observe(MobiCompilerJarRead.Compiler.NATIVE, session.entry());
             if (!session.jar().equals(jar)) return;
 
@@ -67,7 +70,6 @@ final class MobiNativeCompilerJarRead {
             }
             if (path.length() > 512 || path.matches(".*[\\t\\r\\n].*")) return;
 
-            var process = ProcessHandle.current();
             long parent = process.parent().orElseThrow().pid();
             String row = parent + "\t" + session.start() + "\t" + MobiLocalKlibRead.now() + "\t" + session.arguments() + "\t"
                     + path + "\t" + jar.sha256() + "\t" + jar.bytes() + "\n";
@@ -75,6 +77,17 @@ final class MobiNativeCompilerJarRead {
             Files.writeString(evidence.resolve("compiler-" + process.pid() + ".tsv"), row, StandardOpenOption.CREATE_NEW);
         } catch (IOException | RuntimeException unavailable) {
             // The native build can succeed without proving this origin.
+        }
+    }
+
+    private static void observeRuntime(ProcessHandle process) {
+        try {
+            // Complete the mapped-file observation inside this compiler receipt.
+            MobiMappedJdkRead.observe(process, "MOBI_NATIVE_COMPILER_JDK_EVIDENCE");
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | RuntimeException unavailable) {
+            // Missing runtime evidence leaves this proof incomplete independently.
         }
     }
 

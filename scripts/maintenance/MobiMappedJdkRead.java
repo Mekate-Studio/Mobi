@@ -10,7 +10,7 @@ import java.util.HexFormat;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
-final class MobiSwiftExporterRuntimeJdkRead {
+final class MobiMappedJdkRead {
     private static final long LAUNCHER_LIMIT = 1024 * 1024;
     private static final long IMAGE_LIMIT = 256 * 1024 * 1024;
 
@@ -20,13 +20,13 @@ final class MobiSwiftExporterRuntimeJdkRead {
         }
     }
 
-    private MobiSwiftExporterRuntimeJdkRead() {}
+    private MobiMappedJdkRead() {}
 
-    static void observe(ProcessHandle process) throws Exception {
-        if (System.getenv("MOBI_SWIFT_EXPORTER_JDK_EVIDENCE") == null || Runtime.version().feature() != 25) return;
+    static void observe(ProcessHandle process, String evidenceVariable) throws IOException, InterruptedException {
+        if (System.getenv(evidenceVariable) == null || Runtime.version().feature() != 25) return;
 
         long start = MobiLocalKlibRead.now();
-        Path evidence = MobiLocalKlibRead.directory("MOBI_SWIFT_EXPORTER_JDK_EVIDENCE");
+        Path evidence = MobiLocalKlibRead.directory(evidenceVariable);
         Path home = Path.of(System.getProperty("java.home")).toRealPath();
         Path launcher = home.resolve("bin/java");
         Path image = home.resolve("lib/modules");
@@ -69,7 +69,7 @@ final class MobiSwiftExporterRuntimeJdkRead {
         return Files.readAttributes(file, "unix:dev,ino,isRegularFile,size,lastModifiedTime,ctime", LinkOption.NOFOLLOW_LINKS);
     }
 
-    private static boolean mapped(long pid, Path launcher, Identity executable, Path image, Identity modules) throws Exception {
+    private static boolean mapped(long pid, Path launcher, Identity executable, Path image, Identity modules) throws IOException, InterruptedException {
         // On the qualified macOS host, txt entries identify mapped executable
         // text and the VM's module image by device and inode.
         Process query = new ProcessBuilder("/usr/sbin/lsof", "-nP", "-a", "-p", Long.toString(pid), "-d", "txt",
