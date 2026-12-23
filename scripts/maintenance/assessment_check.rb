@@ -85,7 +85,7 @@ module Maintenance
 
     def observe_local_klibs(name)
       keys = %w[JAVA_TOOL_OPTIONS MOBI_KLIB_WORK MOBI_KLIB_CACHE MOBI_KLIB_HOME MOBI_KLIB_EVIDENCE MOBI_SWIFT_ARCHIVE_EVIDENCE
-        MOBI_NATIVE_COMPILER_JAR_EVIDENCE MOBI_NATIVE_COMPILER_JDK_EVIDENCE MOBI_SIM_TEST_STDLIB_EVIDENCE MOBI_SWIFT_EXPORTER_JAR_EVIDENCE MOBI_SWIFT_EXPORTER_JDK_EVIDENCE MOBI_JVM_IMAGE_EVIDENCE]
+        MOBI_NATIVE_COMPILER_JAR_EVIDENCE MOBI_NATIVE_COMPILER_JDK_EVIDENCE MOBI_SIM_TEST_STDLIB_EVIDENCE MOBI_SIM_TEST_DEVELOPER_DIR MOBI_SWIFT_EXPORTER_JAR_EVIDENCE MOBI_SWIFT_EXPORTER_JDK_EVIDENCE MOBI_JVM_IMAGE_EVIDENCE]
       prior = @env.slice(*keys)
       @env['MOBI_SWIFT_ARCHIVE_EVIDENCE'] = '1'
       if @resource_jar_agent
@@ -106,6 +106,7 @@ module Maintenance
           stdlib_output = File.join(@control, 'ios-simulator-stdlib')
           FileUtils.mkdir_p(stdlib_output, mode: 0o700)
           @env['MOBI_SIM_TEST_STDLIB_EVIDENCE'] = stdlib_output
+          @env['MOBI_SIM_TEST_DEVELOPER_DIR'] = @assessment_host.fetch('developer_dir')
         end
       end
       java = @env.fetch('JAVA_HOME') if image_output

@@ -730,6 +730,33 @@ module CompilerClasspathsTest
     report = proof.derive(capture, raw, '2.5.0')
     assert(report['state'] == 'test_link_stdlib_bytes_matched' && report['span_id'] == 'a' * 16)
     assert(report['linker_caches'].values_at('count', 'bytes') == [1, 300])
+    assert(proof.derive_linker(capture, report)['gaps'] == [proof::LINKER_GAP])
+
+    rows = [['linker-executable-before', 25, proof::XCODE_LINKER, 'e' * 64, 2_750_064],
+      ['linker-executable-after', 36, proof::XCODE_LINKER, 'e' * 64, 2_750_064]]
+    linker_receipt = data + rows.map { |row| row.join("\t") }.join("\n") + "\n"
+    linker_capture = Marshal.load(Marshal.dump(capture))
+    linker_capture['ios_simulator_test_stdlib']['event'] = proof.parse(linker_receipt, 60)
+    verified = proof.derive_linker(linker_capture, proof.derive(linker_capture, raw, '2.5.0'))
+    assert(verified['state'] == proof::LINKER_MATCHED && verified['span_id'] == report['span_id'])
+    assert(verified.dig('before', 'observed_at_ns') == 25 && verified.dig('after', 'observed_at_ns') == 36)
+    assert(verified.dig('before', 'bytes') == 2_750_064 && verified.dig('after', 'sha256') == 'e' * 64)
+    assert(proof.derive_linker(linker_capture, report)['gaps'] == [proof::LINKER_GAP])
+
+    [
+      ->(row) { row.delete('after') },
+      ->(row) { row.fetch('after')['sha256'] = '0' * 64 },
+      ->(row) { row.fetch('after')['bytes'] += 1 },
+      ->(row) { row.fetch('before')['observed_at_ns'] = 40 },
+      ->(row) { row.fetch('before')['path'] = '{developer}/usr/bin/ld' }
+    ].each do |change|
+      altered = Marshal.load(Marshal.dump(linker_capture))
+      change.call(altered.dig('ios_simulator_test_stdlib', 'event', 'linker_executable'))
+      assert(proof.derive_linker(altered, proof.derive(altered, raw, '2.5.0'))['gaps'] == [proof::LINKER_GAP])
+    end
+    duplicate = proof.parse(linker_receipt + rows.first.join("\t") + "\n", 60)
+    assert(duplicate['stdlib'] == event['stdlib'] && !duplicate.key?('linker_executable'))
+
     assert(proof.derive(capture, raw, '2.5.0-RC')['state'] == 'incomplete')
     assert(proof.parse(data.sub(archive_path, '{work}/../unowned.a'), 60).nil?)
 
