@@ -141,11 +141,14 @@ public final class MobiNativeStdlibTrace {
                         if (before) code.iconst_1();
                         else code.iconst_0();
                         code.invokestatic(TRACE, "skparagraph", MethodTypeDesc.ofDescriptor("(Ljava/util/List;Z)V"));
-                        if (before) code.iconst_m1();
-                        else code.dup();
-                        code.aload(0).invokevirtual(ClassDesc.ofInternalName(COMMAND), "getArgsWithExecutable",
-                                MethodTypeDesc.ofDescriptor("()Ljava/util/List;"));
-                        code.invokestatic(SIMULATOR, "command", MethodTypeDesc.ofDescriptor("(ILjava/util/List;)V"));
+                        if (before) {
+                            code.dup().invokestatic(SIMULATOR, "beforeCommand",
+                                    MethodTypeDesc.ofDescriptor("(Ljava/lang/ProcessBuilder;)V"));
+                        } else {
+                            code.dup().aload(0).invokevirtual(ClassDesc.ofInternalName(COMMAND), "getArgsWithExecutable",
+                                    MethodTypeDesc.ofDescriptor("()Ljava/util/List;"));
+                            code.invokestatic(SIMULATOR, "command", MethodTypeDesc.ofDescriptor("(ILjava/util/List;)V"));
+                        }
                     }
                     code.with(element);
                 })));

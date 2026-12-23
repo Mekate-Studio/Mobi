@@ -23,16 +23,19 @@ public final class MobiSimulatorStdlibRead {
     private static final String OUTPUT = "build/tasks/_shared-ios-app_linkIosSimulatorArm64TestDebug/shared-ios-app_test.kexe";
     private static final String PLATFORM_PREFIX = "org.jetbrains.kotlin.native.platform.";
     private static final String STDLIB = "stdlib";
+    private static final String XCODE_LINKER = "Toolchains/XcodeDefault.xctoolchain/usr/bin/ld";
     private static final int MAX_CONTEXTS = 128;
     private static final int MAX_PLATFORMS = 256;
     private static final int MAX_PLATFORM_ENTRIES = 8192;
     private static final int MAX_FILES = 2048;
     private static final long SOURCE_BYTES = 64L * 1024 * 1024;
     private static final long CACHE_BYTES = 128L * 1024 * 1024;
+    private static final long LINKER_BYTES = 16L * 1024 * 1024;
     private static final int MAX_FILELIST = 2 * 1024 * 1024;
     private static final ThreadLocal<Session> ACTIVE = new ThreadLocal<>();
 
     private record Identity(String sha, long bytes) {}
+    private record LinkerExecutable(Identity identity, Map<String, Object> attributes, long observedAt) {}
     private record Library(String sha, long bytes, int files, int entries) {}
     private record Cached(String owner, Identity identity) {}
     private record Link(String digest, Map<Path, Cached> archives) {}
@@ -55,6 +58,8 @@ public final class MobiSimulatorStdlibRead {
         Map<Path, String> cacheOwners;
         Map<Path, String> selected;
         Link before;
+        LinkerExecutable linkerBefore;
+        LinkerExecutable linkerAfter;
         boolean linkerSucceeded;
         boolean incomplete;
 
@@ -201,6 +206,11 @@ public final class MobiSimulatorStdlibRead {
         }
     }
 
+    public static void beforeCommand(ProcessBuilder process) {
+        // Read the command from the builder about to start, at the guarded call site.
+        command(-1, process.command());
+    }
+
     public static void command(int exit, List<String> arguments) {
         Session session = ACTIVE.get();
         if (session == null || session.incomplete || arguments.isEmpty() || !arguments.getFirst().endsWith("/bin/ld")) return;
@@ -252,9 +262,36 @@ public final class MobiSimulatorStdlibRead {
             if (exit == -1 && session.before == null) session.before = link;
             else if (exit == 0 && link.equals(session.before) && !session.linkerSucceeded) session.linkerSucceeded = true;
             else session.incomplete = true;
+            if (!session.incomplete) observeLinkerExecutable(session, exit, arguments.getFirst());
         } catch (IOException | NoSuchAlgorithmException | RuntimeException unavailable) {
             session.incomplete = true;
         }
+    }
+
+    private static void observeLinkerExecutable(Session session, int exit, String argument) {
+        if (System.getenv("MOBI_SIM_TEST_DEVELOPER_DIR") == null || exit == 0 && session.linkerBefore == null) return;
+
+        try {
+            Path developer = MobiLocalKlibRead.directory("MOBI_SIM_TEST_DEVELOPER_DIR");
+            Path executable = developer.resolve(XCODE_LINKER);
+            if (!executable.toString().equals(argument) || !Files.isExecutable(executable)) return;
+
+            var attributes = linkerAttributes(executable);
+            Identity identity = file(executable, LINKER_BYTES);
+            if (identity.bytes() == 0 || !attributes.equals(linkerAttributes(executable))) return;
+
+            if (exit == -1) {
+                session.linkerBefore = new LinkerExecutable(identity, attributes, MobiLocalKlibRead.now());
+            } else if (session.linkerBefore.attributes().equals(attributes) && session.linkerBefore.identity().equals(identity)) {
+                session.linkerAfter = new LinkerExecutable(identity, attributes, MobiLocalKlibRead.now());
+            }
+        } catch (IOException | NoSuchAlgorithmException | RuntimeException unavailable) {
+            // The archive evidence is independent of the executable fingerprint.
+        }
+    }
+
+    private static Map<String, Object> linkerAttributes(Path executable) throws IOException {
+        return Files.readAttributes(executable, "unix:dev,ino,size,lastModifiedTime,ctime", LinkOption.NOFOLLOW_LINKS);
     }
 
     private static String token(Session session, Path path) throws IOException {
@@ -351,6 +388,10 @@ public final class MobiSimulatorStdlibRead {
                     .append('\t').append(MobiLocalKlibRead.now()).append('\t').append(session.arguments)
                     .append('\t').append(session.before.digest()).append('\n');
             appendLibrary(body, token(session, session.stdlib), session.source);
+            if (session.linkerBefore != null && session.linkerAfter != null) {
+                appendLinker(body, "before", session.linkerBefore);
+                appendLinker(body, "after", session.linkerAfter);
+            }
             for (var entry : session.platforms.entrySet()) {
                 body.append("platform-source\t");
                 appendLibrary(body, token(session, entry.getKey()), entry.getValue());
@@ -371,6 +412,12 @@ public final class MobiSimulatorStdlibRead {
         } catch (IOException | NoSuchAlgorithmException | RuntimeException unavailable) {
             // Evidence is optional to the compiler, but required to verify this claim.
         }
+    }
+
+    private static void appendLinker(StringBuilder body, String stage, LinkerExecutable link) {
+        body.append("linker-executable-").append(stage).append('\t').append(link.observedAt()).append('\t')
+                .append("{developer}/").append(XCODE_LINKER).append('\t').append(link.identity().sha()).append('\t')
+                .append(link.identity().bytes()).append('\n');
     }
 
     private static void appendLibrary(StringBuilder body, String path, Library identity) {
