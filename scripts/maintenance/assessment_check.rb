@@ -13,6 +13,7 @@ require_relative 'lib/assessment_swift_exporter_runtime_jdk'
 require_relative 'lib/assessment_simulator_stdlib'
 require_relative 'lib/assessment_simulator_test_output'
 require_relative 'lib/assessment_ios_app_link_driver'
+require_relative 'lib/assessment_ios_app_linker'
 require_relative 'lib/assessment_provider_trace'
 require_relative 'adapters/assessment_qualification'
 require 'base64'
@@ -87,9 +88,10 @@ module Maintenance
 
     def observe_local_klibs(name)
       keys = %w[JAVA_TOOL_OPTIONS MOBI_KLIB_WORK MOBI_KLIB_CACHE MOBI_KLIB_HOME MOBI_KLIB_EVIDENCE MOBI_SWIFT_ARCHIVE_EVIDENCE
-        MOBI_NATIVE_COMPILER_JAR_EVIDENCE MOBI_NATIVE_COMPILER_JDK_EVIDENCE MOBI_SIM_TEST_STDLIB_EVIDENCE MOBI_SIM_TEST_DEVELOPER_DIR MOBI_SWIFT_EXPORTER_JAR_EVIDENCE MOBI_SWIFT_EXPORTER_JDK_EVIDENCE MOBI_JVM_IMAGE_EVIDENCE]
+        MOBI_NATIVE_COMPILER_JAR_EVIDENCE MOBI_NATIVE_COMPILER_JDK_EVIDENCE MOBI_SIM_TEST_STDLIB_EVIDENCE MOBI_SIM_TEST_DEVELOPER_DIR MOBI_SWIFT_EXPORTER_JAR_EVIDENCE MOBI_SWIFT_EXPORTER_JDK_EVIDENCE MOBI_JVM_IMAGE_EVIDENCE MOBI_XCODE_APP_LINKER_TRACE]
       prior = @env.slice(*keys)
       @env['MOBI_SWIFT_ARCHIVE_EVIDENCE'] = '1'
+      @env['MOBI_XCODE_APP_LINKER_TRACE'] = '1'
       if @resource_jar_agent
         output = File.join(@control, 'ios-klibs', name)
         native_compiler_output = File.join(@control, 'ios-native-compiler-jar', name)
@@ -117,9 +119,11 @@ module Maintenance
       test_output_before = AssessmentSimulatorTestOutput.snapshot(@work)
       developer = @assessment_host.fetch('developer_dir')
       driver_before = AssessmentIosAppLinkDriver.snapshot(developer)
+      linker_before = AssessmentIosAppLinker.snapshot(developer)
       start_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
       text = yield
       (@klib_command_windows ||= {})[name] = { 'start_ns' => start_ns, 'end_ns' => Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond) }
+      linker_after = AssessmentIosAppLinker.snapshot(developer)
       driver_after = AssessmentIosAppLinkDriver.snapshot(developer)
       (@simulator_test_output_windows ||= {})[name] = @klib_command_windows.fetch(name).merge(
         'before' => test_output_before, 'after' => AssessmentSimulatorTestOutput.snapshot(@work))
@@ -137,10 +141,14 @@ module Maintenance
       end
       archive = MobiSwiftExport::ArchiveEvidence.linked_archive(@work, name, start_ns)
       (@swift_archive_links ||= {})[name] = archive
-      (@ios_app_link_drivers ||= {})[name] = @klib_command_windows.fetch(name).merge(
-        'before' => driver_before, 'after' => driver_after, 'log_sha256' => @report.fetch('commands').last.fetch('sha256'),
-        'selection' => AssessmentIosAppLinkDriver.selection(text, @work, name, developer),
-        'archive_link_receipt_sha256' => Maintenance.digest(archive))
+      log_sha256 = @report.fetch('commands').last.fetch('sha256')
+      driver_selection = AssessmentIosAppLinkDriver.selection(text, @work, name, developer)
+      driver = @klib_command_windows.fetch(name).merge('before' => driver_before, 'after' => driver_after, 'log_sha256' => log_sha256,
+        'selection' => driver_selection, 'archive_link_receipt_sha256' => Maintenance.digest(archive))
+      (@ios_app_link_drivers ||= {})[name] = driver
+      (@ios_app_linkers ||= {})[name] = { 'before' => linker_before, 'after' => linker_after, 'log_sha256' => log_sha256,
+        'selection' => AssessmentIosAppLinker.selection(text, @work, name, developer, driver_selection),
+        'driver_observation_sha256' => Maintenance.digest(driver) }
       text
     ensure
       keys.each { |key| @env.delete(key) }
@@ -277,6 +285,7 @@ module Maintenance
       if @swift_archive_links
         classpaths['swift_export_archive_links'] = @swift_archive_links
         classpaths[AssessmentIosAppLinkDriver::PROOF] = @ios_app_link_drivers
+        classpaths[AssessmentIosAppLinker::PROOF] = @ios_app_linkers
         complete_archive_links = @swift_archive_links.keys.sort == AssessmentLocalKlibs::COMMANDS.sort &&
           @swift_archive_links.values.all? { |row| row['state'] == 'app_linked_archive_bytes_matched' && row['kotlin'] == versions.first }
         unless complete_archive_links

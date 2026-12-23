@@ -58,6 +58,10 @@ fi
 simulator_destination="$(ci_resolve_ios_simulator_destination)"
 echo "Using iOS simulator destination=${simulator_destination}"
 
+if [[ "${MOBI_VALIDATION:-0}" == 1 && "${MOBI_XCODE_APP_LINKER_TRACE:-0}" == 1 ]]; then
+  cmd+=("OTHER_LDFLAGS=\$(inherited) -v")
+fi
+
 cmd+=(
   -scheme app
   -configuration Debug

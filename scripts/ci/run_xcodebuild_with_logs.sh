@@ -68,6 +68,10 @@ cmd+=(
   "ARCHS=${IOS_SIMULATOR_ARCHS:-$(uname -m)}"
 )
 
+if [[ "${MOBI_VALIDATION:-0}" == 1 && "${MOBI_XCODE_APP_LINKER_TRACE:-0}" == 1 && "${configuration}" == Debug ]]; then
+  cmd+=("OTHER_LDFLAGS=\$(inherited) -v")
+fi
+
 cmd+=(build)
 
 if command -v xcbeautify >/dev/null 2>&1; then
