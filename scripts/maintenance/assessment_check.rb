@@ -6,6 +6,7 @@ require_relative 'lib/build_inputs'
 require_relative 'lib/assessment_ownership'
 require_relative 'lib/assessment_classpaths'
 require_relative 'lib/assessment_jvm_system_image'
+require_relative 'lib/assessment_jvm_compiler_jar'
 require_relative 'lib/assessment_swift_exporter_runtime_jdk'
 require_relative 'lib/assessment_simulator_stdlib'
 require_relative 'lib/assessment_provider_trace'
@@ -241,6 +242,7 @@ module Maintenance
       if @native
         java = @env.fetch('JAVA_HOME')
         classpaths.merge!(AssessmentJvmSystemImage.capture_android(@resource_jar_agent, java, @jvm_image_windows))
+        classpaths[AssessmentJvmCompilerJar::CAPTURE] = true
         classpaths[AssessmentJvmSystemImage::EXPORTER_PROOF] = AssessmentJvmSystemImage.capture(@resource_jar_agent, java, @exporter_image_windows,
           modules: [AssessmentJvmSystemImage::EXPORTER_MODULE], commands: AssessmentJvmSystemImage::EXPORTER_COMMANDS)
       end

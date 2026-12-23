@@ -24,21 +24,25 @@ public final class MobiJvmSystemImageRead {
     private static final class Scope {
         final String module;
         final String home;
+        final Class<?> compiler;
+        final String jar;
         boolean sampled;
         String sample;
 
-        Scope(String module, String home) {
+        Scope(String module, String home, Class<?> compiler) {
             this.module = module;
             this.home = home;
+            this.compiler = compiler;
+            this.jar = MobiJvmCompilerJarRead.observe(compiler);
         }
     }
 
-    public static void begin(String module, String home, boolean noJdk, String jdkRelease) {
+    public static void begin(String module, String home, boolean noJdk, String jdkRelease, Class<?> compiler) {
         SCOPE.remove();
         // An older API release can select ct.sym instead of the runtime image.
         boolean runtimeRelease = jdkRelease == null || jdkRelease.equals(Integer.toString(Runtime.version().feature()));
         if (OUTPUT != null && !noJdk && runtimeRelease && home != null && module != null && MODULES.contains(module)) {
-            SCOPE.set(new Scope(module, home));
+            SCOPE.set(new Scope(module, home, compiler));
         }
     }
 
@@ -86,8 +90,9 @@ public final class MobiJvmSystemImageRead {
         if (sequence > MAX_ANDROID_SAMPLES) return;
         Instant now = Instant.now();
         long nanos = now.getEpochSecond() * 1_000_000_000L + now.getNano();
+        String jar = scope.jar != null && scope.jar.equals(MobiJvmCompilerJarRead.observe(scope.compiler)) ? "\t" + scope.jar : "";
         String row = nanos + "\t" + scope.module + "\t" +
-                sha(scope.home.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + "\t" + scope.sample + "\n";
+                sha(scope.home.getBytes(java.nio.charset.StandardCharsets.UTF_8)) + "\t" + scope.sample + jar + "\n";
         try {
             Files.writeString(Path.of(OUTPUT, "compiler-" + ProcessHandle.current().pid() + "-" + sequence + ".tsv"), row,
                     java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE);

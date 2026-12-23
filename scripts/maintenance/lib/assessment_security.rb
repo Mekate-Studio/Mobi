@@ -7,7 +7,7 @@ require_relative 'jetifier_conditions'
 require_relative 'assessment_ownership'
 require_relative 'assessment_compiler_plugins'
 require_relative 'assessment_classpaths'
-require_relative 'assessment_jvm_system_image'
+require_relative 'assessment_jvm_compiler_jar'
 require_relative 'assessment_compiler_libraries'
 require_relative 'assessment_swift_exporter_classpath'
 require_relative 'assessment_swift_exporter_runtime_jdk'
@@ -133,6 +133,7 @@ module Maintenance
       { 'queries' => queries.uniq.sort_by { |query| JSON.generate(query) }, 'origins' => origins.transform_values { |value| value.uniq.sort },
         'gaps' => gaps.uniq.sort, 'archive_claims' => claims.uniq, 'downloaded_archive_count' => archives.size, 'swift_locked_package_count' => swift.size,
         'plugin_requirements' => plugin_requirements, 'library_requirements' => library_requirements,
+        'jvm_compiler_jar_selection' => capture[AssessmentJvmCompilerJar::CAPTURE] && AssessmentJvmCompilerJar.selection(jvm_images, owners['compiler_version']),
         'embedded_antlr_selection' => AssessmentEmbeddedAntlr.selection(provenance, ownership),
         'android_app_library_selections' => AssessmentAndroidAppOwnership.selections(graphs, owners, compiler_traces),
         'swift_exporter_classpath_selection' => AssessmentSwiftExporterClasspath.selection(graphs, owners, compiler_traces),
@@ -566,6 +567,12 @@ module Maintenance
         if (selection = inputs.fetch(phase)['swift_exporter_runtime_selection'])
           proof = AssessmentSwiftExporterRuntime.bind(selection, libraries[AssessmentSwiftExporterClasspath::PROOF], publishers: runtime_publishers)
           libraries[AssessmentSwiftExporterRuntime::PROOF] = proof
+          libraries['gaps'] = (libraries.fetch('gaps') | proof.fetch('gaps')).sort
+        end
+        if (selection = inputs.fetch(phase)['jvm_compiler_jar_selection'])
+          proof = AssessmentJvmCompilerJar.bind(selection, libraries.fetch('references', []), phase: phase,
+            now: now || Time.now.utc, max_age_seconds: publication_max_age_seconds)
+          libraries[AssessmentJvmCompilerJar::PROOF] = proof
           libraries['gaps'] = (libraries.fetch('gaps') | proof.fetch('gaps')).sort
         end
         receipt['compiler_library_ownership'] = libraries
