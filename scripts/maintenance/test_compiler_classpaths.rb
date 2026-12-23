@@ -876,8 +876,9 @@ module CompilerClasspathsTest
     end
   end
 
-  test('iOS app link driver binds the unique Clang command and stable local bytes to each archive receipt') do
+  test('iOS app link evidence binds the Clang command and its observed linker child to each archive receipt') do
     proof = Maintenance::AssessmentIosAppLinkDriver
+    linker = Maintenance::AssessmentIosAppLinker
     Dir.mktmpdir do |root|
       root = File.realpath(root)
       work = File.join(root, 'work with space')
@@ -889,15 +890,24 @@ module CompilerClasspathsTest
       before = proof.snapshot(developer)
       assert(before.fetch('identity') == { 'sha256' => Maintenance.file_sha(clang), 'bytes' => File.size(clang) })
       driver = before.reject { |key, _| key == 'observed_at_ns' }
+      ld = File.join(developer, linker::LINKER)
+      File.binwrite(ld, "linker binary\0")
+      File.chmod(0o755, ld)
+      link_sample = linker.snapshot(developer).reject { |key, _| key == 'observed_at_ns' }
+      assert(link_sample['identity'] == { 'sha256' => Maintenance.file_sha(ld), 'bytes' => File.size(ld) })
 
       archives = {}
+      linker_windows = {}
       windows = proof::COMMANDS.zip(%w[built reused]).each_with_index.to_h do |(command, mode), index|
         derived = File.join(work, proof::ARCHIVE::DERIVED.fetch(command))
         product = File.join(derived, proof::PRODUCT)
         dependency = File.join(derived, proof::ARCHIVE::DEPENDENCY_INFO)
         argv = [clang, '-target', 'arm64-apple-ios26.0-simulator', '-dynamiclib', '-lMobiNative',
-          '-Xlinker', '-dependency_info', '-Xlinker', dependency, '-o', product]
+          '-Xlinker', '-dependency_info', '-Xlinker', dependency, '-o', product, '-v']
+        child = [ld, '-arch', 'arm64', '-platform_version', 'ios-simulator', '26.0', '27.3', '-dylib',
+          '-lMobiNative', '-dependency_info', dependency, '-o', product]
         log = "Ld #{product} normal (in target 'app' from project 'module')\n    cd #{Shellwords.escape(work)}\n    #{Shellwords.join(argv)}\n"
+        verbose = log + "Apple clang version fixture\n #{Shellwords.join(child)}\n\n"
         selection = proof.selection(log, work, command, developer)
         assert(selection && selection['driver'] == proof::DRIVER_TOKEN && selection['argv_sha256'] == Maintenance.digest(argv))
         assert(proof.selection(log + log, work, command, developer).nil?)
@@ -910,13 +920,35 @@ module CompilerClasspathsTest
           'linked_product_path' => selection.fetch('linked_product_path'), 'linker_dependency_sha256' => 'c' * 64,
           'linked_product' => { 'sha256' => 'd' * 64, 'bytes' => 128 }, 'linked_at_ns' => start + 5 }
         archives[command] = receipt
-        [command, { 'before' => driver.merge('observed_at_ns' => start - 1), 'after' => driver.merge('observed_at_ns' => start + 11),
-          'start_ns' => start, 'end_ns' => start + 10, 'selection' => selection, 'log_sha256' => Digest::SHA256.hexdigest(log),
-          'archive_link_receipt_sha256' => Maintenance.digest(receipt) }]
+        driver_window = { 'before' => driver.merge('observed_at_ns' => start - 2), 'after' => driver.merge('observed_at_ns' => start + 12),
+          'start_ns' => start, 'end_ns' => start + 10, 'selection' => selection, 'log_sha256' => Digest::SHA256.hexdigest(verbose),
+          'archive_link_receipt_sha256' => Maintenance.digest(receipt) }
+        actual = linker.selection(verbose, work, command, developer, selection)
+        assert(actual && actual['linker_argv_sha256'] == Maintenance.digest(child))
+        assert(linker.selection(log, work, command, developer, selection).nil?)
+        assert(linker.selection(log + " #{Shellwords.join(child)}\n" * 2, work, command, developer, selection).nil?)
+        assert(linker.selection(log + " #{Shellwords.join(child).sub('ios-simulator', 'ios')}\n", work, command, developer, selection).nil?)
+        linker_windows[command] = { 'before' => link_sample.merge('observed_at_ns' => start - 1),
+          'after' => link_sample.merge('observed_at_ns' => start + 11), 'selection' => actual,
+          'log_sha256' => driver_window.fetch('log_sha256'), 'driver_observation_sha256' => Maintenance.digest(driver_window) }
+        [command, driver_window]
       end
-      capture = { proof::PROOF => windows, 'swift_export_archive_links' => archives }
+      capture = { proof::PROOF => windows, linker::PROOF => linker_windows, 'swift_export_archive_links' => archives }
       result = proof.derive(capture, '2.5.0')
       assert(result['state'] == proof::MATCHED && result.fetch('bindings').map { |link| link['archive_mode'] } == %w[built reused])
+      selected = linker.derive(capture, result)
+      assert(selected['state'] == linker::MATCHED && selected.dig('linker', 'identity') == link_sample['identity'])
+
+      [
+        ->(window) { window.delete('before') },
+        ->(window) { window['after']['identity'] = { 'sha256' => '0' * 64, 'bytes' => File.size(ld) } },
+        ->(window) { window['selection']['driver_argv_sha256'] = '0' * 64 },
+        ->(window) { window['driver_observation_sha256'] = '0' * 64 }
+      ].each do |change|
+        altered = Marshal.load(Marshal.dump(capture))
+        change.call(altered.dig(linker::PROOF, 'ios-build-debug'))
+        assert(linker.derive(altered, result)['gaps'] == [linker::GAP])
+      end
 
       [
         ->(window) { window.delete('before') },

@@ -20,21 +20,21 @@ module Maintenance
     SHA = /\A[a-f0-9]{64}\z/
     module_function
 
-    def snapshot(developer)
-      path = File.join(developer, DRIVER)
+    def snapshot(developer, tool: DRIVER, limit: MAX_BYTES)
+      path = File.join(developer, tool)
       ARCHIVE.owned_file!(path, [developer])
       return unless File.executable?(path)
 
-      identity, stat = ARCHIVE.read_file(path, MAX_BYTES)
+      identity, stat = ARCHIVE.read_file(path, limit)
       return unless File.realpath(path) == path
 
-      { 'path' => DRIVER_TOKEN, 'identity' => identity, 'stat_sha256' => Maintenance.digest(stat),
+      { 'path' => '{developer}/' + tool, 'identity' => identity, 'stat_sha256' => Maintenance.digest(stat),
         'observed_at_ns' => ARCHIVE.now_ns }
     rescue ARCHIVE::Unavailable, SystemCallError
       nil
     end
 
-    def selection(text, work, command, developer)
+    def link_block(text, work, command)
       return unless text.bytesize <= MAX_LOG_BYTES
 
       derived = File.join(work, ARCHIVE::DERIVED.fetch(command))
@@ -55,7 +55,20 @@ module Maintenance
       directory, command_line = lines.values_at(index + 1, index + 2)
       return unless directory&.start_with?('    cd ') && command_line&.start_with?('    ') && command_line.bytesize <= MAX_ARGV_BYTES
 
-      argv = Shellwords.split(command_line)
+      details = lines[index + 3, 129].take_while { |line| !line.strip.empty? }
+      { 'argv' => Shellwords.split(command_line), 'details' => details }
+    rescue ArgumentError, KeyError
+      nil
+    end
+
+    def selection(text, work, command, developer)
+      block = link_block(text, work, command)
+      return unless block
+
+      derived = File.join(work, ARCHIVE::DERIVED.fetch(command))
+      product = File.join(derived, PRODUCT)
+      dependency = File.join(derived, ARCHIVE::DEPENDENCY_INFO)
+      argv = block.fetch('argv')
       return unless argv.first == File.join(developer, DRIVER) &&
         argv.count('-target') == 1 && argv[argv.index('-target') + 1].to_s.match?(/\Aarm64-apple-ios\d+(?:\.\d+)*-simulator\z/) &&
         argv.count('-dynamiclib') == 1 && argv.count('-lMobiNative') == 1 && argv.count('-o') == 1 &&
@@ -109,11 +122,11 @@ module Maintenance
       result.merge('reason' => 'app_link_driver_observation_invalid')
     end
 
-    def valid_snapshot?(sample)
-      return false unless sample.is_a?(Hash) && sample['path'] == DRIVER_TOKEN && SHA.match?(sample['stat_sha256'].to_s)
+    def valid_snapshot?(sample, path: DRIVER_TOKEN, limit: MAX_BYTES)
+      return false unless sample.is_a?(Hash) && sample['path'] == path && SHA.match?(sample['stat_sha256'].to_s)
 
       identity = sample['identity']
-      identity.is_a?(Hash) && SHA.match?(identity['sha256'].to_s) && identity['bytes'].is_a?(Integer) && identity['bytes'].between?(1, MAX_BYTES)
+      identity.is_a?(Hash) && SHA.match?(identity['sha256'].to_s) && identity['bytes'].is_a?(Integer) && identity['bytes'].between?(1, limit)
     end
 
     def app_link?(window, archive, command, version, mode)
