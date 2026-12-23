@@ -8,6 +8,7 @@ require_relative 'assessment_ownership'
 require_relative 'assessment_compiler_plugins'
 require_relative 'assessment_classpaths'
 require_relative 'assessment_jvm_compiler_jar'
+require_relative 'assessment_native_compiler_jar'
 require_relative 'assessment_compiler_libraries'
 require_relative 'assessment_swift_exporter_classpath'
 require_relative 'assessment_swift_exporter_runtime_jdk'
@@ -52,6 +53,12 @@ module Maintenance
       end
       stdlib = AssessmentSimulatorStdlib.derive(capture, compiler_traces, owners['compiler_version'])
       gaps << AssessmentSimulatorStdlib::GAP unless stdlib['state'] == 'test_link_stdlib_bytes_matched'
+      native_compiler = {}
+      native_proof = AssessmentNativeCompilerJar::PROOF
+      if capture.key?(native_proof) || Array(capture['invocations']).any? { |call| call['producer'] == 'konanc' }
+        native_compiler[native_proof] = AssessmentNativeCompilerJar.derive(capture[native_proof], compiler_traces, downloaded_artifacts, owners['compiler_version'])
+        gaps.concat(native_compiler.fetch(native_proof).fetch('gaps'))
+      end
       simulator_platforms = AssessmentSimulatorStdlib.derive_platforms(capture, stdlib)
       gaps << AssessmentSimulatorStdlib::PLATFORM_GAP unless simulator_platforms['state'] == 'test_link_platform_klib_bytes_matched'
       plugin_requirements = AssessmentCompilerPlugins.requirements(owners, authority: plugin_authority)
@@ -144,7 +151,7 @@ module Maintenance
           'simulator_test_platform_klibs' => simulator_platforms,
           'byte_bindings' => ownership.slice('state', 'authority', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(ownership)),
           'compiler_classpaths' => classpaths.slice('state', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(classpaths)))
-          .merge(jvm_images) }
+          .merge(jvm_images, native_compiler) }
     rescue KeyError, TypeError, NoMethodError, URI::InvalidURIError
       raise Failure, 'Malformed assessment security provenance'
     end

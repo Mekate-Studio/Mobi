@@ -5,7 +5,7 @@ require_relative 'build_inputs'
 module Maintenance
   module AssessmentAndroidResourceJar
     SOURCES = %w[MobiResourceJarAgent.java MobiResourceJarRead.java MobiOutputDirectoryRead.java MobiLocalKlibRead.java MobiNativeStdlibTrace.java
-      MobiSimulatorStdlibRead.java MobiSwiftExporterJarRead.java MobiSwiftExporterRuntimeJdkRead.java MobiJvmSystemImageRead.java MobiJvmCompilerJarRead.java].freeze
+      MobiSimulatorStdlibRead.java MobiSwiftExporterJarRead.java MobiSwiftExporterRuntimeJdkRead.java MobiJvmSystemImageRead.java MobiCompilerJarRead.java MobiNativeCompilerJarRead.java].freeze
     VERSIONS = %w[2.5.0-RC 2.5.0].freeze
     MAX_BYTES = 64 * 1024
     MAX_EVENTS = 8
@@ -38,7 +38,8 @@ module Maintenance
           MobiOutputDirectoryRead MobiOutputDirectoryRead$FileValue MobiOutputDirectoryRead$Identity
           MobiOutputDirectoryRead$Input MobiOutputDirectoryRead$Session MobiOutputDirectoryRead$Budget
           MobiSwiftExporterJarRead MobiSwiftExporterRuntimeJdkRead MobiSwiftExporterRuntimeJdkRead$Identity
-          MobiJvmSystemImageRead MobiJvmSystemImageRead$Scope MobiJvmCompilerJarRead MobiJvmCompilerJarRead$Jar
+          MobiJvmSystemImageRead MobiJvmSystemImageRead$Scope MobiCompilerJarRead MobiCompilerJarRead$Jar MobiCompilerJarRead$Compiler
+          MobiNativeCompilerJarRead MobiNativeCompilerJarRead$Session
         ].flat_map { |name| ['-C', classes, "mobi/maintenance/#{name}.class"] }]
       ]
       commands = [compile, *packaging]
