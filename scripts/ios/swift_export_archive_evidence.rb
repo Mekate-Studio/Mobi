@@ -253,7 +253,8 @@ module MobiSwiftExport
       result = { 'state' => 'app_linked_archive_bytes_matched', 'mode' => use.fetch('mode'), 'kotlin' => stored.fetch('kotlin'),
         'inputs' => stored.fetch('inputs').group_by { |row| row.fetch('role') }.transform_values(&:size),
         'archive' => identity, 'receipt_sha256' => use.fetch('receipt_sha256'),
-        'linker_dependency_sha256' => dependency_sha256, 'linked_product' => read_file(product, MAX_FILE).first }
+        'linker_dependency_sha256' => dependency_sha256, 'linked_at_ns' => linked_at,
+        'linked_product_path' => '{work}' + product.delete_prefix(work), 'linked_product' => read_file(product, MAX_FILE).first }
       if NativeStdlibEvidence.verified?(stored)
         result['implicit_stdlib'] = { 'state' => 'matched', 'identity' => stored.fetch('implicit_stdlib_input'),
           'fresh_compiler_cache' => 'none_selected' }

@@ -876,6 +876,63 @@ module CompilerClasspathsTest
     end
   end
 
+  test('iOS app link driver binds the unique Clang command and stable local bytes to each archive receipt') do
+    proof = Maintenance::AssessmentIosAppLinkDriver
+    Dir.mktmpdir do |root|
+      root = File.realpath(root)
+      work = File.join(root, 'work with space')
+      developer = File.join(root, 'Developer')
+      clang = File.join(developer, proof::DRIVER)
+      FileUtils.mkdir_p(File.dirname(clang))
+      File.binwrite(clang, "driver binary\0")
+      File.chmod(0o755, clang)
+      before = proof.snapshot(developer)
+      assert(before.fetch('identity') == { 'sha256' => Maintenance.file_sha(clang), 'bytes' => File.size(clang) })
+      driver = before.reject { |key, _| key == 'observed_at_ns' }
+
+      archives = {}
+      windows = proof::COMMANDS.zip(%w[built reused]).each_with_index.to_h do |(command, mode), index|
+        derived = File.join(work, proof::ARCHIVE::DERIVED.fetch(command))
+        product = File.join(derived, proof::PRODUCT)
+        dependency = File.join(derived, proof::ARCHIVE::DEPENDENCY_INFO)
+        argv = [clang, '-target', 'arm64-apple-ios26.0-simulator', '-dynamiclib', '-lMobiNative',
+          '-Xlinker', '-dependency_info', '-Xlinker', dependency, '-o', product]
+        log = "Ld #{product} normal (in target 'app' from project 'module')\n    cd #{Shellwords.escape(work)}\n    #{Shellwords.join(argv)}\n"
+        selection = proof.selection(log, work, command, developer)
+        assert(selection && selection['driver'] == proof::DRIVER_TOKEN && selection['argv_sha256'] == Maintenance.digest(argv))
+        assert(proof.selection(log + log, work, command, developer).nil?)
+        assert(proof.selection(log.sub('-lMobiNative', '-lOther'), work, command, developer).nil?)
+        assert(proof.selection(log.sub('ios26.0-simulator', 'ios26.0'), work, command, developer).nil?)
+        assert(proof.selection(log.sub(Shellwords.escape(dependency), '/other.dat'), work, command, developer).nil?)
+
+        start = 10 + index * 50
+        receipt = { 'state' => 'app_linked_archive_bytes_matched', 'mode' => mode, 'kotlin' => '2.5.0',
+          'linked_product_path' => selection.fetch('linked_product_path'), 'linker_dependency_sha256' => 'c' * 64,
+          'linked_product' => { 'sha256' => 'd' * 64, 'bytes' => 128 }, 'linked_at_ns' => start + 5 }
+        archives[command] = receipt
+        [command, { 'before' => driver.merge('observed_at_ns' => start - 1), 'after' => driver.merge('observed_at_ns' => start + 11),
+          'start_ns' => start, 'end_ns' => start + 10, 'selection' => selection, 'log_sha256' => Digest::SHA256.hexdigest(log),
+          'archive_link_receipt_sha256' => Maintenance.digest(receipt) }]
+      end
+      capture = { proof::PROOF => windows, 'swift_export_archive_links' => archives }
+      result = proof.derive(capture, '2.5.0')
+      assert(result['state'] == proof::MATCHED && result.fetch('bindings').map { |link| link['archive_mode'] } == %w[built reused])
+
+      [
+        ->(window) { window.delete('before') },
+        ->(window) { window['after']['identity'] = { 'sha256' => '0' * 64, 'bytes' => File.size(clang) } },
+        ->(window) { window['after']['stat_sha256'] = '0' * 64 },
+        ->(window) { window['after']['observed_at_ns'] = window.fetch('start_ns') },
+        ->(window) { window['selection']['driver'] = '{developer}/usr/bin/clang' },
+        ->(window) { window['archive_link_receipt_sha256'] = '0' * 64 }
+      ].each do |change|
+        altered = Marshal.load(Marshal.dump(capture))
+        change.call(altered.dig(proof::PROOF, 'ios-build-debug'))
+        assert(proof.derive(altered, '2.5.0')['gaps'] == [proof::GAP])
+      end
+    end
+  end
+
   if $PROGRAM_NAME == __FILE__
     failures = 0
     @tests.each do |name, block|
