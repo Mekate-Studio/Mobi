@@ -11,6 +11,7 @@ require_relative 'lib/assessment_native_compiler_jar'
 require_relative 'lib/assessment_native_runtime_jdk'
 require_relative 'lib/assessment_swift_exporter_runtime_jdk'
 require_relative 'lib/assessment_simulator_stdlib'
+require_relative 'lib/assessment_simulator_test_output'
 require_relative 'lib/assessment_provider_trace'
 require_relative 'adapters/assessment_qualification'
 require 'base64'
@@ -112,9 +113,12 @@ module Maintenance
       java = @env.fetch('JAVA_HOME') if image_output
       image_before = AssessmentJvmSystemImage.sample(java) if image_output
       runtime_before = AssessmentMappedJdk.sample(java) if runtime_jdk_output
+      test_output_before = AssessmentSimulatorTestOutput.snapshot(@work)
       start_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
       text = yield
       (@klib_command_windows ||= {})[name] = { 'start_ns' => start_ns, 'end_ns' => Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond) }
+      (@simulator_test_output_windows ||= {})[name] = @klib_command_windows.fetch(name).merge(
+        'before' => test_output_before, 'after' => AssessmentSimulatorTestOutput.snapshot(@work))
       if image_output
         (@exporter_image_windows ||= {})[name] = @klib_command_windows.fetch(name).merge('before' => image_before,
           'after' => AssessmentJvmSystemImage.sample(java))
@@ -249,6 +253,7 @@ module Maintenance
         java = @env.fetch('JAVA_HOME')
         classpaths.merge!(AssessmentJvmSystemImage.capture_android(@resource_jar_agent, java, @jvm_image_windows))
         classpaths[AssessmentJvmCompilerJar::CAPTURE] = true
+        classpaths[AssessmentSimulatorTestOutput::PROOF] = @simulator_test_output_windows
         classpaths[AssessmentNativeCompilerJar::PROOF] = AssessmentNativeCompilerJar.capture(
           File.join(@control, 'ios-native-compiler-jar'), @klib_command_windows)
         classpaths[AssessmentNativeRuntimeJdk::PROOF] = AssessmentNativeRuntimeJdk.capture(

@@ -16,6 +16,7 @@ require_relative 'assessment_swift_exporter_runtime_jdk'
 require_relative 'assessment_android_app_ownership'
 require_relative 'assessment_android_transform'
 require_relative 'assessment_simulator_stdlib'
+require_relative 'assessment_simulator_test_output'
 require_relative 'assessment_archive_jar_cache'
 require_relative 'assessment_embedded_antlr'
 
@@ -66,7 +67,10 @@ module Maintenance
       simulator_platforms = AssessmentSimulatorStdlib.derive_platforms(capture, stdlib)
       gaps << AssessmentSimulatorStdlib::PLATFORM_GAP unless simulator_platforms['state'] == 'test_link_platform_klib_bytes_matched'
       simulator_linker = AssessmentSimulatorStdlib.derive_linker(capture, stdlib)
-      gaps.concat(simulator_linker.fetch('gaps')) if capture.key?('ios_simulator_test_stdlib') || Array(capture['invocations']).any? { |call| call['producer'] == 'konanc' }
+      simulator_output = AssessmentSimulatorTestOutput.derive(capture, compiler_traces, simulator_linker)
+      if capture.key?('ios_simulator_test_stdlib') || Array(capture['invocations']).any? { |call| call['producer'] == 'konanc' }
+        gaps.concat(simulator_linker.fetch('gaps'), simulator_output.fetch('gaps'))
+      end
       plugin_requirements = AssessmentCompilerPlugins.requirements(owners, authority: plugin_authority)
       gaps.concat(plugin_requirements.fetch('gaps'))
       plugin_requirements.fetch('roots').each do |component|
@@ -156,6 +160,7 @@ module Maintenance
           'simulator_test_stdlib' => stdlib,
           'simulator_test_platform_klibs' => simulator_platforms,
           'simulator_test_linker' => simulator_linker,
+          'simulator_test_executable_output' => simulator_output,
           'byte_bindings' => ownership.slice('state', 'authority', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(ownership)),
           'compiler_classpaths' => classpaths.slice('state', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(classpaths)))
           .merge(jvm_images, native_compiler) }

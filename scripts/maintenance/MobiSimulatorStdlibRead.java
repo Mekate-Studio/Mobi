@@ -31,6 +31,7 @@ public final class MobiSimulatorStdlibRead {
     private static final long SOURCE_BYTES = 64L * 1024 * 1024;
     private static final long CACHE_BYTES = 128L * 1024 * 1024;
     private static final long LINKER_BYTES = 16L * 1024 * 1024;
+    private static final long OUTPUT_BYTES = 128L * 1024 * 1024;
     private static final int MAX_FILELIST = 2 * 1024 * 1024;
     private static final ThreadLocal<Session> ACTIVE = new ThreadLocal<>();
 
@@ -383,11 +384,18 @@ public final class MobiSimulatorStdlibRead {
         try {
             if (!session.source.equals(library(session.stdlib, MAX_FILES, SOURCE_BYTES)) ||
                     !session.platforms.equals(platformLibraries(session, session.platforms.keySet()))) return;
+            // The successful compiler has finished all work on the test executable.
+            Identity output = linkOutput(session);
+            long outputObservedAt = MobiLocalKlibRead.now();
             var process = ProcessHandle.current();
             var body = new StringBuilder().append(process.parent().orElseThrow().pid()).append('\t').append(session.start)
                     .append('\t').append(MobiLocalKlibRead.now()).append('\t').append(session.arguments)
                     .append('\t').append(session.before.digest()).append('\n');
             appendLibrary(body, token(session, session.stdlib), session.source);
+            if (output != null) {
+                body.append("link-output\t").append(outputObservedAt).append('\t').append("{work}/").append(OUTPUT)
+                        .append('\t').append(output.sha()).append('\t').append(output.bytes()).append('\n');
+            }
             if (session.linkerBefore != null && session.linkerAfter != null) {
                 appendLinker(body, "before", session.linkerBefore);
                 appendLinker(body, "after", session.linkerAfter);
@@ -411,6 +419,17 @@ public final class MobiSimulatorStdlibRead {
             }
         } catch (IOException | NoSuchAlgorithmException | RuntimeException unavailable) {
             // Evidence is optional to the compiler, but required to verify this claim.
+        }
+    }
+
+    private static Identity linkOutput(Session session) {
+        try {
+            if (!Files.isExecutable(session.output)) return null;
+
+            Identity identity = file(session.output, OUTPUT_BYTES);
+            return identity.bytes() > 0 ? identity : null;
+        } catch (IOException | NoSuchAlgorithmException | RuntimeException unavailable) {
+            return null;
         }
     }
 

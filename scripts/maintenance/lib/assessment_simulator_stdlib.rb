@@ -10,6 +10,7 @@ module Maintenance
     LINKER_MATCHED = 'simulator_test_link_executable_bytes_matched'
     XCODE_LINKER = '{developer}/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld'
     MAX_LINKER_BYTES = 16 * 1024 * 1024
+    MAX_OUTPUT_BYTES = 128 * 1024 * 1024
     PLATFORM_ROOT = 'platform/ios_simulator_arm64'
     PLATFORM_NAME = /\Aorg\.jetbrains\.kotlin\.native\.platform\.[A-Za-z0-9_]{1,80}\z/
     MAX_PLATFORMS = 256
@@ -43,13 +44,14 @@ module Maintenance
 
     def parse(body, pid)
       header, source, *files = body.lines(chomp: true)
-      return unless header && source && files.size <= MAX_FILES + MAX_PLATFORMS + 2
+      return unless header && source && files.size <= MAX_FILES + MAX_PLATFORMS + 3
 
       head = /\A([1-9]\d{0,8})\t([1-9]\d{0,19})\t([1-9]\d{0,19})\t([a-f0-9]{64})\t([a-f0-9]{64})\z/.match(header)
       library = library_row(source)
       return unless head && library
 
       linker_rows, files = files.partition { |line| line.start_with?('linker-executable-') }
+      output_rows, files = files.partition { |line| line.start_with?("link-output\t") }
       platforms, archives = files.partition { |line| line.start_with?("platform-source\t") }
       platform_cache, stdlib_cache = archives.partition { |line| line.start_with?("platform-cache\t") }
       return if platforms.size > MAX_PLATFORMS || archives.size > MAX_FILES
@@ -69,6 +71,8 @@ module Maintenance
       event.merge!('platform_libraries' => selected, 'platform_linker_caches' => linked) unless selected.empty? && linked.empty?
       linker = linker_rows.size == 2 && linker_observations(linker_rows)
       event['linker_executable'] = linker if linker
+      output = output_row(output_rows.first) if output_rows.one?
+      event['link_output'] = output if output
       event
     end
 
@@ -79,6 +83,14 @@ module Maintenance
 
         [stage, { 'observed_at_ns' => match[1].to_i, 'path' => XCODE_LINKER, 'sha256' => match[2], 'bytes' => match[3].to_i }]
       end
+    end
+
+    def output_row(line)
+      match = /\Alink-output\t([1-9]\d{0,19})\t(.+)\z/.match(line)
+      return unless match
+
+      bytes = byte_row(match[2], MAX_OUTPUT_BYTES)
+      bytes.merge('observed_at_ns' => match[1].to_i) if bytes && bytes['path'] == OUTPUT
     end
 
     def library_row(line)
