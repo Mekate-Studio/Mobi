@@ -53,6 +53,7 @@ module Maintenance
           sdk = '{developer}' + sysroot.delete_prefix(developer)
           selection['libsystem_sysroot'] = sdk if argv.count('-lSystem') == 1
           selection['libcpp_sysroot'] = sdk if argv.count('-lc++') == 1
+          selection['libobjc_sysroot'] = sdk if argv.count('-lobjc') == 1
         end
       end
       selection

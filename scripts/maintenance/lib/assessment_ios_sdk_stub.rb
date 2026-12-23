@@ -7,7 +7,8 @@ module Maintenance
   module AssessmentIosSdkStub
     LIBRARIES = {
       'libsystem' => %w[usr/lib/libSystem.tbd usr/lib/libSystem.B.tbd].freeze,
-      'libcpp' => %w[usr/lib/libc++.tbd usr/lib/libc++.1.tbd].freeze
+      'libcpp' => %w[usr/lib/libc++.tbd usr/lib/libc++.1.tbd].freeze,
+      'libobjc' => %w[usr/lib/libobjc.tbd usr/lib/libobjc.A.tbd].freeze
     }.freeze
     LINKER = AssessmentIosAppLinker
     ARCHIVE = AssessmentIosAppLinkDriver::ARCHIVE

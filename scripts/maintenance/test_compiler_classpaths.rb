@@ -906,7 +906,7 @@ module CompilerClasspathsTest
           '-Xlinker', '-dependency_info', '-Xlinker', dependency, '-o', product, '-v']
         sdk_suffix = '/Platforms/iPhoneSimulator.platform/Developer/SDKs/iPhoneSimulator27.3.sdk'
         child = [ld, '-arch', 'arm64', '-platform_version', 'ios-simulator', '26.0', '27.3', '-dylib',
-          '-lMobiNative', '-dependency_info', dependency, '-syslibroot', developer + sdk_suffix, '-lSystem', '-lc++', '-o', product]
+          '-lMobiNative', '-dependency_info', dependency, '-syslibroot', developer + sdk_suffix, '-lSystem', '-lc++', '-lobjc', '-o', product]
         log = "Ld #{product} normal (in target 'app' from project 'module')\n    cd #{Shellwords.escape(work)}\n    #{Shellwords.join(argv)}\n"
         verbose = log + "Apple clang version fixture\n #{Shellwords.join(child)}\n\n"
         selection = proof.selection(log, work, command, developer)
@@ -926,9 +926,11 @@ module CompilerClasspathsTest
           'archive_link_receipt_sha256' => Maintenance.digest(receipt) }
         actual = linker.selection(verbose, work, command, developer, selection)
         assert(actual && actual['linker_argv_sha256'] == Maintenance.digest(child))
-        assert(actual.values_at('libsystem_sysroot', 'libcpp_sysroot') == ['{developer}' + sdk_suffix] * 2)
+        assert(actual.values_at('libsystem_sysroot', 'libcpp_sysroot', 'libobjc_sysroot') == ['{developer}' + sdk_suffix] * 3)
         ambiguous = linker.selection(verbose.sub('-lc++', '-lc++ -lc++'), work, command, developer, selection)
         assert(ambiguous['libsystem_sysroot'] == '{developer}' + sdk_suffix && !ambiguous.key?('libcpp_sysroot'))
+        ambiguous_objc = linker.selection(verbose.sub('-lobjc', '-lobjc -lobjc'), work, command, developer, selection)
+        assert(ambiguous_objc['libcpp_sysroot'] == '{developer}' + sdk_suffix && !ambiguous_objc.key?('libobjc_sysroot'))
         assert(linker.selection(log, work, command, developer, selection).nil?)
         assert(linker.selection(log + " #{Shellwords.join(child)}\n" * 2, work, command, developer, selection).nil?)
         assert(linker.selection(log + " #{Shellwords.join(child).sub('ios-simulator', 'ios')}\n", work, command, developer, selection).nil?)
@@ -1021,6 +1023,9 @@ module CompilerClasspathsTest
           updated = archive.merge('linker_dependency_sha256' => Maintenance.file_sha(dep))
           updated_dependencies = proof.dependencies(work, command, developer, sdk, updated)
           assert(updated_dependencies[library].nil? && updated_dependencies.dig(sibling, 'path') == proof.token(developer, sibling_path))
+          File.binwrite(dep, bytes.sub("\x10#{alias_path}", "\x11#{alias_path}"))
+          lookup_only = archive.merge('linker_dependency_sha256' => Maintenance.file_sha(dep))
+          assert(proof.dependencies(work, command, developer, sdk, lookup_only)[library].nil?)
           bindings << { 'command' => command, 'archive_mode' => mode, 'linker_dependency_sha256' => digest,
             'selection' => { "#{library}_sysroot" => sample.fetch('sysroot') } }
           [command, { 'before' => sample.merge('observed_at_ns' => start - 1), 'after' => sample.merge('observed_at_ns' => start + 11),
