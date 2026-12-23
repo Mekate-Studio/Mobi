@@ -12,6 +12,7 @@ require_relative 'lib/assessment_native_runtime_jdk'
 require_relative 'lib/assessment_swift_exporter_runtime_jdk'
 require_relative 'lib/assessment_simulator_stdlib'
 require_relative 'lib/assessment_simulator_test_output'
+require_relative 'lib/assessment_ios_app_link_driver'
 require_relative 'lib/assessment_provider_trace'
 require_relative 'adapters/assessment_qualification'
 require 'base64'
@@ -114,9 +115,12 @@ module Maintenance
       image_before = AssessmentJvmSystemImage.sample(java) if image_output
       runtime_before = AssessmentMappedJdk.sample(java) if runtime_jdk_output
       test_output_before = AssessmentSimulatorTestOutput.snapshot(@work)
+      developer = @assessment_host.fetch('developer_dir')
+      driver_before = AssessmentIosAppLinkDriver.snapshot(developer)
       start_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
       text = yield
       (@klib_command_windows ||= {})[name] = { 'start_ns' => start_ns, 'end_ns' => Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond) }
+      driver_after = AssessmentIosAppLinkDriver.snapshot(developer)
       (@simulator_test_output_windows ||= {})[name] = @klib_command_windows.fetch(name).merge(
         'before' => test_output_before, 'after' => AssessmentSimulatorTestOutput.snapshot(@work))
       if image_output
@@ -131,7 +135,12 @@ module Maintenance
         (@swift_exporter_jar_windows ||= {})[name] = @klib_command_windows.fetch(name).merge(
           'producer_identity' => AssessmentSwiftExporterLocalJar.fingerprint(@work))
       end
-      (@swift_archive_links ||= {})[name] = MobiSwiftExport::ArchiveEvidence.linked_archive(@work, name, start_ns)
+      archive = MobiSwiftExport::ArchiveEvidence.linked_archive(@work, name, start_ns)
+      (@swift_archive_links ||= {})[name] = archive
+      (@ios_app_link_drivers ||= {})[name] = @klib_command_windows.fetch(name).merge(
+        'before' => driver_before, 'after' => driver_after, 'log_sha256' => @report.fetch('commands').last.fetch('sha256'),
+        'selection' => AssessmentIosAppLinkDriver.selection(text, @work, name, developer),
+        'archive_link_receipt_sha256' => Maintenance.digest(archive))
       text
     ensure
       keys.each { |key| @env.delete(key) }
@@ -267,6 +276,7 @@ module Maintenance
       classpaths['ios_simulator_test_stdlib'] = test_stdlib if test_stdlib
       if @swift_archive_links
         classpaths['swift_export_archive_links'] = @swift_archive_links
+        classpaths[AssessmentIosAppLinkDriver::PROOF] = @ios_app_link_drivers
         complete_archive_links = @swift_archive_links.keys.sort == AssessmentLocalKlibs::COMMANDS.sort &&
           @swift_archive_links.values.all? { |row| row['state'] == 'app_linked_archive_bytes_matched' && row['kotlin'] == versions.first }
         unless complete_archive_links
