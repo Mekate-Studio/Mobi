@@ -2033,7 +2033,12 @@ module ReleaseAssessmentTest
       system('/usr/bin/git', 'init', '--quiet', root) || raise('git init failed')
       File.write(File.join(root, '.gitignore'), ".maintenance/\nevidence/\n")
       File.write(File.join(root, 'kotlin'), "kotlin_cli_version=0.14.1\n")
-      File.write(File.join(root, 'maintenance-policy.json'), JSON.generate('automatic_adoption' => false, 'minimum_release_age_days' => 7))
+      File.write(File.join(root, 'maintenance-policy.json'), JSON.generate('automatic_adoption' => false, 'minimum_release_age_days' => 7, 'release_evidence_max_age_hours' => 24))
+      # The discovery bot's historical limit excludes both fixture versions.
+      # The repo-owned decision must still use its own assessment policy.
+      File.write(File.join(root, 'renovate.json'), JSON.generate('packageRules' => [
+        { 'matchDatasources' => ['maven'], 'matchPackageNames' => ['dev.zacsweers.metro:runtime'], 'allowedVersions' => '<=1.4.5' }
+      ]))
       File.write(File.join(root, 'maintenance-interop-workarounds.json'), JSON.generate('entries' => []))
       Dir.mkdir(File.join(root, 'shared-core'))
       File.write(File.join(root, 'shared-core/module.yaml'), "dependencies:\n  - dev.zacsweers.metro:runtime:1.5.0\n  - org.jetbrains.kotlin:swift-export-embeddable:2.5.0-RC\n")
@@ -2100,6 +2105,8 @@ module ReleaseAssessmentTest
       result = runner.run
       row = result['assessments'].find { |r| r['component'] == 'metro' }
       assert(called == 1 && row['decision']['recommendation'] == 'adopt')
+      assert(row['stages']['constraints'] == { 'state' => 'complete', 'source' => 'maintenance-policy.json',
+        'sha256' => result['policy_sha256'], 'gaps' => [] })
       assert(row['stages']['impact']['actual_source_matches'].any? { |r| r['path'] == 'shared-core/FeedApi.kt' })
       assert(!result['assessment_prerequisite_complete'] && !result['adoption_authorized'] && !result['pr_creation_authorized'])
       assert(File.file?(File.join(runner.output, row.fetch('patch_file'))) && File.file?(File.join(runner.output, 'summary.md')))
@@ -2125,19 +2132,21 @@ module ReleaseAssessmentTest
       assert(second['selection'] == { 'mode' => 'rotation' })
       default_history = File.join(root, '.maintenance/release-assessment-state.json')
       default_sha = Maintenance.file_sha(default_history)
-      focused = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW + 2, component: 'metro').run
+      focused_http = Maintenance::AssessmentHTTP.new(File.join(root, 'evidence'), transport: transport, tag_transport: tags)
+      focused = Maintenance::ReleaseAssessment.new(root, http: focused_http, qualifier: qualifier, now: NOW + 2, component: 'metro').run
       assert(called == 3 && focused['selection'] == { 'mode' => 'component', 'component' => 'metro' })
-      assert(focused['history_state'] == 'missing' && focused['catalogs'].size == 6)
-      assert(kotlin_channels.call(focused).dig('descriptor_selection', 'after').nil?)
+      assert(focused['history_state'] == 'missing' && focused['catalogs'].keys == ['metro'])
+      assert(focused['coverage']['components'] == ['metro'] && !focused['assessment_prerequisite_complete'])
+      assert(focused_http.receipts.none? { |receipt| receipt.fetch('url').include?('JetBrains/kotlin') })
       assert(focused['bounds']['qualified_candidates'] == 1 && focused['bounds']['official_evidence_api_requests'] == second['bounds']['official_evidence_api_requests'])
       assert(Maintenance.file_sha(default_history) == default_sha && File.file?(File.join(root, '.maintenance/release-assessment-metro-state.json')))
       restored = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW + 3, component: 'metro').run
       assert(called == 4 && restored['history_state'] == 'restored')
-      assert(kotlin_channels.call(restored).dig('descriptor_selection', 'after') == '2.6.0-dev-4')
+      assert(restored['catalogs'].keys == ['metro'])
       excluded = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW + 4, component: 'kotlin', previous: default_history).run
       assert(called == 4 && excluded['history_state'] != 'restored')
       assert(kotlin_channels.call(excluded).dig('descriptor_selection', 'after').nil?)
-      assert(excluded['assessments'].find { |entry| entry['component'] == 'metro' }.dig('decision', 'reason') == 'component_not_selected')
+      assert(excluded['catalogs'].keys == ['kotlin'] && excluded['assessments'].none? { |entry| entry['component'] == 'metro' })
       assert(excluded['assessments'].none? { |entry| entry['assessment_started'] } && !excluded['assessment_prerequisite_complete'])
       assert(Maintenance.file_sha(default_history) == default_sha)
       young = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW - 9 * 86_400, component: 'metro').run
@@ -2630,6 +2639,42 @@ module ReleaseAssessmentTest
     assert(claims.map { |row| row.fetch('build_selected') } == [false, true])
   end
 
+  test('embedded ANTLR acquisition refuses unmatched native captures before a publisher request') do
+    proof = Maintenance::AssessmentEmbeddedAntlr
+    selected = { 'component' => proof::COMPONENT, 'container_path' => proof::CONTAINER_PATH,
+      'container_identity' => { 'sha256' => 'f' * 64, 'bytes' => 7 } }
+    selection = %w[baseline candidate].to_h { |phase| [phase, selected] }
+    Dir.mktmpdir do |raw|
+      directory = File.realpath(raw)
+      http = Maintenance::AssessmentHTTP.new(directory, transport: ->(_url) { raise 'unexpected publisher request' })
+      capture = { 'directory' => directory, 'manifest' => { 'state' => 'collected', 'files' => {} } }
+      incomplete = proof.acquire(http, { 'baseline' => capture }, selection, java_home: nil, max_age_seconds: 3600)
+      assert(incomplete.values.map { |row| row.fetch('reason') }.uniq == ['embedded_antlr_paired_selection_unavailable'])
+      captures = %w[baseline candidate].to_h { |phase| [phase, capture] }
+      mismatch = proof.acquire(http, captures, selection, java_home: nil, max_age_seconds: 3600)
+      assert(http.requests.zero? && mismatch.values.map { |row| row.fetch('reason') }.uniq == ['embedded_antlr_capture_binding_mismatch'])
+    end
+  end
+
+  test('selected shaded containers supply outer publisher leads independently of embedded claims') do
+    security = Maintenance::AssessmentSecurity
+    component = { 'group' => 'example', 'name' => 'container', 'version' => '1.0' }
+    identity = { 'sha256' => 'a' * 64, 'bytes' => 64 }
+    archive = { 'scope' => 'cache', 'path' => 'gradle/container-1.0.jar', 'identity' => identity,
+      'metadata' => [{ 'component' => component.merge('name' => 'member') }], 'gaps' => [] }
+    row = archive.slice('scope', 'path', 'identity').merge('state' => 'embedded_claim_conflict', 'selection_observed' => true,
+      'components' => [component.merge('kind' => 'maven')],
+      'selected_references' => [{ 'component' => component.merge('kind' => 'maven'), 'name' => 'container-1.0.jar' }])
+    report = { 'archives' => [archive] }
+    build = { 'archives' => [row] }
+    classpaths = { 'archive_observations' => [] }
+    assert(security.archive_claims(report, ownership: build, classpaths: classpaths) == [
+      { 'component' => component, 'identity' => identity, 'build_selected' => true, 'selection_scope' => 'delegated_resolver_outer_archive' }
+    ])
+    row['selected_references'].first['name'] = 'another.jar'
+    assert(security.archive_claims(report, ownership: build, classpaths: classpaths).none? { |claim| claim['build_selected'] })
+  end
+
   test('opaque Gradle settings archive selection requires exact evidence and a matching bundle member') do
     security = Maintenance::AssessmentSecurity
     claim = checksum_claim
@@ -2693,11 +2738,76 @@ module ReleaseAssessmentTest
       phases = security.collect_pair(http, inputs)
       expected = selected.first(4).map { |claim| security.archive_jar_url(claim.fetch('component')) }
       assert(calls.first(8) == expected.flat_map { |url| [url + '.sha256', url] })
-      assert(calls.reject { |url| url.end_with?('.sha256') } == expected && calls.size == 11)
-      assert(http.requests == 13 && http.charged_bytes >= 7 * 4096 + 4 * body.bytesize)
+      followup = [selected.last, settings].map { |claim| security.archive_jar_url(claim.fetch('component')) }
+      assert(calls.reject { |url| url.end_with?('.sha256') } == expected + followup && calls.size == 13)
+      assert(http.requests == 15 && http.charged_bytes >= 7 * 4096 + 6 * body.bytesize)
       rows = phases.values.map { |phase| phase.dig('byte_references', 'references').select { |row| row['source'] == 'archive_jar_fallback' } }
-      assert(rows[0] == rows[1] && rows[0].size == 4 && rows[0].all? { |row| row['state'] == 'published_artifact_bytes_match' && row['receipt_sha256'] })
+      assert(rows[0] == rows[1] && rows[0].size == 6 && rows[0].all? { |row| row['state'] == 'published_artifact_bytes_match' && row['receipt_sha256'] })
       assert(phases.values.all? { |phase| phase['advisory_state'] == 'complete' })
+    end
+  end
+
+  test('new embedded class claims reuse the original fresh publisher receipt in both phases') do
+    tool = Maintenance::AssessmentEmbeddedClasses
+    antlr = {}
+    assembler = "import sys,zipfile; archive=zipfile.ZipFile(sys.stdout.buffer,'w'); " \
+      "archive.writestr('example/origin/Example.class',bytes.fromhex('cafebabe01')); archive.close()"
+    body, _, status = Open3.capture3('/usr/bin/python3', '-c', assembler, binmode: true)
+    assert(status.success?)
+    identity = { 'sha256' => Digest::SHA256.hexdigest(body), 'bytes' => body.bytesize }
+    component = { 'group' => 'example', 'name' => 'embedded', 'version' => '1.0' }
+    required = [{ 'scope' => 'cache', 'path' => 'selected.jar', 'identity' => identity, 'claims' => [component] }]
+    phases = %w[baseline candidate]
+    Dir.mktmpdir do |raw|
+      root = File.realpath(raw)
+      File.binwrite(File.join(root, 'selected.jar'), body)
+      captured = tool.capture({ 'cache' => root }, required)
+      url = Maintenance::AssessmentCompilerPlugins.artifact_url(component)
+      fetcher = Maintenance::AssessmentHTTP.new(root, transport: ->(_url) { body })
+      fetcher.get(url, json: false)
+      receipt = fetcher.receipts.first
+      packet = 'a' * 64
+      cached = [{ 'reference' => { 'packet_sha256' => packet }, 'directory' => root, 'receipts' => { url => receipt } }]
+      offline = Maintenance::AssessmentHTTP.new(root, transport: ->(_url) { raise Maintenance::Failure, 'provider_request_budget' })
+      report = tool.compare(offline, phases.to_h { |phase| [phase, captured] }, phases.to_h { |phase| [phase, required] },
+        antlr, retained_sources: cached, max_age: 3600)
+      assert(offline.requests.zero? && report.values.all? do |phase|
+        phase.values_at('state', 'selected', 'verified') == ['complete', 1, 1] &&
+          phase.dig('archives', 0, 'claims', 0, 'retained_from_packet_sha256') == packet
+      end)
+      File.binwrite(File.join(root, identity.fetch('sha256') + '.body'), 'x' * identity.fetch('bytes'))
+      changed = tool.compare(offline, phases.to_h { |phase| [phase, captured] }, phases.to_h { |phase| [phase, required] },
+        antlr, retained_sources: cached, max_age: 3600)
+      assert(changed.values.all? { |phase| phase.values_at('state', 'verified') == ['incomplete', 0] })
+    end
+  end
+
+  test('published Kotlin packaging rules bind the exact wrapper and Git blob before literal normalization') do
+    packaging = Maintenance::AssessmentEmbeddedPackaging
+    archive = 'kotlin-gradle-plugin-2.2.10.jar'
+    identity = { 'sha256' => 'f' * 64, 'bytes' => 9999 }
+    row = { 'path' => 'bootstrap/extra/jars/' + archive, 'identity' => identity }
+    descriptor = { 'component' => { 'group' => 'org.jetbrains.kotlin', 'module' => 'kotlin-gradle-plugin', 'version' => '2.2.10' },
+      'variants' => [{ 'files' => [identity.slice('sha256').merge('size' => 9999, 'url' => archive, 'name' => archive)] }] }
+    source = <<~KOTLIN
+      const val kotlinEmbeddableRootPackage = "org.jetbrains.kotlin"
+      val packagesToRelocate = listOf("com.google", "org.apache",)
+      packagesToRelocate.forEach { relocate(it, "$kotlinEmbeddableRootPackage.$it") }
+      configureEmbeddableCompilerRelocation(withJavaxInject = false)
+    KOTLIN
+    github = { 'path' => packaging::KOTLIN_RELOCATION, 'type' => 'file', 'encoding' => 'base64', 'size' => source.bytesize,
+      'content' => Base64.strict_encode64(source), 'sha' => Digest::SHA1.hexdigest("blob #{source.bytesize}\0" + source) }
+    Dir.mktmpdir do |directory|
+      http = Maintenance::AssessmentHTTP.new(directory, transport: lambda do |url|
+        JSON.generate(url.end_with?('.module') ? descriptor : github)
+      end)
+      result = packaging.kotlin_literals(http, row, [], 3600)
+      assert(result['roots'] == %w[com/google/ org/apache/] && http.requests == 2)
+      assert(packaging.kotlin_literals(http, row.merge('identity' => identity.merge('bytes' => 10_000)), [], 3600).nil?)
+      bad = Maintenance::AssessmentHTTP.new(directory, transport: lambda do |url|
+        JSON.generate(url.end_with?('.module') ? descriptor : github.merge('sha' => '1' * 40))
+      end)
+      assert(packaging.kotlin_literals(bad, row, [], 3600).nil?)
     end
   end
 
@@ -2793,6 +2903,154 @@ module ReleaseAssessmentTest
         result = security.paired_archive_references(http, { 'baseline' => [claim], 'candidate' => [candidate] })
         assert(http.requests == requests && result.values.all? { |phase| phase.fetch('references').first.values_at('state', 'reason') == [state, reason] })
       end
+    end
+  end
+
+  test('paired archive follow-up batches use captured missing sidecars without repeating their requests') do
+    security = Maintenance::AssessmentSecurity
+    bodies = {}
+    claims = 13.times.map do |index|
+      body = "selected archive #{index}"
+      claim = checksum_claim('a', "library#{index}").merge('build_selected' => true,
+        'identity' => { 'sha256' => Digest::SHA256.hexdigest(body), 'bytes' => body.bytesize })
+      bodies[security.archive_jar_url(claim.fetch('component'))] = body
+      claim
+    end
+    Dir.mktmpdir do |directory|
+      http = Maintenance::AssessmentHTTP.new(directory, max_requests: 32, transport: lambda do |url|
+        raise Maintenance::Failure, 'provider_http_404' if url.end_with?('.sha256')
+
+        bodies.fetch(url)
+      end)
+      initial = security.paired_archive_references(http, { 'baseline' => claims.first(12), 'candidate' => claims })
+      before = http.requests
+      result = security.recover_paired_archive_fallbacks(http, initial)
+      assert(http.requests - before == 8 && result.values.all? { |phase| phase['paired_followup_matches'] == 8 })
+      assert(http.failures.count { |row| row['reason'] == 'provider_http_404' } == 13)
+      assert(result['baseline']['gaps'].empty?)
+      assert(result['candidate']['references'].last['state'] == 'incomplete')
+    end
+  end
+
+  test('archive completion checks unattempted selected inputs and shares a publisher match across phases') do
+    security = Maintenance::AssessmentSecurity
+    raw = 'archive body'
+    identity = { 'sha256' => Digest::SHA256.hexdigest(raw), 'bytes' => raw.bytesize }
+    claims = %w[already-seen new-module].map { |name| checksum_claim('a', name).merge('identity' => identity, 'build_selected' => true) }
+    existing = claims.first.merge('state' => 'published_checksum_matches', 'reference_sha256' => identity.fetch('sha256'))
+    embedded = claims.last.merge('state' => 'published_bytes_differ', 'build_selected' => false,
+      'identity' => identity.merge('sha256' => 'b' * 64))
+    report = { 'baseline' => { 'gaps' => [], 'references' => [] }, 'candidate' => { 'gaps' => [], 'references' => [existing, embedded] } }
+    selections = %w[baseline candidate].to_h { |phase| [phase, claims] }
+    observed = []
+    Dir.mktmpdir do |directory|
+      http = Maintenance::AssessmentHTTP.new(directory, transport: lambda do |url|
+        observed << url
+        raise Maintenance::Failure, 'provider_http_404' if url.end_with?('.sha256')
+
+        raw
+      end)
+      result = security.complete_paired_archive_references(http, report, selections)
+      url = security.archive_jar_url(claims.last.fetch('component'))
+      assert(observed == [url + '.sha256', url])
+      assert(result.values.all? { |phase| phase['verified_paired_selected_archives'] == 2 })
+      assert(result.fetch('baseline').fetch('gaps').empty?)
+      assert(result.fetch('candidate').fetch('references').include?(embedded))
+      assert(result.fetch('candidate').fetch('gaps') == ['unverified_maven_reference_bytes'])
+    end
+  end
+
+  test('selected oversized JAR ranges bind both phases and reject changed retained chunks') do
+    security = Maintenance::AssessmentSecurity
+    component = { 'group' => 'example', 'name' => 'large', 'version' => '1' }
+    chunk_bytes = Maintenance::AssessmentHTTP::MAX_BYTES
+    archive = ('a' * chunk_bytes) + 'b'
+    identity = { 'bytes' => archive.bytesize, 'sha256' => Digest::SHA256.hexdigest(archive) }
+    claim = { 'component' => component, 'identity' => identity, 'build_selected' => true }
+    phases = { 'baseline' => [claim], 'candidate' => [claim] }
+    url = security.archive_jar_url(component)
+    Dir.mktmpdir do |raw|
+      root = File.realpath(raw)
+      FileUtils.mkdir_p(File.join(root, '.maintenance'))
+      store = Maintenance::AssessmentSelectedArchiveRanges.new(root, policy_sha256: 'a' * 64, max_age_seconds: 3600)
+      http = Maintenance::AssessmentHTTP.new(root, max_requests: 3, max_total_bytes: archive.bytesize + 4096,
+        transport: ->(_url) { raise Maintenance::Failure, 'provider_http_404' })
+      http.define_singleton_method(:curl_request) do |uri, headers, _payload|
+        raise 'unexpected publication' unless uri == url
+        range = headers.grep(/\ARange: bytes=/).first.delete_prefix('Range: bytes=')
+        first, last = range.split('-').map(&:to_i)
+        length = last - first + 1
+        raise 'missing If-Match' if first.positive? && !headers.include?('If-Match: "canonical"')
+
+        [archive.byteslice(first, length), '206', "HTTP/2 206\r\nContent-Range: bytes #{range}/#{archive.bytesize}\r\n" \
+          "ETag: \"canonical\"\r\nContent-Length: #{length}\r\n\r\n"]
+      end
+      before = security.paired_archive_references(http, phases)
+      result = security.complete_paired_archive_references(http, before, phases, archive_ranges: store)
+      assert(http.requests == 3 && result.values.all? do |phase|
+        phase.fetch('references').first.values_at('state', 'source') == %w[published_artifact_bytes_match selected_archive_ranges]
+      end)
+      offline = Maintenance::AssessmentHTTP.new(root, max_requests: 0)
+      replay = security.paired_archive_references(offline, phases, archive_ranges: store)
+      assert(offline.requests.zero? && replay.values.all? { |phase| phase.fetch('retained_archive_publications') == 1 })
+      wrong = identity.merge('sha256' => '0' * 64)
+      assert(store.replay(phases.merge('candidate' => [claim.merge('identity' => wrong)])).nil?)
+      directory = File.join(root, '.maintenance', Maintenance::AssessmentSelectedArchiveRanges::DIRECTORY)
+      pointer = JSON.parse(File.read(File.join(directory, 'latest.json')))
+      proof = File.join(directory, pointer.fetch('directory'))
+      receipt = JSON.parse(File.read(File.join(proof, 'result.json'))).fetch('ranges').last
+      File.binwrite(File.join(proof, receipt.fetch('sha256') + '.body'), 'c')
+      assert(store.replay(phases).nil?)
+    end
+  end
+
+  test('full assessments automatically retain paired archive fallback bytes for subsequent assessments') do
+    security = Maintenance::AssessmentSecurity
+    policy = 'c' * 64
+    run = 'a' * 32
+    native = 'b' * 32
+    body = 'a newly selected archive'
+    sha = Digest::SHA256.hexdigest(body)
+    claim = checksum_claim.merge('build_selected' => true, 'identity' => { 'sha256' => sha, 'bytes' => body.bytesize })
+    url = security.archive_jar_url(claim.fetch('component'))
+    claims = %w[baseline candidate].to_h { |phase| [phase, [claim.merge('selection_scope' => phase)]] }
+    Dir.mktmpdir do |raw|
+      root = File.realpath(raw)
+      output = File.join(root, '.maintenance', 'release-assessments', run)
+      evidence = File.join(output, 'evidence')
+      FileUtils.mkdir_p(evidence)
+      http = Maintenance::AssessmentHTTP.new(evidence, transport: lambda do |path|
+        raise Maintenance::Failure, 'provider_http_404' if path.end_with?('.sha256')
+
+        body
+      end)
+      pair = security.paired_archive_references(http, claims)
+      files = {}
+      advisories = pair.to_h do |phase, result|
+        relative = "native/#{native}/assessment-advisories-#{phase}.json"
+        path = File.join(output, relative)
+        FileUtils.mkdir_p(File.dirname(path))
+        Maintenance::RunStore.atomic(path, { 'byte_references' => result })
+        files[relative] = Maintenance.file_sha(path)
+        [phase, { 'receipt_sha256' => files.fetch(relative), 'live_archive_fallback_matches' => 1 }]
+      end
+      packet = { 'schema' => 1, 'kind' => 'local_release_assessment', 'run_id' => run, 'policy_sha256' => policy,
+        'operation_state' => 'assessment_packet_recorded', 'provider_evidence' => http.receipts, 'provider_failures' => http.failures,
+        'adoption_authorized' => false, 'retirement_authorized' => false, 'pr_creation_authorized' => false,
+        'assessments' => [{ 'assessment_started' => true, 'stages' => { 'qualification' => { 'state' => 'complete', 'run_id' => native },
+          'security' => { 'advisories' => advisories }, 'evidence' => { 'state' => 'complete', 'files' => files } } }] }
+      packet['packet_sha256'] = Maintenance.digest(packet)
+      Maintenance::RunStore.atomic(File.join(output, 'report.json'), packet)
+      cache = Maintenance::AssessmentArchiveJarCache.new(root, policy_sha256: policy, max_age_seconds: 3600)
+      assert(cache.load.empty?)
+      cache.remember_assessment(output, packet)
+      assert(cache.load.fetch(url).fetch('identity') == claim.fetch('identity'))
+      offline = Maintenance::AssessmentHTTP.new(evidence, transport: ->(_url) { raise 'unexpected network request' })
+      replay = security.paired_archive_references(offline, claims, acquire: false, archive_cache: cache)
+      assert(offline.requests.zero? && replay.values.all? { |phase| phase.fetch('retained_archive_publications') == 1 })
+      assert(cache.load(now: Time.now.utc + 3601).empty?)
+      File.binwrite(File.join(evidence, sha + '.body'), 'x' * body.bytesize)
+      assert(cache.load.empty?)
     end
   end
 
@@ -3190,7 +3448,7 @@ module ReleaseAssessmentTest
       evidence = File.join(step, 'evidence.json')
       File.write(capture, '{}')
       File.write(evidence, JSON.generate('compiler-classpaths' => { 'file' => File.basename(capture), 'sha256' => Maintenance.file_sha(capture) }))
-      %w[android-resource-jar ios-klibs ios-simulator-stdlib swift-exporter-jar].each do |name|
+      %w[android-resource-jar ios-klibs ios-simulator-stdlib swift-exporter-jar ios-native-compiler-jar ios-native-compiler-jdk new-recorder].each do |name|
         scratch = File.join(step, name)
         FileUtils.mkdir_p(scratch)
         File.write(File.join(scratch, 'raw.json'), 'recorder scratch')
@@ -3202,6 +3460,12 @@ module ReleaseAssessmentTest
       assert(bundle['state'] == 'complete' && bundle['files'].keys.map { |path| File.basename(path) }.sort ==
         %w[compiler-classpaths.json evidence.json result.json])
       assert(bundle['files'].all? { |path, sha| Maintenance.file_sha(File.join(output, path)) == sha })
+      FileUtils.remove_entry(capture)
+      FileUtils.mkdir_p(capture)
+      refused = Maintenance::AssessmentBundle.export(root, output, qualification)
+      assert(refused['state'] == 'incomplete' && refused['gaps'].include?('Bound qualification evidence drift'))
+      FileUtils.remove_entry(capture)
+      File.write(capture, '{}')
       File.write(File.join(store, id + '.result.json'), 'changed result')
       drift = Maintenance::AssessmentBundle.export(root, output, qualification)
       assert(drift['state'] == 'incomplete' && drift['gaps'].include?('Bound qualification evidence drift'))
@@ -3209,20 +3473,6 @@ module ReleaseAssessmentTest
       FileUtils.remove_entry(File.join(step, 'android-resource-jar'))
       File.symlink(work, File.join(step, 'android-resource-jar'))
       assert(Maintenance::AssessmentBundle.export(root, output, qualification)['state'] == 'incomplete')
-    end
-  end
-
-  test('dependency ceilings expose an existing baseline inconsistency without widening policy') do
-    Dir.mktmpdir do |root|
-      path = File.join(root, 'renovate.json')
-      File.write(path, JSON.generate('packageRules' => [{ 'matchDatasources' => ['maven'], 'matchPackageNames' => ['/^dev\\.zacsweers\\.metro:/'], 'allowedVersions' => '<=1.4.5' }]))
-      before = File.binread(path)
-      result = Maintenance::AssessmentConstraints.evaluate(root, 'metro', '1.5.0', '1.6.0')
-      assert(result['state'] == 'complete' && result['decisions_required'] == ['adopted_tuple_already_exceeds_ceiling'])
-      value = stages; value['constraints'] = result
-      decision = Maintenance::AssessmentDecision.evaluate(value, age_eligible: true, source_verified: true)
-      assert(decision['recommendation'] == 'defer' && decision['reason'] == 'dependency_ceiling_decision_required')
-      assert(File.binread(path) == before && !result['policy_changed'])
     end
   end
 

@@ -22,6 +22,7 @@ module Maintenance
     MAX_RECEIPT_BYTES = 512 * 1024
     DIGEST = /\A[0-9a-f]{64}\z/
     FILE = /\Acompiler-([1-9]\d{0,8})\.tsv\z/
+    BUNDLED_PROOF = 'native_bundled_library_inputs'
     PATH = %r{\A\{(?:home|cache|work)\}/[A-Za-z0-9_./+@-]+\z}
     module_function
 
@@ -74,6 +75,72 @@ module Maintenance
       output = output_row(output_rows.first) if output_rows.one?
       event['link_output'] = output if output
       event
+    end
+
+    def capture_bundled(directory, windows)
+      return unless windows && windows.keys.sort == AssessmentLocalKlibs::COMMANDS.sort
+
+      windows.to_h do |name, window|
+        root = File.join(directory, name)
+        paths = Dir.children(root).sort
+        return unless paths.size <= AssessmentLocalKlibs::MAX_EVENTS
+
+        events = paths.map do |path|
+          pid = FILE.match(path)
+          return unless pid
+
+          path = File.join(root, path)
+          BuildInputs.safe_file!(path, root)
+          body = File.binread(path, MAX_RECEIPT_BYTES + 1)
+          return unless body.bytesize <= MAX_RECEIPT_BYTES && File.size(path) == body.bytesize && body.end_with?("\n")
+
+          header, stdlib, *platforms = body.lines(chomp: true)
+          parts = /\A([1-9]\d{0,8})\t([1-9]\d{0,19})\t([1-9]\d{0,19})\t([a-f0-9]{64})\t([1-9]\d{0,2})\z/.match(header.to_s)
+          return unless parts && stdlib && platforms.size <= MAX_PLATFORMS
+
+          libraries = [stdlib, *platforms].map { |line| library_row(line) }
+          return if libraries.any?(&:nil?) || libraries.map { |row| row.fetch('path') }.uniq.size != libraries.size
+
+          { 'pid' => pid[1].to_i, 'parent_pid' => parts[1].to_i, 'start_ns' => parts[2].to_i, 'end_ns' => parts[3].to_i,
+            'arguments_sha256' => parts[4], 'graphs' => parts[5].to_i, 'libraries' => libraries }
+        end
+        [name, window.merge('events' => events)]
+      end
+    rescue Failure, KeyError, SystemCallError
+      nil
+    end
+
+    def bundled_coverage(capture, jar_proof)
+      windows = capture[BUNDLED_PROOF]
+      jar_windows = capture['native_compiler_defining_jar']
+      incomplete = { 'state' => 'incomplete', 'bindings' => [] }
+      return incomplete unless windows && jar_windows && jar_proof['state'] == AssessmentNativeCompilerJar::MATCHED &&
+        windows.keys.sort == jar_windows.keys.sort
+
+      prefix = jar_proof.fetch('distribution_jar').delete_suffix('/konan/lib/kotlin-native-compiler-embeddable.jar')
+      expected = jar_proof.fetch('bindings')
+      matches = expected.filter_map do |binding|
+        command, pid = binding.values_at('command', 'pid')
+        window = windows.fetch(command)
+        event = window.fetch('events').find { |row| row['pid'] == pid }
+        jars = jar_windows.fetch(command).fetch('events')
+        jar = jars.find { |row| row['pid'] == pid && Maintenance.digest(row) == binding['event_sha256'] }
+        next unless event && jar && window.values_at('start_ns', 'end_ns') == jar_windows.fetch(command).values_at('start_ns', 'end_ns') &&
+          event.values_at('parent_pid', 'arguments_sha256') == jar.values_at('parent_pid', 'arguments_sha256') &&
+          [window['start_ns'], jar['start_ns'], event['start_ns'], jar['end_ns'], event['end_ns'], window['end_ns']].each_cons(2).all? { |a, b| a <= b }
+
+        stdlib, *platforms = event.fetch('libraries')
+        next unless stdlib['path'] == prefix + '/klib/common/stdlib' && platforms.all? do |row|
+          row['path'].start_with?(prefix + '/klib/' + PLATFORM_ROOT + '/') && PLATFORM_NAME.match?(File.basename(row['path']))
+        end
+
+        binding.slice('span_id', 'command', 'operation').merge('graphs' => event['graphs'], 'libraries' => event['libraries'].size,
+          'receipt_sha256' => Maintenance.digest(event))
+      end
+      { 'state' => matches.size == expected.size && expected.any? ? 'complete' : 'incomplete',
+        'expected_spans' => expected.size, 'bindings' => matches }
+    rescue KeyError, TypeError, NoMethodError, ArgumentError
+      incomplete
     end
 
     def linker_observations(rows)

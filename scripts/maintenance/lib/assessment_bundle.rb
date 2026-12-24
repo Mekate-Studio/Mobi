@@ -1,13 +1,14 @@
 # frozen_string_literal: true
 
 require_relative 'run_store'
+require_relative 'assessment_packet'
 
 module Maintenance
   # Retain only evidence, never disposable source trees, SDKs or dependency
   # caches. The same digest manifest travels with local and hosted packets.
   module AssessmentBundle
     MAX_BYTES = 256 * 1024 * 1024
-    RECORDER_DIRECTORIES = %r{\Asteps/(?:baseline|candidate)-toolchain-mobile/(?:android-resource-jar|ios-klibs|ios-simulator-stdlib|swift-exporter-jar)\z}
+    STEP_ENTRY = %r{\Asteps/(?:baseline|candidate)-toolchain-mobile/[a-zA-Z0-9_.-]+\z}
     module_function
 
     def export(root, directory, qualification, security: {})
@@ -20,7 +21,24 @@ module Maintenance
       qualification.fetch('evidence_refs', []).each do |ref|
         path = ref.fetch('file')
         raise Failure, 'Unsafe bound qualification reference' unless path.match?(%r{\A\.maintenance/runs-release-assessment/#{id}/steps/(?:baseline|candidate)-toolchain-mobile/evidence\.json\z})
-        expected[File.join(root, path)] = ref.fetch('sha256')
+        full = File.join(root, path)
+        raise Failure, 'Unsafe bound qualification evidence directory' unless File.realpath(File.dirname(full)) == File.dirname(full)
+
+        AssessmentPacket.reference!(full, ref.fetch('sha256'))
+        expected[full] = ref.fetch('sha256')
+        report = JSON.parse(File.read(full))
+        inputs = report.values.grep(Hash).filter_map do |entry|
+          [entry['file'], entry['sha256']] if entry.key?('file') && entry.key?('sha256')
+        end
+        report.fetch('commands', []).each { |command| inputs << command.values_at('log', 'sha256') }
+        inputs.each do |name, sha|
+          raise Failure, 'Unsafe native evidence filename' unless name.is_a?(String) && name.match?(/\A[a-z][a-z0-9-]*\.(?:json|log)\z/)
+
+          artifact = File.join(File.dirname(full), name)
+          raise Failure, 'Conflicting bound evidence digest' if expected.key?(artifact) && expected[artifact] != sha
+
+          expected[artifact] = sha
+        end
       end
       security.fetch('advisories', {}).each do |phase, receipt|
         raise Failure, 'Unsafe advisory phase' unless %w[baseline candidate].include?(phase)
@@ -38,9 +56,9 @@ module Maintenance
         relative = 'result.json' if relative == id + '.result.json'
         raise Failure, 'Unsafe qualification bundle path' unless relative.match?(%r{\A(?:steps/(?:baseline|candidate)-toolchain-mobile/[a-zA-Z0-9_.-]+|result\.json|assessment-advisories-(?:baseline|candidate)\.json)\z})
         raise Failure, 'Unsafe qualification bundle source' unless !File.symlink?(source) && File.realpath(source) == source
-        # Recorder scratch trees feed the bound compiler capture and owner inputs.
-        # Export those files and leave the raw recorder contents in the run store.
-        next if RECORDER_DIRECTORIES.match?(relative) && File.directory?(source)
+        # Only direct files can be bound by a phase manifest. Leave recorder
+        # directories in the run store, including ones from new collectors.
+        next if STEP_ENTRY.match?(relative) && File.directory?(source)
 
         raise Failure, 'Unsafe qualification bundle source' unless File.file?(source)
 
@@ -55,7 +73,7 @@ module Maintenance
         raise Failure, 'Bound qualification evidence drift during export' if expected[source] && files[relative] != expected[source]
       end
       { 'state' => 'complete', 'files' => files, 'bytes' => bytes, 'run_id' => id }
-    rescue Failure, SystemCallError, KeyError => error
+    rescue Failure, SystemCallError, JSON::ParserError, KeyError, TypeError, NoMethodError => error
       { 'state' => 'incomplete', 'files' => files || {}, 'bytes' => bytes || 0,
         'gaps' => [error.is_a?(Failure) ? error.message : 'qualification_evidence_export_failed'] }
     end

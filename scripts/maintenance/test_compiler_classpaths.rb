@@ -666,6 +666,26 @@ module CompilerClasspathsTest
     end
   end
 
+  test('bundled Native inputs bind only through the originating compiler invocation') do
+    proof = Maintenance::AssessmentSimulatorStdlib
+    jars = Maintenance::AssessmentNativeCompilerJar
+    root = '{home}/distribution'
+    distribution = root + '/konan/lib/kotlin-native-compiler-embeddable.jar'
+    namespace = root + '/klib/platform/ios_simulator_arm64/org.jetbrains.kotlin.native.platform.'
+    jar = { 'pid' => 60, 'parent_pid' => 59, 'start_ns' => 12, 'end_ns' => 20, 'arguments_sha256' => 'a' * 64 }
+    rows = { 'ios-test' => { 'start_ns' => 10, 'end_ns' => 30, 'events' => [jar] } }
+    binding = { 'command' => 'ios-test', 'pid' => 60, 'span_id' => 'b' * 16, 'event_sha256' => Maintenance.digest(jar) }
+    reference = { 'state' => jars::MATCHED, 'distribution_jar' => distribution, 'bindings' => [binding] }
+    library = { 'sha256' => 'c' * 64, 'bytes' => 512, 'files' => 4 }
+    event = jar.merge('start_ns' => 13, 'end_ns' => 21, 'graphs' => 1,
+      'libraries' => [library.merge('path' => root + '/klib/common/stdlib'), library.merge('path' => namespace + 'NewFramework')])
+    observations = { proof::BUNDLED_PROOF => { 'ios-test' => rows.fetch('ios-test').merge('events' => [event]) },
+      jars::PROOF => rows }
+    assert(proof.bundled_coverage(observations, reference).values_at('state', 'expected_spans') == ['complete', 1])
+    event['arguments_sha256'] = 'f' * 64
+    assert(proof.bundled_coverage(observations, reference).values_at('state', 'bindings') == ['incomplete', []])
+  end
+
   test('Native JDK receipts match the mapped files of every bound compiler process, including the test link') do
     proof = Maintenance::AssessmentNativeRuntimeJdk
     jars = Maintenance::AssessmentNativeCompilerJar
@@ -1058,6 +1078,61 @@ module CompilerClasspathsTest
       end
     end
 
+  end
+
+  test('iOS app SDK inventory binds newly selected stubs without adding a library rule') do
+    inventory = Maintenance::AssessmentIosSdkInventory
+    stub = Maintenance::AssessmentIosSdkStub
+    driver = Maintenance::AssessmentIosAppLinkDriver
+    linker = Maintenance::AssessmentIosAppLinker
+    Dir.mktmpdir do |raw|
+      root = File.realpath(raw)
+      developer = File.join(root, 'Developer')
+      work = File.join(root, 'work')
+      sdk = File.join(developer, stub::SDK_ROOT, 'iPhoneSimulator72.1.sdk')
+      relative = 'System/Library/Frameworks/Future.framework/Future.tbd'
+      file = File.join(sdk, relative)
+      FileUtils.mkdir_p(File.dirname(file))
+      File.binwrite(file, 'a newly selected framework stub')
+      File.binwrite(File.join(sdk, 'referenced-only.tbd'), 'not selected')
+      token = stub.token(developer, sdk)
+      capture = { driver::PROOF => {}, linker::PROOF => {}, inventory::PROOF => {}, 'swift_export_archive_links' => {} }
+      bindings = driver::COMMANDS.map do |command|
+        snapshot = inventory.snapshot(developer, sdk)
+        link_start = inventory::ARCHIVE.now_ns
+        derived = File.join(work, inventory::ARCHIVE::DERIVED.fetch(command))
+        path = File.join(derived, inventory::ARCHIVE::DEPENDENCY_INFO)
+        product = File.join(derived, driver::PRODUCT)
+        FileUtils.mkdir_p(File.dirname(path))
+        rows = "\0@(#)PROGRAM:ld fixture\0\x10#{file}\0\x11#{sdk}/referenced-only.tbd\0\x40#{product}\0"
+        File.binwrite(path, rows)
+        linked_at = inventory::ARCHIVE.now_ns
+        link_end = inventory::ARCHIVE.now_ns
+        digest = Maintenance.file_sha(path)
+        archive = { 'state' => 'app_linked_archive_bytes_matched', 'linked_product_path' => '{work}' + product.delete_prefix(work),
+          'linker_dependency_sha256' => digest, 'linked_at_ns' => linked_at }
+        observation = { 'selection' => { 'sdk_stub_sysroot' => token } }
+        capture.fetch(driver::PROOF)[command] = { 'start_ns' => link_start, 'end_ns' => link_end }
+        capture.fetch(linker::PROOF)[command] = observation
+        capture.fetch('swift_export_archive_links')[command] = archive
+        observed = inventory.observe(work, command, developer, sdk, snapshot, archive, observation)
+        assert(observed['selected'] == [relative])
+        assert(observed.dig('bindings', relative, 'before', 'identity', 'sha256') == Maintenance.file_sha(file))
+        capture.fetch(inventory::PROOF)[command] = observed
+        File.binwrite(file, 'changed after this link')
+        changed = inventory.observe(work, command, developer, sdk, snapshot, archive, observation)
+        assert(changed.dig('bindings', relative, 'before') != changed.dig('bindings', relative, 'after'))
+        File.binwrite(file, 'a newly selected framework stub')
+        { 'command' => command, 'linker_dependency_sha256' => digest, 'selection' => observation.fetch('selection') }
+      end
+      links = { 'state' => linker::MATCHED, 'kotlin' => '2.5.0', 'bindings' => bindings }
+      assert(inventory.derive(capture, links).fetch('links').map { |link| link['selected_count'] } == [1, 1])
+      observed = capture.fetch(inventory::PROOF).fetch('ios-build-debug')
+      observed.fetch('bindings').fetch(relative)['before'] = nil
+      assert(inventory.derive(capture, links)['gaps'] == [inventory::GAP])
+      observed.fetch('bindings').delete(relative)
+      assert(inventory.derive(capture, links)['reason'] == 'sdk_stub_selection_unbound')
+    end
   end
 
   if $PROGRAM_NAME == __FILE__

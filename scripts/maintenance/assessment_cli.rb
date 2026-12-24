@@ -95,7 +95,7 @@ module Maintenance
         prior = nil; continuity = 'restore_incomplete'
       end
       report['history_state'] = continuity
-      order = COMPONENTS.dup
+      order = @component ? [@component] : COMPONENTS.dup
       cursor = prior && prior.dig('observation', 'selection_cursor')
       cursor = {} unless cursor.is_a?(Hash)
       last_component = cursor['last_component']
@@ -106,6 +106,7 @@ module Maintenance
 
       compiler_sample = nil
       repositories = ReleaseWatch::REPOSITORIES.reject { |key, _| key == 'skie' }.merge(ReleaseWatch::SWIFT_PACKAGES.transform_values { |value| 'pointfreeco/' + value })
+      repositories = repositories.slice(@component) if @component
       repositories.each do |name, repository|
         report['catalogs'][name] = if pins[name]
           catalog = AssessmentCatalog.collect(http, repository, pins[name], now: @now)
@@ -140,9 +141,8 @@ module Maintenance
             row['decision'] = { 'recommendation' => 'incomplete', 'reason' => 'official_release_metadata_missing', 'gaps' => release['gaps'], 'adoption_authorized' => false }
             next
           end
-          excluded = @component && name != @component
-          if !age_eligible || excluded || qualified >= 1 || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
-            row['decision'] = { 'recommendation' => 'defer', 'reason' => !age_eligible ? 'release_age_blocked' : excluded ? 'component_not_selected' : 'candidate_budget_deferred', 'adoption_authorized' => false }
+          if !age_eligible || qualified >= 1 || Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+            row['decision'] = { 'recommendation' => 'defer', 'reason' => !age_eligible ? 'release_age_blocked' : 'candidate_budget_deferred', 'adoption_authorized' => false }
             next
           end
           qualified += 1
@@ -170,7 +170,8 @@ module Maintenance
             'baseline_commit' => interval['baseline_commit'], 'candidate_commit' => interval['candidate_commit'], 'gaps' => catalog_gaps + interval['gaps'] + authorities['gaps'], 'authorities' => authorities.reject { |key, _| %w[primary_document supporting_sample].include?(key) } }
           row['stages']['upstream']['publication_coverage'] = publication_coverage if publication_coverage
           row['stages']['impact'] = AssessmentImpact.analyze(@root, source, name, interval)
-          row['stages']['constraints'] = AssessmentConstraints.evaluate(@root, name, pins[name], release['version'])
+          row['stages']['constraints'] = { 'state' => 'complete', 'source' => 'maintenance-policy.json',
+            'sha256' => report.fetch('policy_sha256'), 'gaps' => [] }
           begin
             edits = AssessmentPatch.prepare(source, name, pins[name], release, interval, http: http)
             row['patch_sha256'] = Maintenance.digest(edits)
@@ -203,6 +204,7 @@ module Maintenance
       report['coverage'] = { 'components' => repositories.keys.sort, 'release_channels' => %w[stable prerelease],
         'catalog_source' => 'official_github_releases_tags_and_selected_maven_metadata', 'outside_scope' => %w[unpublished_nightlies additional_dependency_families],
         'qualification_limit' => 1, 'adoption_readiness' => 'per_candidate_exact_packet_only' }
+      report['coverage']['outside_scope'] << 'unselected_declared_components' if @component
       report['catalogs'].each { |name, catalog| catalog['gaps'].each { |gap| report['gaps'] << name + ':' + gap } }
       report['assessments'].each do |row|
         report['gaps'] << row['component'] + ':' + row['release']['version'] + ':official_release_metadata_missing' if row.dig('decision', 'recommendation') == 'incomplete' && !row['assessment_started']
@@ -218,7 +220,7 @@ module Maintenance
       report['state'] = report['gaps'].empty? ? 'complete' : 'incomplete'
       # A recorded run is useful evidence even when blocked. It cannot close the
       # operational prerequisite while implemented coverage still has gaps.
-      report['assessment_prerequisite_complete'] = report['state'] == 'complete' && !started.empty?
+      report['assessment_prerequisite_complete'] = @component.nil? && report['state'] == 'complete' && !started.empty?
       report['operation_state'] = 'assessment_packet_recorded'
       next_descriptor = report.dig('catalogs', 'kotlin', 'tag_inventory', 'blocked_build_group',
         'build_channel_coverage', 'descriptor_selection', 'next_after') || descriptor_after
@@ -238,6 +240,8 @@ module Maintenance
 
       checkpoint(report, http)
       AssessmentPublicationChecksumCache.new(@root, policy_sha256: report.fetch('policy_sha256')).remember(@output, report)
+      AssessmentArchiveJarCache.new(@root, policy_sha256: report.fetch('policy_sha256'),
+        max_age_seconds: policy.fetch('release_evidence_max_age_hours') * 3600).remember_assessment(@output, report)
       report
     rescue StandardError, Interrupt => error
       if report

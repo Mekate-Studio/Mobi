@@ -111,6 +111,20 @@ module BuildInputsTest
     d = delegated; d['configurations'][0]['artifacts'][0]['identity']['sha256'] = ''; reject { Maintenance::BuildInputs.delegated!(d) }
     d = delegated; d['configurations'][0]['edges'] << { 'failure' => 'Unresolved' }; reject { Maintenance::BuildInputs.delegated!(d) }
   end
+  test('delegated assessment gates actual resolutions and permits measured unused scopes') do
+    builds = Maintenance::BuildInputs::ANDROID_ASSESSMENT_BUILDS.map do |generated_task|
+      data = delegated.merge('generated_task' => generated_task)
+      data.fetch('configurations').each { |row| row['selection'] = 'observed' }
+      data.fetch('configurations') << { 'project' => ':android-app', 'owner' => 'project', 'configuration' => 'futureUnused',
+        'resolvable' => true, 'attributes' => {}, 'selection' => 'not_observed', 'state' => 'not_selected' }
+      data['resolution_coverage'] = { 'state' => 'complete', 'limit' => 1024, 'observed' => 3, 'completed' => 3, 'matched' => 3 }
+      { 'data' => data }
+    end
+    assert(Maintenance::BuildInputs.delegated_complete?(builds))
+    builds.last.fetch('data').fetch('resolution_coverage')['completed'] = 2
+    assert(!Maintenance::BuildInputs.delegated_complete?(builds))
+  end
+
   test('opaque file injection retains fingerprints without invented Maven identity') do
     d = delegated; d['configurations'][0]['artifacts'][0]['component'] = { 'kind' => 'maven', 'group' => 'localModule', 'name' => '.m2.cache/selected.jar', 'version' => 'unspecified' }
     reject { Maintenance::BuildInputs.delegated!(d) }

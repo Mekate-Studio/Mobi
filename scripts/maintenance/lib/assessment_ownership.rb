@@ -9,7 +9,7 @@ module Maintenance
     MAX_BYTES = 32 * 1024 * 1024
     MAX_SCOPES = 4096
     MAX_REFERENCES = 8192
-    MAX_ARCHIVES = 768
+    MAX_ARCHIVES = 3072
     MAX_PLUGINS = 512
     MAX_INVOCATIONS = 2048
     module_function

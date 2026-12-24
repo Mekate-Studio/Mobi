@@ -8,6 +8,7 @@ module Maintenance
   class AssessmentPublicationChecksumCache
     POINTER = 'release-publication-checksums.json'
     MAX_SIDECARS = 128
+    MAX_ARTIFACTS = 128
     MAX_RECEIPTS = 512
     MAX_SOURCES = 4
     MAX_POINTER_BYTES = 4096
@@ -20,20 +21,28 @@ module Maintenance
       @transport_sha256 = Maintenance.file_sha('/usr/bin/curl')
     end
 
-    def direct_checksum?(receipt)
-      receipt['url'].is_a?(String) && receipt['url'].end_with?('.sha256') &&
+    def direct_response?(receipt)
+      receipt['url'].is_a?(String) &&
         receipt['request_sha256'] == Maintenance.digest(nil) && receipt['request_accept'] == '*/*' &&
         receipt['transport'] == 'https' && receipt['transport_sha256'] == @transport_sha256 &&
         !receipt['redirect'] && !receipt['retained_from_packet_sha256'] &&
         AssessmentPacket::SHA.match?(receipt['sha256'].to_s) &&
-        receipt['bytes'].is_a?(Integer) && receipt['bytes'].between?(1, AssessmentCompilerLibraries::MAX_CHECKSUM)
+        receipt['bytes'].is_a?(Integer) && receipt['bytes'].positive?
+    end
+
+    def direct_checksum?(receipt)
+      direct_response?(receipt) && receipt['url'].end_with?('.sha256') && receipt['bytes'] <= AssessmentCompilerLibraries::MAX_CHECKSUM
+    end
+
+    def direct_artifact?(receipt)
+      direct_response?(receipt) && receipt['url'].end_with?('.jar', '.aar', '.klib') && receipt['bytes'] <= AssessmentCompilerLibraries::MAPLIBRE_AAR_MAX
     end
 
     def remember(output, report)
       run = report['run_id']
       return unless RunStore::ID.match?(run.to_s) && output == File.dirname(report_path(run)) &&
         File.realpath(@parent) == @parent && report['operation_state'] == 'assessment_packet_recorded' &&
-        report['provider_evidence'].any? { |receipt| direct_checksum?(receipt) }
+        report['provider_evidence'].any? { |receipt| direct_checksum?(receipt) || direct_artifact?(receipt) }
 
       # Inherited receipts still belong to their original packets. Keep the
       # sources that supplied them ahead of unused history.
@@ -77,9 +86,9 @@ module Maintenance
       evidence = File.join(File.dirname(path), 'evidence')
       return unless File.realpath(evidence) == evidence
 
-      checksums = receipts.select { |receipt| direct_checksum?(receipt) }.group_by { |receipt| receipt.fetch('url') }
+      reusable = receipts.select { |receipt| direct_checksum?(receipt) || direct_artifact?(receipt) }.group_by { |receipt| receipt.fetch('url') }
       { 'reference' => reference.slice('run_id', 'packet_sha256'), 'directory' => evidence,
-        'receipts' => checksums.filter_map { |url, rows| [url, rows.first] if rows.one? }.to_h }
+        'receipts' => reusable.filter_map { |url, rows| [url, rows.first] if rows.one? }.to_h }
     rescue Failure, SystemCallError, JSON::ParserError, KeyError, TypeError, NoMethodError
       nil
     end

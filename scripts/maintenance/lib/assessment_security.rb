@@ -11,6 +11,7 @@ require_relative 'assessment_jvm_compiler_jar'
 require_relative 'assessment_native_compiler_jar'
 require_relative 'assessment_native_runtime_jdk'
 require_relative 'assessment_compiler_libraries'
+require_relative 'assessment_publication_queue'
 require_relative 'assessment_swift_exporter_classpath'
 require_relative 'assessment_swift_exporter_runtime_jdk'
 require_relative 'assessment_android_app_ownership'
@@ -20,30 +21,44 @@ require_relative 'assessment_simulator_test_output'
 require_relative 'assessment_ios_app_link_driver'
 require_relative 'assessment_ios_app_linker'
 require_relative 'assessment_ios_sdk_stub'
+require_relative 'assessment_ios_sdk_inventory'
 require_relative 'assessment_archive_jar_cache'
+require_relative 'assessment_selected_archive_ranges'
 require_relative 'assessment_embedded_antlr'
+require_relative 'assessment_non_jar_ownership'
+require_relative 'assessment_embedded_classes'
+require_relative 'assessment_bootstrap_ownership'
 
 module Maintenance
   module AssessmentSecurity
     ARCHIVE_REFERENCE_LIMIT = 32
     ARCHIVE_JAR_FALLBACK_LIMIT = 4
     ARCHIVE_JAR_FALLBACK_BYTES = AssessmentCompilerLibraries::MAX_BODY
+    ARCHIVE_FOLLOWUP_BATCHES = AssessmentPublicationQueue::LIMITS.fetch('batches')
     ADVISORY_QUERY_LIMIT = 4096
     ADVISORY_FINDING_LIMIT = 1024
     ADVISORY_BINDING_LIMIT = 8192
     module_function
 
-    def queries(graphs, provenance, plugin_authority: nil, compiler_traces: nil, downloaded_artifacts: nil)
+    def queries(graphs, provenance, plugin_authority: nil, compiler_traces: nil, downloaded_artifacts: nil, bootstrap: {})
       queries = UpgradeGraph.toolchain_queries(graphs).fetch('queries')
       origins = queries.to_h { |query| [Maintenance.digest(query), ['module_resolution']] }
       gaps = provenance.fetch('gaps', []).dup
       # Re-derive from bound producers, never trust a stored coverage/true flag.
       ownership = AssessmentOwnership.derive(provenance)
       gaps.concat(ownership.fetch('gaps'))
+      bootstrap_rows = AssessmentBootstrapOwnership.bind(ownership, bootstrap)
+      bootstrap_rows.map { |row| row.fetch('component') }.uniq.each do |component|
+        query = AssessmentCompilerLibraries.query(component)
+        queries << query
+        (origins[Maintenance.digest(query)] ||= []) << 'independently_reviewed_bootstrap_member'
+      end
       classpaths = AssessmentClasspaths.analyze(provenance.fetch('owner_inputs', {}), provenance.fetch('archives', []), traces: compiler_traces)
       gaps.concat(classpaths.fetch('gaps'))
-      gaps << 'non_jar_downloaded_artifact_owner_provenance_unassigned' unless provenance.fetch('uninspected_downloaded_artifact_kinds', {}).empty?
       owners = provenance.fetch('owner_inputs', {})
+      non_jar = if downloaded_artifacts || !provenance.fetch('uninspected_downloaded_artifact_kinds', {}).empty?
+                  AssessmentNonJarOwnership.selection(owners, downloaded_artifacts, traces: compiler_traces)
+                end
       capture = owners.fetch('compiler_classpaths', {})
       jvm_image_proofs = [AssessmentJvmSystemImage::PROOF, AssessmentJvmSystemImage::SHARED_PROOF, AssessmentJvmSystemImage::EXPORTER_PROOF]
       jvm_images = jvm_image_proofs.select { |proof| capture.key?(proof) }.to_h do |proof|
@@ -65,6 +80,7 @@ module Maintenance
         jdk_proof = AssessmentNativeRuntimeJdk::PROOF
         runtime_jdk = AssessmentNativeRuntimeJdk.derive(capture[jdk_proof], capture[native_proof], defining_jar)
         native_compiler.merge!(native_proof => defining_jar, jdk_proof => runtime_jdk)
+        native_compiler[AssessmentSimulatorStdlib::BUNDLED_PROOF] = AssessmentSimulatorStdlib.bundled_coverage(capture, defining_jar)
         gaps.concat(defining_jar.fetch('gaps'), runtime_jdk.fetch('gaps'))
       end
       simulator_platforms = AssessmentSimulatorStdlib.derive_platforms(capture, stdlib)
@@ -79,8 +95,9 @@ module Maintenance
       sdk_stubs = AssessmentIosSdkStub::LIBRARIES.keys.to_h do |library|
         [AssessmentIosSdkStub.proof(library), AssessmentIosSdkStub.derive(capture, app_linker, library)]
       end
+      sdk_inventory = AssessmentIosSdkInventory.derive(capture, app_linker)
       if capture.key?('swift_export_archive_links')
-        gaps.concat(app_link_driver.fetch('gaps'), app_linker.fetch('gaps'))
+        gaps.concat(app_link_driver.fetch('gaps'), app_linker.fetch('gaps'), sdk_inventory.fetch('gaps'))
         sdk_stubs.each_value { |proof| gaps.concat(proof.fetch('gaps')) }
       end
       plugin_requirements = AssessmentCompilerPlugins.requirements(owners, authority: plugin_authority)
@@ -90,7 +107,8 @@ module Maintenance
         queries << query
         (origins[Maintenance.digest(query)] ||= []) << 'configured_compiler_plugin_reference_lead'
       end
-      library_requirements = AssessmentCompilerLibraries.requirements(provenance, classpaths: classpaths)
+      library_requirements = AssessmentCompilerLibraries.requirements(provenance, classpaths: classpaths,
+        delegated_non_jars: non_jar&.fetch('requirements'))
       library_requirements.fetch('inputs').filter_map { |input| input.dig('lead', 'component') }.uniq.each do |component|
         query = AssessmentCompilerLibraries.query(component)
         queries << query
@@ -101,9 +119,9 @@ module Maintenance
       if owners['state'] == 'collected'
         delegated = owners.fetch('delegated_graphs')
         gaps << 'delegated_transform_or_agp_conditions_unproven' unless measured_android_conditions?(delegated)
+        gaps << 'delegated_uncollected_configurations' unless BuildInputs.delegated_complete?(delegated)
         delegated.each do |packet|
           BuildInputs.delegated!(packet.fetch('data')).each do |scope|
-            gaps << 'delegated_uncollected_configurations' if scope['state'] == 'not_collected'
             Array(scope['nodes']).each do |node|
               component = node.fetch('component')
               next unless component['kind'] == 'maven'
@@ -118,6 +136,12 @@ module Maintenance
       end
       archives = provenance.fetch('archives', [])
       claims = archive_claims(provenance, ownership: ownership, classpaths: classpaths)
+      embedded_selection = AssessmentEmbeddedClasses.selection(archives, ownership, capture.fetch('inputs', {}).values)
+      AssessmentEmbeddedPackaging.advisory_leads(embedded_selection).each do |component|
+        query = AssessmentCompilerLibraries.query(component)
+        queries << query
+        (origins[Maintenance.digest(query)] ||= []) << 'possible_embedded_publisher_overlay'
+      end
       archives.each do |archive|
         archive.fetch('metadata').each do |metadata|
           component = metadata.fetch('component')
@@ -162,6 +186,16 @@ module Maintenance
       { 'queries' => queries.uniq.sort_by { |query| JSON.generate(query) }, 'origins' => origins.transform_values { |value| value.uniq.sort },
         'gaps' => gaps.uniq.sort, 'archive_claims' => claims.uniq, 'downloaded_archive_count' => archives.size, 'swift_locked_package_count' => swift.size,
         'plugin_requirements' => plugin_requirements, 'library_requirements' => library_requirements,
+        'non_jar_selection' => non_jar,
+        'bootstrap_ownership' => bootstrap.slice('state', 'version', 'source_receipt', 'distribution_sha256', 'attribution_sha256')
+          .merge('matches' => bootstrap_rows.uniq { |row| row.fetch('identity') }.size),
+        'bootstrap_archives' => bootstrap_rows.map { |row| row.fetch('identity') }.uniq,
+        'bootstrap_archive_references' => bootstrap_rows.select { |row| row['authority'] == 'maven_byte_reference' }
+          .map { |row| row.slice('identity', 'component') }.uniq,
+        'selected_archive_inventory' => ownership.fetch('archives').select { |row| row['selection_observed'] }
+          .map { |row| row.slice('path', 'identity', 'state') },
+        'jvm_disabled_default_library_spans' => AssessmentClasspaths.jvm_spans_without_default_libraries(capture, compiler_traces, owners['compiler_version']),
+        'embedded_class_selection' => embedded_selection,
         'jvm_compiler_jar_selection' => capture[AssessmentJvmCompilerJar::CAPTURE] && AssessmentJvmCompilerJar.selection(jvm_images, owners['compiler_version']),
         'embedded_antlr_selection' => AssessmentEmbeddedAntlr.selection(provenance, ownership),
         'android_app_library_selections' => AssessmentAndroidAppOwnership.selections(graphs, owners, compiler_traces),
@@ -175,6 +209,7 @@ module Maintenance
           'simulator_test_executable_output' => simulator_output,
           AssessmentIosAppLinkDriver::PROOF => app_link_driver,
           AssessmentIosAppLinker::PROOF => app_linker,
+          AssessmentIosSdkInventory::PROOF => sdk_inventory,
           'byte_bindings' => ownership.slice('state', 'authority', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(ownership)),
           'compiler_classpaths' => classpaths.slice('state', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(classpaths)))
           .merge(jvm_images, native_compiler, sdk_stubs) }
@@ -198,10 +233,18 @@ module Maintenance
       scopes = ownership.fetch('scopes', {})
       claims = provenance.fetch('archives', []).filter_map do |archive|
         metadata = archive.fetch('metadata')
+        key = archive.values_at('scope', 'path', 'identity')
+        binding = ownership_rows[key]
+        if (outer = embedded_container_claim(archive, binding))
+          next outer
+        end
+        if binding && (binding['selection_observed'] || selected_keys.key?(key))
+          canonical = selected_cache_jar_claim(archive, binding)
+          next canonical if canonical
+        end
         next unless metadata.one? && archive.fetch('gaps').empty?
 
         component = metadata.first.fetch('component')
-        key = archive.values_at('scope', 'path', 'identity')
         claim = { 'component' => component, 'identity' => archive.fetch('identity'), 'build_selected' => selected_keys.key?(key) }
         if !claim['build_selected'] && settings_classpath_archive?(archive, component, ownership_rows[key], scopes, toolchain)
           claim.merge!('build_selected' => true, 'selection_scope' => 'delegated_gradle_settings_classpath')
@@ -211,6 +254,38 @@ module Maintenance
       claims.group_by { |row| row.values_at('component', 'identity') }.values.map do |rows|
         rows.min_by { |row| archive_claim_priority(row) }
       end
+    end
+
+    def selected_cache_jar_claim(archive, binding)
+      token = "{#{archive.fetch('scope')}}/#{archive.fetch('path')}"
+      lead = AssessmentCompilerLibraries.lead(token)
+      return unless lead.values_at('extension', 'member', 'classifier') == ['jar', nil, nil]
+
+      component = lead.fetch('component')
+      owners = binding.fetch('components')
+      return unless owners.empty? || owners == [component.merge('kind' => 'maven')]
+
+      { 'component' => component, 'identity' => archive.fetch('identity'), 'build_selected' => true,
+        'selection_scope' => 'selected_maven_cache_jar' }
+    rescue Failure
+      nil
+    end
+
+    def embedded_container_claim(archive, binding)
+      return unless binding && binding['state'] == 'embedded_claim_conflict' && binding['selection_observed'] &&
+        binding.fetch('components').one?
+
+      component = binding.fetch('components').first.slice('group', 'name', 'version')
+      name = "#{component.fetch('name')}-#{component.fetch('version')}.jar"
+      return unless File.basename(archive.fetch('path')) == name && binding.fetch('selected_references').any? do |reference|
+        reference.values_at('component', 'name') == [component.merge('kind' => 'maven'), name]
+      end
+
+      # An embedded dependency's metadata is neither the container coordinate
+      # nor proof of its classes. Queue the independent outer publication and
+      # keep the embedded rows available for advisories and attribution.
+      { 'component' => component, 'identity' => archive.fetch('identity'), 'build_selected' => true,
+        'selection_scope' => 'delegated_resolver_outer_archive' }
     end
 
     def settings_classpath_archive?(archive, component, binding, scopes, toolchain)
@@ -331,7 +406,7 @@ module Maintenance
       AssessmentCompilerPlugins.artifact_url(component)
     end
 
-    def paired_archive_references(http, phase_claims, compiler_references: {}, acquire: true, archive_cache: nil)
+    def paired_archive_references(http, phase_claims, compiler_references: {}, acquire: true, archive_cache: nil, archive_ranges: nil, bootstrap: {})
       eligible = {}
       if phase_claims.keys.sort == %w[baseline candidate]
         paired = phase_claims.values.map do |claims|
@@ -339,19 +414,157 @@ module Maintenance
         end
         paired.first.each do |url, first|
           second = paired.last.fetch(url, [])
-          next unless first.one? && second.one? && first.first == second.first && first.first['build_selected'] == true
+          next unless first.one? && second.one? && first.first['build_selected'] == true && second.first['build_selected'] == true &&
+            first.first['identity'] == second.first['identity']
 
           identity = first.first.fetch('identity')
           AssessmentOwnership.identity!(identity)
-          eligible[url] = identity if identity.fetch('bytes') <= ARCHIVE_JAR_FALLBACK_BYTES
+          eligible[url] = identity
         end
       end
       retained = archive_cache && eligible.any? ? archive_cache.load : {}
+      range = archive_ranges&.replay(phase_claims)
+      retained[range.fetch('url')] = range if range
       missing = {}
       batch = { 'eligible' => eligible, 'retained' => retained, 'results' => {}, 'reserved_bytes' => 0 }
       phase_claims.to_h do |phase, claims|
         [phase, byte_references(http, claims, missing_checksums: missing, compiler_references: compiler_references.fetch(phase, []),
-          acquire: acquire, fallback_batch: batch)]
+          acquire: acquire, fallback_batch: batch, bootstrap: bootstrap.fetch(phase, []))]
+      end
+    end
+
+    def recover_paired_archive_fallbacks(http, evidence, failures: nil)
+      return evidence unless evidence.keys.sort == %w[baseline candidate] && evidence.values.all? do |phase|
+        phase.fetch('references').any? { |row| row['build_selected'] == true && row['reason'] == 'provider_http_404' }
+      end
+
+      recorded = (failures || http.failures).select { |row| row['reason'] == 'provider_http_404' }.group_by { |row| row['url'] }
+      candidates = evidence.transform_values do |phase|
+        phase.fetch('references').filter_map do |row|
+          url = archive_jar_url(row.fetch('component'))
+          absent = row['provider_failure']
+          next unless row.values_at('build_selected', 'state', 'reason', 'url') == [true, 'incomplete', 'provider_http_404', url + '.sha256'] &&
+            recorded.fetch(row['url'], []).include?(absent) && absent.values_at('request_sha256', 'url_sha256') ==
+              [Maintenance.digest(nil), Digest::SHA256.hexdigest(row.fetch('url'))]
+
+          id = row.fetch('identity')
+          AssessmentOwnership.identity!(id)
+          [url, id] if id.fetch('bytes') <= ARCHIVE_JAR_FALLBACK_BYTES
+        end.group_by(&:first).filter_map { |url, rows| [url, rows.first.last] if rows.one? }.to_h
+      end
+      matches = candidates.fetch('baseline').select { |url, id| candidates.fetch('candidate')[url] == id }
+      batches = []
+      matches.each do |url, identity|
+        current = batches.last || []
+        if batches.empty? || current.size == ARCHIVE_JAR_FALLBACK_LIMIT ||
+            current.sum { |_key, id| id.fetch('bytes') } + identity.fetch('bytes') > ARCHIVE_JAR_FALLBACK_BYTES
+          break if batches.size == ARCHIVE_FOLLOWUP_BATCHES
+
+          current = []
+          batches << current
+        end
+        current << [url, identity]
+      end
+      verified = {}
+      batches.each do |batch|
+        # Admit a whole batch under the caller's remaining shared provider
+        # limits. Previously proven 404 sidecars never cost another request.
+        http.require_capacity!(requests: batch.size, bytes: batch.sum { |_url, id| id.fetch('bytes') })
+        batch.each { |url, identity| verified[url] = archive_jar_fallback(http, url, identity) }
+      rescue Failure
+        break
+      end
+      return evidence if verified.empty?
+
+      evidence.transform_values do |phase|
+        references = phase.fetch('references').map do |row|
+          url = row['url']&.delete_suffix('.sha256')
+          result = verified[url]
+          next row unless result && candidates.values.all? { |entries| entries[url] == row['identity'] }
+
+          row.reject { |key, _value| key == 'reason' }.merge(result)
+        end
+        reasons = references.filter_map { |row| row['reason'] }
+        incomplete = references.any? { |row| !%w[published_checksum_matches published_artifact_bytes_match].include?(row['state']) }
+        gaps = (phase.fetch('gaps') - phase.fetch('references').filter_map { |row| row['reason'] } - ['unverified_maven_reference_bytes']) | reasons
+        gaps << 'unverified_maven_reference_bytes' if incomplete
+        phase.merge('references' => references, 'gaps' => gaps.sort, 'paired_followup_requests' => verified.size,
+          'paired_followup_matches' => verified.values.count { |row| row['state'] == 'published_artifact_bytes_match' })
+      end
+    end
+
+    def complete_paired_archive_references(http, evidence, selections, failures: nil, archive_ranges: nil)
+      return evidence unless evidence.keys.sort == %w[baseline candidate] && selections.keys.sort == evidence.keys.sort
+
+      by_phase = selections.transform_values do |claims|
+        claims.select { |claim| claim['build_selected'] == true }.group_by { |claim| archive_jar_url(claim.fetch('component')) }
+      end
+      paired = by_phase.fetch('baseline').filter_map do |url, first|
+        other = by_phase.fetch('candidate').fetch(url, [])
+        next unless first.one? && other.one? && first.first['identity'] == other.first['identity']
+
+        identity = first.first.fetch('identity')
+        AssessmentOwnership.identity!(identity)
+        [url, first.first]
+      end.to_h
+      confirmed = evidence.values.flat_map { |phase| phase.fetch('references') }.filter_map do |row|
+        url = archive_jar_url(row.fetch('component'))
+        selected = paired[url]
+        if selected && row['identity'] == selected['identity'] && row['reference_sha256'] == selected.dig('identity', 'sha256') &&
+            %w[published_checksum_matches published_artifact_bytes_match].include?(row['state'])
+          [url, row]
+        end
+      end.to_h
+      absent = (failures || http.failures).filter_map do |failure|
+        url = failure['url']
+        if url.is_a?(String) && url.end_with?('.sha256') && failure.fetch('reason') == 'provider_http_404' &&
+            failure.values_at('request_sha256', 'url_sha256') == [Maintenance.digest(nil), Digest::SHA256.hexdigest(url)]
+          [url, failure]
+        end
+      end.to_h
+
+      proposals = paired.reject { |url, _claim| confirmed.key?(url) }.take(ARCHIVE_REFERENCE_LIMIT)
+      supplements = {}
+      tried_ranges = false
+      proposals.each do |url, claim|
+        sidecar = url + '.sha256'
+        size = claim.dig('identity', 'bytes')
+        http.require_capacity!(requests: 1, bytes: AssessmentCompilerLibraries::MAX_CHECKSUM) unless absent.key?(sidecar)
+        row = archive_checksum_reference(http, claim.merge('url' => sidecar), absent)
+        supplements[url] = row
+        next unless row.dig('provider_failure', 'reason') == 'provider_http_404'
+
+        if size <= ARCHIVE_JAR_FALLBACK_BYTES
+          http.require_capacity!(requests: 1, bytes: size)
+          supplements[url] = row.reject { |key, _value| key == 'reason' }.merge(archive_jar_fallback(http, url, claim.fetch('identity')))
+        elsif archive_ranges && !tried_ranges
+          tried_ranges = true
+          proof = archive_ranges.acquire(http, selections, row)
+          supplements[url] = row.reject { |key, _value| key == 'reason' }.merge(proof) if proof
+        end
+      rescue Failure
+        break
+      end
+      confirmed.merge!(supplements)
+      evidence.to_h do |name, phase|
+        original = phase.fetch('references')
+        references = original.reject do |row|
+          proven = confirmed[archive_jar_url(row.fetch('component'))]
+          row['build_selected'] == true && proven && proven['identity'] == row['identity']
+        end
+        references += confirmed.map do |url, row|
+          scope = by_phase.fetch(name).fetch(url).first.slice('selection_scope')
+          row.reject { |key, _value| key == 'selection_scope' }.merge(scope)
+        end
+        unresolved = paired.count do |url, _claim|
+          !%w[published_checksum_matches published_artifact_bytes_match].include?(confirmed.dig(url, 'state'))
+        end
+        gaps = (phase.fetch('gaps') - original.filter_map { |row| row['reason'] } - ['unverified_maven_reference_bytes']) |
+          references.filter_map { |row| row['reason'] }
+        gaps << 'unverified_maven_reference_bytes' if unresolved.positive? ||
+          references.any? { |row| !%w[published_checksum_matches published_artifact_bytes_match].include?(row['state']) }
+        [name, phase.merge('references' => references, 'gaps' => gaps.uniq.sort, 'paired_selected_archive_count' => paired.size,
+          'verified_paired_selected_archives' => paired.size - unresolved, 'paired_archive_supplement_count' => supplements.size)]
       end
     end
 
@@ -371,12 +584,13 @@ module Maintenance
       { 'url' => url, 'state' => 'incomplete', 'reason' => error.message, 'source' => 'archive_jar_fallback' }
     end
 
-    def byte_references(http, claims, missing_checksums: {}, compiler_references: [], acquire: true, fallback_batch: nil)
+    def byte_references(http, claims, missing_checksums: {}, compiler_references: [], acquire: true, fallback_batch: nil, bootstrap: [])
       reuse = compiler_references.empty? ? {} : compiler_jar_evidence(compiler_references, receipts: http.receipts, output: http.output)
       unresolved = 0
       additional = 0
       reused = 0
       retained = 0
+      reviewed = bootstrap.to_h { |row| [row.values_at('component', 'identity'), true] }
       # Preserve capture order within each tier. Compiler and Maven resolver
       # evidence goes first, followed by exact opaque settings selections.
       ordered = claims.uniq.sort_by.with_index { |claim, index| [archive_claim_priority(claim), index] }
@@ -384,6 +598,10 @@ module Maintenance
         component = claim.fetch('component')
         url = archive_jar_url(component)
         row = claim.slice('component', 'identity', 'build_selected', 'selection_scope').merge('url' => url + '.sha256')
+        if reviewed.key?(row.values_at('component', 'identity'))
+          next row.merge('url' => url, 'state' => 'published_artifact_bytes_match', 'source' => 'reviewed_published_bootstrap_member',
+            'reference_sha256' => row.dig('identity', 'sha256'))
+        end
         publication = reuse[url]
         if publication && publication['component'] == component
           reused += 1
@@ -522,14 +740,15 @@ module Maintenance
     end
 
     def collect_pair(http, inputs, now: nil, publication_queue: nil, archive_cache: nil, publication_max_age_seconds: nil,
-      embedded_antlr: {}, &after_advisories)
+      embedded_antlr: {}, embedded_captures: {}, relocation_context: {}, embedded_publications: [], archive_ranges: nil, &after_advisories)
       raise Failure, 'Expected baseline and candidate security phases' unless
         inputs.is_a?(Hash) && inputs.size == 2 && %w[baseline candidate].all? { |phase| inputs.key?(phase) }
       collect_phases(http, %w[baseline candidate].to_h { |phase| [phase, inputs.fetch(phase)] }, now: now, publication_queue: publication_queue,
-        archive_cache: archive_cache, publication_max_age_seconds: publication_max_age_seconds, embedded_antlr: embedded_antlr, &after_advisories)
+        archive_cache: archive_cache, publication_max_age_seconds: publication_max_age_seconds, embedded_antlr: embedded_antlr,
+        embedded_captures: embedded_captures, relocation_context: relocation_context, embedded_publications: embedded_publications, archive_ranges: archive_ranges, &after_advisories)
     end
 
-    def collect_phases(http, inputs, now:, publication_queue: nil, archive_cache: nil, publication_max_age_seconds: nil, embedded_antlr: {})
+    def collect_phases(http, inputs, now:, publication_queue: nil, archive_cache: nil, publication_max_age_seconds: nil, embedded_antlr: {}, embedded_captures: {}, relocation_context: {}, embedded_publications: [], archive_ranges: nil)
       # Complete both query sets before optional byte-reference requests can
       # consume the shared budget. Keep the original per-phase batch packets.
       pending = inputs.transform_values { |input| query_receipt(http, input, now: now) }
@@ -570,9 +789,29 @@ module Maintenance
         end
         [phase, claims]
       end
+      archives_ready = publication_queue.nil? || publication_queue.pending_count == 0
       archive_evidence = paired_archive_references(http, archive_claims,
         compiler_references: library_owners.transform_values { |libraries| libraries.fetch('references', []) },
-        acquire: publication_queue.nil? || publication_queue.pending_count == 0, archive_cache: archive_cache)
+        acquire: archives_ready, archive_cache: archive_cache, archive_ranges: archive_ranges,
+        bootstrap: inputs.transform_values { |input| input.fetch('bootstrap_archive_references', []) })
+      if archives_ready
+        archive_evidence = recover_paired_archive_fallbacks(http, archive_evidence)
+        repeat = archive_evidence.values.any? do |phase|
+          phase.fetch('gaps').include?('maven_reference_budget') || (archive_ranges && phase.fetch('references').any? do |row|
+            row.values_at('build_selected', 'reason') == [true, 'provider_http_404'] && row.dig('identity', 'bytes').to_i > ARCHIVE_JAR_FALLBACK_BYTES
+          end)
+        end
+        if repeat
+          archive_evidence = complete_paired_archive_references(http, archive_evidence, archive_claims, archive_ranges: archive_ranges)
+        end
+      end
+      embedded_classes = if archives_ready && embedded_captures.any?
+                           selected = inputs.transform_values { |input| input.fetch('embedded_class_selection', []) }
+                           AssessmentEmbeddedClasses.compare(http, embedded_captures, selected, embedded_antlr, relocation_context: relocation_context,
+                             retained_sources: embedded_publications, max_age: publication_max_age_seconds)
+                         else
+                           {}
+                         end
       pending.to_h do |phase, (receipt, _ids)|
         receipt['compiler_plugin_ownership'] = plugin_owners.fetch(phase)
         receipt['reasons'].concat(receipt['compiler_plugin_ownership'].fetch('gaps'))
@@ -608,7 +847,21 @@ module Maintenance
           libraries[AssessmentJvmCompilerJar::PROOF] = proof
           libraries['gaps'] = (libraries.fetch('gaps') | proof.fetch('gaps')).sort
         end
+        input = inputs.fetch(phase)
+        if input['library_requirements'] && input['observed_owner_inputs']
+          closure = AssessmentClasspaths.published_closure(input['library_requirements'], libraries, plugin_owners.fetch(phase),
+            input['observed_owner_inputs'], input.fetch('jvm_disabled_default_library_spans', []))
+          receipt['compiler_classpath_closure'] = closure
+          if closure['state'] == 'complete'
+            libraries['gaps'] -= %w[implicit_compiler_inputs_not_enumerated selected_maven_owner_unassigned]
+            libraries['selected_classpath_proven'] = libraries['gaps'].empty?
+          end
+        end
         receipt['compiler_library_ownership'] = libraries
+        if (selection = inputs.fetch(phase)['non_jar_selection'])
+          receipt['non_jar_ownership'] = AssessmentNonJarOwnership.bind(selection, libraries)
+          receipt['reasons'].concat(receipt['non_jar_ownership'].fetch('gaps'))
+        end
         receipt['reasons'].concat(libraries.fetch('gaps'))
         receipt['verified_compiler_library_queries'] = Array(libraries['bindings']).filter_map do |binding|
           next unless binding['verified']
@@ -622,7 +875,34 @@ module Maintenance
             'advisory_state' => receipt['advisory_state'], 'reference_sha256' => binding['reference_sha256'] }
         end
         receipt['byte_references'] = archive_evidence.fetch(phase)
-        receipt['reasons'].concat(receipt['byte_references']['gaps'])
+        receipt['selected_archive_ownership'] = selected_archive_ownership(input, libraries, receipt['byte_references']) if input.key?('selected_archive_inventory')
+        if (attribution = embedded_classes[phase])
+          receipt['embedded_class_attribution'] = attribution
+          attribution.fetch('archives').each do |archive|
+            archive.fetch('claims').each do |claim|
+              alternate = claim.dig('relocation', 'alternate_component')
+              next unless alternate
+
+              query = AssessmentCompilerLibraries.query(alternate)
+              digest = Maintenance.digest(query)
+              if receipt['queries'].include?(query)
+                receipt['origins'][digest] = (Array(receipt['origins'][digest]) + ['verified_embedded_publisher_overlay']).uniq.sort
+              else
+                receipt['reasons'] << 'verified_embedded_alternate_query_missing'
+              end
+            end
+          end
+        end
+        archive_gaps = receipt['byte_references'].fetch('gaps')
+        if receipt.dig('selected_archive_ownership', 'state') == 'complete' &&
+            receipt.dig('compiler_classpath_closure', 'state') == 'complete' &&
+            input.dig('observed_owner_inputs', 'complete_target_graph') == true &&
+            receipt.dig('embedded_class_attribution', 'state') == 'complete'
+          # Once the executed graphs and compiler inputs are covered, cache
+          # files outside those selections remain diagnostic archive leads.
+          archive_gaps = []
+        end
+        receipt['reasons'].concat(archive_gaps)
         if (proof = embedded_antlr[phase])
           receipt['embedded_antlr_provenance'] = proof
           receipt['reasons'] << AssessmentEmbeddedAntlr::GAP unless proof['state'] == AssessmentEmbeddedAntlr::MATCH
@@ -631,6 +911,26 @@ module Maintenance
         receipt['state'] = receipt['reasons'].empty? ? 'provider_complete' : 'incomplete'
         [phase, receipt]
       end
+    end
+
+    def selected_archive_ownership(input, libraries, references)
+      exact = input.fetch('bootstrap_archives').dup
+      exact.concat(libraries.fetch('bindings', []).filter_map do |row|
+        row.fetch('identity').slice('sha256', 'bytes') if row['verified']
+      end)
+      exact.concat(references.fetch('references').filter_map do |row|
+        row.fetch('identity') if row['build_selected'] == true &&
+          %w[published_checksum_matches published_artifact_bytes_match].include?(row['state']) &&
+          row['reference_sha256'] == row.dig('identity', 'sha256')
+      end)
+      verified = exact.to_h { |identity| [identity, true] }
+      required = input.fetch('selected_archive_inventory').group_by { |archive| archive.fetch('identity') }
+      pending = required.reject do |identity, _rows|
+        verified.key?(identity)
+      end
+      state = required.any? && pending.empty? ? 'complete' : 'incomplete'
+      { 'state' => state, 'selected' => required.size, 'verified' => required.size - pending.size,
+        'unverified_paths' => pending.values.map { |rows| rows.map { |row| row.fetch('path') }.min }.sort }
     end
 
     def query_receipt(http, inputs, now:)

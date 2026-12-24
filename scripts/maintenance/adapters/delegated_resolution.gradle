@@ -1,5 +1,6 @@
 import groovy.json.JsonOutput
 import org.gradle.api.artifacts.result.ResolvedDependencyResult
+import org.gradle.api.artifacts.DependencyResolutionListener
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import java.security.MessageDigest
@@ -205,34 +206,78 @@ def identity = { file ->
     [kind: 'directory', sha256: sha, bytes: bytes, entries: entries.size, digest_format: 'sorted_relative_file_hashes_and_symlinks_v1']
 }
 def requiredConfigurations = ['debugCompileClasspath', 'debugRuntimeClasspath', 'debugAnnotationProcessorClasspath', 'kotlinBuildToolsApiClasspath', 'kotlinCompilerClasspath', 'kotlinCompilerPluginClasspath', 'kotlinCompilerPluginClasspathDebug', 'androidJdkImage', 'androidLintTool', 'coreLibraryDesugaring']
+def observeSelections = System.getenv('MOBI_ASSESS_DELEGATED_SELECTION') == '1'
+def resolutionEvents = Collections.synchronizedMap(new IdentityHashMap())
+def resolutionCoverage = [state: 'complete', limit: 1024]
+def collectingEvidence = new java.util.concurrent.atomic.AtomicBoolean()
+def resolutionListener
+if (observeSelections) {
+    resolutionListener = [beforeResolve: { dependencies ->
+        if (collectingEvidence.get()) { return }
+        synchronized (resolutionEvents) {
+            if (resolutionEvents.containsKey(dependencies)) { return }
+            if (resolutionEvents.size() >= resolutionCoverage.limit) {
+                resolutionCoverage.state = 'incomplete'; resolutionCoverage.reason = 'resolution_event_limit'; return
+            }
+            resolutionEvents[dependencies] = false
+        }
+    }, afterResolve: { dependencies ->
+        synchronized (resolutionEvents) {
+            if (resolutionEvents.containsKey(dependencies)) { resolutionEvents[dependencies] = true }
+        }
+    }].asType(DependencyResolutionListener)
+    gradle.addListener(resolutionListener)
+}
+def collectResolution = { row, incoming ->
+    try {
+        def result = incoming.resolutionResult
+        row.nodes = result.allComponents.collect { node -> [component: component(node.id), variants: node.variants.collect(variant)] }.sort { JsonOutput.toJson(it.component) }
+        row.edges = result.allDependencies.collect { dep ->
+            def edge = [from: component(dep.from.id), requested: safe(dep.requested.displayName)]
+            if (dep instanceof ResolvedDependencyResult) { edge.selected = component(dep.selected.id); edge.variant = variant(dep.resolvedVariant) }
+            else { edge.failure = dep.failure.class.simpleName }
+            edge
+        }.sort { JsonOutput.toJson(it) }
+        def artifacts = incoming.artifacts
+        row.failures = artifacts.failures.collect { it.class.simpleName }.unique().sort()
+        row.artifacts = artifacts.artifacts.collect { artifact ->
+            [component: component(artifact.id.componentIdentifier), name: artifact.file.name, variant: variant(artifact.variant), identity: identity(artifact.file)]
+        }.sort { JsonOutput.toJson(it.component) + it.name }
+        row.state = row.failures.isEmpty() && !row.edges.any { it.failure } ? 'resolved' : 'incomplete'
+    } catch (Exception error) { row.state = 'incomplete'; row.failure = error.class.simpleName; row.failure_detail = safe(error.message ?: 'no detail') }
+    row
+}
+def namedSelections = Collections.newSetFromMap(new IdentityHashMap())
+def declaredRows = [:]
 def rowsFor = { project, owner, configs ->
     configs.sort { it.name }.collect { cfg ->
         def row = [project: project, owner: owner, configuration: cfg.name, resolvable: cfg.canBeResolved, attributes: attrs(cfg.attributes)]
         if (!cfg.canBeResolved) { row.state = 'not_resolvable'; return row }
-        if (owner == 'project' && !requiredConfigurations.contains(cfg.name)) {
+        def required = owner != 'project' || requiredConfigurations.contains(cfg.name)
+        def selected = observeSelections && resolutionEvents.containsKey(cfg.incoming)
+        if (observeSelections) {
+            namedSelections.add(cfg.incoming)
+            row.selection = selected ? 'observed' : required ? 'declared' : 'not_observed'
+            if (!selected && !required) { row.state = 'not_selected'; return row }
+            if (!collectingEvidence.get() && !selected && declaredRows.containsKey([project, owner, cfg.name])) {
+                return declaredRows[[project, owner, cfg.name]]
+            }
+        } else if (!required) {
             row.state = 'not_collected'; row.reason = 'outside_android_debug_main_scope'; return row
         }
-        try {
-            def result = cfg.incoming.resolutionResult
-            row.nodes = result.allComponents.collect { node -> [component: component(node.id), variants: node.variants.collect(variant)] }.sort { JsonOutput.toJson(it.component) }
-            row.edges = result.allDependencies.collect { dep ->
-                def edge = [from: component(dep.from.id), requested: safe(dep.requested.displayName)]
-                if (dep instanceof ResolvedDependencyResult) { edge.selected = component(dep.selected.id); edge.variant = variant(dep.resolvedVariant) }
-                else { edge.failure = dep.failure.class.simpleName }
-                edge
-            }.sort { JsonOutput.toJson(it) }
-            def artifacts = cfg.incoming.artifacts
-            row.failures = artifacts.failures.collect { it.class.simpleName }.unique().sort()
-            row.artifacts = artifacts.artifacts.collect { artifact ->
-                [component: component(artifact.id.componentIdentifier), name: artifact.file.name, variant: variant(artifact.variant), identity: identity(artifact.file)]
-            }.sort { JsonOutput.toJson(it.component) + it.name }
-            row.state = row.failures.isEmpty() && !row.edges.any { it.failure } ? 'resolved' : 'incomplete'
-        } catch (Exception error) { row.state = 'incomplete'; row.failure = error.class.simpleName; row.failure_detail = safe(error.message ?: 'no detail') }
-        row
+        collectResolution(row, cfg.incoming)
     }
 }
 def settingsObject
 def collectedRows
+def captureRows = { root ->
+    def rows = rowsFor(':', 'settings', settingsObject.buildscript.configurations)
+    root.allprojects.sort { it.path }.each { project ->
+        rows.addAll(rowsFor(project.path, 'buildscript', project.buildscript.configurations))
+        rows.addAll(rowsFor(project.path, 'project', project.configurations))
+    }
+    rows
+}
 // A private, version-bound observer. Never turn unsupported APIs into false.
 def conditionProjects = []
 def transformEvents = Collections.synchronizedList([])
@@ -441,17 +486,47 @@ gradle.taskGraph.whenReady { graph ->
     conditionProjects = root.allprojects.findAll { project ->
         project.configurations.findByName('debugCompileClasspath') != null
     }.sort { it.path }.collect(optionsFor)
-    def rows = rowsFor(':', 'settings', settingsObject.buildscript.configurations)
-    root.allprojects.sort { it.path }.each { project ->
-        rows.addAll(rowsFor(project.path, 'buildscript', project.buildscript.configurations))
-        rows.addAll(rowsFor(project.path, 'project', project.configurations))
-    }
-    collectedRows = rows
+    // The assessment observer waits for actual task resolutions. The older
+    // qualification callers keep their original, declared snapshot.
+    if (observeSelections) {
+        collectingEvidence.set(true)
+        try {
+            captureRows(root).findAll { it.selection == 'declared' }.each { row ->
+                declaredRows[[row.project, row.owner, row.configuration]] = row
+            }
+        } finally { collectingEvidence.set(false) }
+    } else { collectedRows = captureRows(root) }
 }
 gradle.buildFinished { result ->
-    if (collectedRows == null) { return }
+    if (resolutionListener != null) { gradle.removeListener(resolutionListener) }
+    if (ownedProjectRoot == null || (!observeSelections && collectedRows == null)) { return }
     def root = gradle.rootProject
-    def rows = collectedRows
+    // Removing the listener first keeps evidence-only graph reads out of the
+    // observed set. Detached resolutions can occur before any task starts.
+    def rows = observeSelections ? captureRows(root) : collectedRows
+    if (observeSelections) {
+        def anonymous = resolutionEvents.findAll { incoming, _finished -> !namedSelections.contains(incoming) }
+        def used = [:].withDefault { 0 }
+        anonymous.entrySet().sort { safe(it.key.path) }.each { entry ->
+            def path = entry.key.path
+            def parts = path.split(':')
+            def project = parts.length > 2 ? ':' + parts[1..-2].join(':') : ':'
+            def name = entry.key.name
+            if (!(project ==~ /:[A-Za-z0-9_-]*/) || !(name ==~ /[A-Za-z0-9_-]+/)) {
+                resolutionCoverage.state = 'incomplete'; resolutionCoverage.reason = 'unsupported_resolution_scope'; return
+            }
+            def key = [project, name]
+            def occurrence = ++used[key]
+            def row = [project: project, owner: 'resolution', configuration: name + '-' + occurrence,
+                       resolvable: true, attributes: [:], selection: 'observed']
+            rows.add(collectResolution(row, entry.key))
+        }
+        resolutionCoverage.putAll([observed: resolutionEvents.size(), completed: resolutionEvents.values().count { it },
+                                   matched: rows.count { it.selection == 'observed' }])
+        if (resolutionCoverage.observed != resolutionCoverage.matched || resolutionCoverage.observed != resolutionCoverage.completed) {
+            resolutionCoverage.state = 'incomplete'; resolutionCoverage.reason = 'unmatched_resolution_event'
+        }
+    }
     def output = new File(gradle.gradleUserHomeDir, 'mobi-delegated-evidence')
     output.mkdirs()
     def id = UUID.randomUUID().toString()
@@ -465,11 +540,12 @@ gradle.buildFinished { result ->
     def evidence = [schema: 1, gradle: gradle.gradleVersion, generated_task: root.projectDir.parentFile.name,
                     build_outcome: result.failure == null ? 'passed' : 'failed', configurations: rows,
                     jetifier_conditions: conditions]
+    if (observeSelections) { evidence.resolution_coverage = resolutionCoverage }
     if (evidence.generated_task == resourceBuild) { evidence.generated_resource_jar = resourceEvidence }
     if (mapLibreTransform != null && evidence.generated_task == MobiMapLibreTransform.BUILD) {
         evidence.maplibre_native_transform = mapLibreTransform.evidence
     }
     file.text = JsonOutput.toJson(evidence)
     println('MOBI_DELEGATED_EVIDENCE=' + id)
-    if (rows.any { it.state == 'incomplete' }) { throw new GradleException('Mobi delegated resolution is incomplete') }
+    if (!observeSelections && rows.any { it.state == 'incomplete' }) { throw new GradleException('Mobi delegated resolution is incomplete') }
 }

@@ -410,5 +410,51 @@ module Maintenance
       { 'state' => 'incomplete', 'gaps' => [error.is_a?(Failure) ? error.message : 'compiler_classpath_capture_unavailable'],
         'bindings' => [], 'archive_observations' => [], 'selected_classpath_proven' => false, 'adoption_authorized' => false }
     end
+
+    def published_closure(requirements, libraries, plugins, observations, disabled_jvm_defaults)
+      expected = requirements.fetch('invocations', [])
+      explicit = expected.flat_map { |call| call.fetch('library_inputs').map { |input| input.fetch('path') } }.uniq.sort
+      proven = libraries.fetch('bindings', []).select do |row|
+        case row['state']
+        when 'selected_local_klib_producer_observed', 'selected_android_output_directory_producer_observed'
+          !row.dig('producer', 'compiler_input_snapshots').nil?
+        when 'selected_android_resource_task_output_observed'
+          !row.dig('producer', 'compiler_read').nil?
+        when AssessmentAndroidSDKPlatform::BOUND_INPUT
+          !row['publisher_reference'].nil? && !libraries.fetch('gaps').include?(AssessmentAndroidSDKPlatform::TIMING_GAP)
+        else
+          row['verified'] == true
+        end
+      end.map { |row| row.fetch('path') }.uniq.sort
+      jvm, native = expected.partition { |call| call['producer'] == 'kotlin-compilation' }
+      jvm_spans = jvm.map { |call| call['span_id'] }.sort
+      native_spans = native.map { |call| call['span_id'] }.sort
+      jvm_proof = libraries.fetch(AssessmentJvmCompilerJar::PROOF, {})
+      native_proof = observations.fetch(AssessmentSimulatorStdlib::BUNDLED_PROOF, {})
+      explicit_complete = explicit.any? && (explicit - proven).empty? && libraries['capture_sha256'] == requirements['capture_sha256']
+      implicit_complete = jvm_spans.any? && native_spans.any? && jvm_spans == disabled_jvm_defaults &&
+        jvm_proof['state'] == AssessmentJvmCompilerJar::MATCHED && jvm_spans == jvm_proof.fetch('bindings').map { |row| row['span_id'] }.sort &&
+        native_proof['state'] == 'complete' && native_spans == native_proof.fetch('bindings').map { |row| row['span_id'] }.sort &&
+        observations.dig(AssessmentNativeRuntimeJdk::PROOF, 'state') == AssessmentNativeRuntimeJdk::MATCHED &&
+        observations.dig('simulator_test_stdlib', 'state') == 'test_link_stdlib_bytes_matched' &&
+        observations.dig('simulator_test_platform_klibs', 'state') == 'test_link_platform_klib_bytes_matched' &&
+        observations.dig(AssessmentSwiftExporterRuntimeJdk::PROOF, 'state') == AssessmentSwiftExporterRuntimeJdk::MATCHED &&
+        libraries.dig(AssessmentSwiftExporterRuntime::PROOF, 'state') == 'matched'
+
+      { 'state' => explicit_complete && implicit_complete && plugins['state'] == 'complete' ? 'complete' : 'incomplete',
+        'explicit_paths' => explicit.size, 'unverified_paths' => explicit - proven, 'implicit_inputs_matched' => implicit_complete,
+        'jvm_spans' => jvm_spans.size, 'native_spans' => native_spans.size, 'observed_native_bundled_spans' => Array(native_proof['bindings']).size }
+    end
+
+    def jvm_spans_without_default_libraries(capture, traces, version)
+      return [] unless traces && capture['traces_sha256'] == Maintenance.digest(traces)
+
+      # For these publisher-bound compiler versions, -no-stdlib disables both JVM stdlib and reflection defaults.
+      BuildInputs.invocations(traces, compiler_version: version, include_arguments: true).filter_map do |call|
+        call['span_id'] if call['producer'] == 'kotlin-compilation' && call.fetch('arguments').include?('-no-stdlib')
+      end.sort
+    rescue Failure, KeyError, TypeError
+      []
+    end
   end
 end

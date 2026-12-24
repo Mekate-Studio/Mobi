@@ -103,6 +103,55 @@ module PublicationQueueTest
     end
   end
 
+  test('paired whole artifacts and AAR members reuse fresh sealed responses without publisher requests') do
+    jar_path = CompilerLibrariesTest.path('example/library/1/library-1.jar')
+    aar_path = CompilerLibrariesTest.path('example/framework/1/framework-1.aar')
+    member_path = CompilerLibrariesTest.path('example/framework/1/framework-1/classes.jar')
+    classes = 'selected member'
+    archive = CompilerLibrariesTest.aar([['classes.jar', classes]])
+    inputs = { jar_path => 'selected jar', aar_path => archive, member_path => classes }
+    specs = pair(CompilerLibrariesTest.spec(CompilerLibrariesTest.provenance(inputs)))
+    Dir.mktmpdir do |raw|
+      directory = File.realpath(raw)
+      output = File.join(directory, '.maintenance', 'release-assessments', 'c' * 32)
+      evidence = File.join(output, 'evidence')
+      FileUtils.mkdir_p(evidence)
+      publisher = http(evidence, ->(url) { url.end_with?('.aar') ? archive : 'selected jar' })
+      Maintenance::AssessmentCompilerLibraries.publications(specs).each { |url, _rows| publisher.get(url, json: false) }
+      policy = 'b' * 64
+      packet = { 'schema' => 1, 'kind' => 'local_release_assessment', 'run_id' => 'c' * 32, 'policy_sha256' => policy,
+        'operation_state' => 'assessment_packet_recorded', 'provider_evidence' => publisher.receipts,
+        'adoption_authorized' => false, 'retirement_authorized' => false, 'pr_creation_authorized' => false }
+      packet['packet_sha256'] = Maintenance.digest(packet)
+      Maintenance::RunStore.atomic(File.join(output, 'report.json'), packet)
+      cache = Maintenance::AssessmentPublicationChecksumCache.new(directory, policy_sha256: policy)
+      cache.remember(output, packet)
+      with_limits('requests' => 0) do
+        client = http(directory, ->(_url) { raise 'unexpected publisher request' })
+        runner = queue(directory, checksum_cache: cache)
+        results = runner.collect(client, specs)
+        assert(client.requests.zero? && client.charged_bytes.zero? && client.receipts.size == 2)
+        assert(results.values.all? do |phase|
+          phase.dig('coverage', 'verified_inputs') == 3 && phase.dig('publication_queue', 'retained_artifact_publications') == 2
+        end)
+        assert(runner.collect(http(directory, ->(_url) { raise 'unexpected publisher request' }), specs) == results)
+        file = File.join(directory, publisher.receipts.first.fetch('sha256') + '.body')
+        File.binwrite(file, 'changed retained bytes')
+        reject('publication_body_changed') { runner.collect(client, specs) }
+      end
+    end
+  end
+
+  test('compiler range recovery selects the exact captured cache path among equal-byte copies') do
+    input = { 'path' => '{home}/repository/compiler.jar' }
+    identity = { 'sha256' => 'a' * 64, 'bytes' => 100 }
+    home = { 'scope' => 'home', 'path' => 'repository/compiler.jar', 'identity' => identity, 'compiler_input_paths' => [input.fetch('path')] }
+    other = home.merge('scope' => 'cache')
+    assert(MOD.exact_compiler_archive?({ 'archives' => [home, other] }, input, identity))
+    assert(!MOD.exact_compiler_archive?({ 'archives' => [other] }, input, identity))
+    assert(!MOD.exact_compiler_archive?({ 'archives' => [home.merge('identity' => identity.merge('bytes' => 99)), other] }, input, identity))
+  end
+
   test('warm runs preserve complementary checksum sources and resume against both original seals') do
     fixture(5) do |directory, specs, transport|
       subset = ->(index) { specs.transform_values { |specification| specification.merge('inputs' => [specification.fetch('inputs').fetch(index)]) } }

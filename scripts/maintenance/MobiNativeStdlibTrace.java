@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Native backend hooks shared by the Swift export and simulator test-link proofs. */
 public final class MobiNativeStdlibTrace {
+    private static final String LOADER = "org/jetbrains/kotlin/backend/konan/serialization/LoadNativeKlibsKt";
     private static final String DAG = "org/jetbrains/kotlin/backend/konan/library/KlibDAG";
     private static final String CACHES = "org/jetbrains/kotlin/backend/konan/CachedLibraries";
     private static final String LINK = "org/jetbrains/kotlin/backend/konan/ResolvedCacheBinaries";
@@ -42,6 +43,7 @@ public final class MobiNativeStdlibTrace {
     private static final int MAX_PLATFORMS = 256;
     // Both reviewed Kotlin/Native distributions have these exact class bodies.
     private static final Map<String, String> CLASSES = Map.of(
+            LOADER, "013b43e929f276d1bb58d21b38b4be00cc3a2083db8c9dad1e4bfa4b01a67674",
             DAG, "0dbdb53ae9fa57456872e4542c40b91754bf39d9c76a13f42f5ad714020c3b5a",
             CACHES, "3d63585d1bf2dc8cca002cd815021830f0439a2cb3b00b1263e932db56f7adad",
             LINK, "04a1cdd88f2a3e004d17f195cf8d109b6af8afd997069521a403039888b38f74",
@@ -63,6 +65,7 @@ public final class MobiNativeStdlibTrace {
 
     public static boolean enabled(String name) {
         if (NATIVE_LINKER.equals(name)) return MobiSimulatorStdlibRead.enabled();
+        if (LOADER.equals(name)) return System.getenv(MobiSimulatorStdlibRead.BUNDLED_EVIDENCE) != null;
         return (TOKEN != null && TOKEN.matches("[0-9a-f]{32}") || MobiSimulatorStdlibRead.enabled()) && name != null && CLASSES.containsKey(name);
     }
 
@@ -71,6 +74,7 @@ public final class MobiNativeStdlibTrace {
         if (!digest.equals(CLASSES.get(name))) return null;
 
         var file = ClassFile.of(ClassFile.ClassHierarchyResolverOption.of(ClassHierarchyResolver.ofResourceParsing(loader).cached()));
+        if (LOADER.equals(name)) return instrumentLoader(file, bytes);
         if (COMMAND.equals(name)) return instrumentCommand(file, bytes);
         if (NATIVE_LINKER.equals(name)) return instrumentLinker(file, bytes);
 
@@ -91,6 +95,23 @@ public final class MobiNativeStdlibTrace {
                             code.invokestatic(TRACE, "selectedCaches",
                                     MethodTypeDesc.ofDescriptor("(Ljava/lang/Object;Ljava/lang/Object;Ljava/util/Map;)V"));
                         }
+                    }
+                    code.with(element);
+                })));
+        return matched[0] == 1 && file.verify(updated).isEmpty() ? updated : null;
+    }
+
+    private static byte[] instrumentLoader(ClassFile file, byte[] bytes) {
+        String descriptor = "(Lorg/jetbrains/kotlin/config/CompilerConfiguration;Lorg/jetbrains/kotlin/konan/target/KonanTarget;)"
+                + "Lorg/jetbrains/kotlin/backend/common/LoadedNativeKlibs;";
+        int[] matched = {0};
+        byte[] updated = file.transformClass(file.parse(bytes), ClassTransform.transformingMethods(
+                method -> method.methodName().equalsString("loadNativeKlibs") && method.methodType().equalsString(descriptor),
+                MethodTransform.transformingCode((code, element) -> {
+                    if (element instanceof ReturnInstruction) {
+                        matched[0]++;
+                        code.dup().invokestatic(TRACE, "frontendLibraries",
+                                MethodTypeDesc.ofDescriptor("(Ljava/lang/Object;)V"));
                     }
                     code.with(element);
                 })));
@@ -211,6 +232,35 @@ public final class MobiNativeStdlibTrace {
     private static Path libraryPath(Object library) throws ReflectiveOperationException {
         var type = libraryInterface(library, "Klib");
         return Path.of(type.getMethod("getCanonicalPath").invoke(library).toString());
+    }
+
+    public static void frontendLibraries(Object loaded) {
+        try {
+            var libraries = (List<?>) loaded.getClass().getMethod("getAll").invoke(loaded);
+            if (libraries.size() > 2048) throw new IllegalArgumentException();
+
+            Path stdlib = null;
+            var platforms = new TreeSet<Path>();
+            for (Object library : libraries) {
+                String name = uniqueName(library);
+                Path path = libraryPath(library);
+                if ("stdlib".equals(name)) {
+                    if (stdlib != null) throw new IllegalArgumentException();
+                    stdlib = path;
+                } else if (name.startsWith(PLATFORM_PREFIX) || path.toString().contains("/klib/platform/")) {
+                    if (!name.matches("org\\.jetbrains\\.kotlin\\.native\\.platform\\.[A-Za-z0-9_]{1,80}")
+                            || !path.getFileName().toString().equals(name) || !platforms.add(path)
+                            || platforms.size() > MAX_PLATFORMS) throw new IllegalArgumentException();
+                }
+            }
+            if (stdlib == null || !stdlib.endsWith("klib/common/stdlib")) throw new IllegalArgumentException();
+
+            Path root = stdlib.getParent().getParent().getParent().resolve(PLATFORM_ROOT);
+            if (platforms.stream().anyMatch(path -> !root.equals(path.getParent()))) throw new IllegalArgumentException();
+            MobiSimulatorStdlibRead.frontendResolved(loaded, stdlib, platforms);
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            MobiSimulatorStdlibRead.frontendUnavailable();
+        }
     }
 
     public static void resolved(Object graph, Map<?, ?> libraries) {

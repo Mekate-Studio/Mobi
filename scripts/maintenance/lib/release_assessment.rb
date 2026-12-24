@@ -13,6 +13,7 @@ require_relative 'assessment_kotlin_build_channels'
 require_relative 'assessment_toolchain_publications'
 require_relative 'assessment_android_sdk_platform'
 require_relative 'assessment_compiler_libraries'
+require_relative 'assessment_embedded_packaging'
 require_relative '../adapters/kotlin_watch'
 require 'cgi'
 require 'rubygems/version'
@@ -82,7 +83,10 @@ module Maintenance
     end
 
     def jetbrains_redirect(url, headers)
-      if @request_limit <= AssessmentToolchainDelivery::MAX_BYTES && AssessmentToolchainDelivery.redirect_path(url)
+      if url == AssessmentEmbeddedPackaging::JETBRAINS_REGISTRY && @request_limit <= AssessmentEmbeddedPackaging::MAX_BODY
+        AssessmentJetBrainsDelivery.signed_target(AssessmentEmbeddedPackaging::JETBRAINS_DELIVERY_PATH, headers,
+          failure: 'embedded_publisher_redirect_scope')
+      elsif @request_limit <= AssessmentToolchainDelivery::MAX_BYTES && AssessmentToolchainDelivery.redirect_path(url)
         AssessmentToolchainDelivery.redirect_target(url, headers)
       elsif (limit = AssessmentKotlinBuildChannels.redirect_bytes(url)) && @request_limit <= limit
         AssessmentKotlinBuildChannels.redirect_target(url, headers)
@@ -215,9 +219,24 @@ module Maintenance
         'retry_after' => uri && @backoff[uri.host]&.iso8601 }
     end
 
-    # A range has its own receipt and never enters the whole-response cache.
     def compiler_jar_range(url, offset, length, etag: nil)
       total = AssessmentCompilerLibraries.compiler_jar_range_size(url)
+      read_jar_range(url, total, offset, length, etag: etag)
+    end
+
+    def selected_jar_range(component, total, offset, length, etag: nil)
+      # Reconstruct the primary publication URL under the configured registry.
+      # Callers must bind the total to the exact archive selected in both phases.
+      url = AssessmentSecurity.archive_jar_url(component)
+      unless total.is_a?(Integer) && total.between?(MAX_BYTES + 1, AssessmentPublicationQueue::LIMITS.fetch('bytes'))
+        raise Failure, 'selected_jar_range_size_invalid'
+      end
+
+      read_jar_range(url, total, offset, length, etag: etag)
+    end
+
+    # A range has its own receipt and never enters the whole-response cache.
+    def read_jar_range(url, total, offset, length, etag:)
       strong_etag = /\A"[\x21\x23-\x7e]{1,128}"\z/
       unless total && offset.is_a?(Integer) && length.is_a?(Integer) && length.between?(1, MAX_BYTES) &&
           offset.between?(0, total - length) && (offset.zero? ? etag.nil? : etag.is_a?(String) && etag.match?(strong_etag))
@@ -263,6 +282,8 @@ module Maintenance
     ensure
       @request_limit = nil
     end
+
+    private :read_jar_range
 
     def require_capacity!(requests:, bytes:, seconds: 0)
       raise Failure, 'provider_request_budget' if @requests + requests > @max_requests
@@ -852,61 +873,6 @@ module Maintenance
     end
   end
 
-  module AssessmentConstraints
-    module_function
-
-    def evaluate(root, name, baseline, candidate)
-      names, datasource = case name
-                          when 'metro' then [%w[dev.zacsweers.metro:runtime dev.zacsweers.metro:compiler], 'maven']
-                          when 'kotlin' then [['org.jetbrains.kotlin:swift-export-embeddable'], 'maven']
-                          when 'toolchain' then [['JetBrains/kotlin-toolchain'], 'github-releases']
-                          else
-                            identity = ReleaseWatch::SWIFT_PACKAGES[name]
-                            [[identity && 'pointfreeco/' + identity].compact, 'git-tags']
-                          end
-      path = File.join(root, 'renovate.json')
-      return { 'state' => 'complete', 'constraints' => [], 'decisions_required' => [], 'gaps' => [] } unless File.file?(path)
-      config = JSON.parse(File.read(path))
-      rows = []; gaps = []
-      config.fetch('packageRules', []).each do |rule|
-        next unless rule['allowedVersions']
-        next if rule['matchDatasources'] && !rule['matchDatasources'].include?(datasource)
-        matched = names.any? do |package|
-          rule.fetch('matchPackageNames', []).any? do |pattern|
-            pattern.start_with?('/') && pattern.end_with?('/') ? Regexp.new(pattern[1...-1]).match?(package) : pattern == package
-          end
-        end
-        next unless matched
-        if (rule.keys - %w[description matchDatasources matchPackageNames allowedVersions]).any?
-          gaps << 'conditional_renovate_ceiling_unsupported'; next
-        end
-        bound = rule['allowedVersions'].match(/\A(<=|>=|<|>|=)?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)\z/)
-        unless bound
-          gaps << 'renovate_ceiling_syntax_unsupported'; next
-        end
-        allowed = lambda do |version|
-          comparison = Gem::Version.new(version.downcase) <=> Gem::Version.new(bound[2].downcase)
-          case bound[1] || '='
-          when '<=' then comparison <= 0
-          when '>=' then comparison >= 0
-          when '<' then comparison < 0
-          when '>' then comparison > 0
-          else comparison == 0
-          end
-        end
-        rows << { 'ceiling' => rule['allowedVersions'], 'baseline_allowed' => allowed.call(baseline), 'candidate_allowed' => allowed.call(candidate) }
-      end
-      decisions = rows.filter_map do |row|
-        next if row['candidate_allowed']
-        row['baseline_allowed'] ? 'candidate_exceeds_reviewed_ceiling' : 'adopted_tuple_already_exceeds_ceiling'
-      end
-      { 'state' => gaps.empty? ? 'complete' : 'incomplete', 'constraints' => rows, 'decisions_required' => decisions.uniq, 'gaps' => gaps.uniq,
-        'source' => 'renovate.json', 'sha256' => Maintenance.file_sha(path), 'policy_changed' => false }
-    rescue RegexpError, KeyError, TypeError, ArgumentError, JSON::ParserError
-      { 'state' => 'incomplete', 'gaps' => ['malformed_dependency_constraints'], 'policy_changed' => false }
-    end
-  end
-
   module AssessmentDecision
     REQUIRED = %w[upstream impact constraints qualification security cleanup evidence].freeze
     module_function
@@ -931,9 +897,6 @@ module Maintenance
         slices << { 'action' => 'establish_missing_selected_input_provenance_and_provider_coverage',
           'code' => ['scripts/maintenance/assessment_provenance.py', 'scripts/maintenance/lib/build_inputs.rb', 'scripts/maintenance/lib/assessment_security.rb'], 'gaps' => stages['security']['gaps'] }
       end
-      unless Array(stages.dig('constraints', 'decisions_required')).empty?
-        slices << { 'action' => 'resolve_recorded_dependency_ceiling_inconsistency', 'code' => ['renovate.json'], 'decisions' => stages['constraints']['decisions_required'], 'policy_change_authorized' => false }
-      end
       slices
     end
 
@@ -951,8 +914,6 @@ module Maintenance
         recommendation = 'defer'; reason = 'release_age_blocked'
       elsif channel != 'stable'
         recommendation = 'defer'; reason = 'prerelease_adoption_requires_decision'
-      elsif Array(stages.dig('constraints', 'decisions_required')).any?
-        recommendation = 'defer'; reason = 'dependency_ceiling_decision_required'
       elsif stages.dig('security', 'blocking_findings') != []
         recommendation = 'defer'; reason = 'security_decision_required'
       else

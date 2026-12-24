@@ -2,6 +2,7 @@
 
 require_relative 'core'
 require_relative 'assessment_ownership'
+require_relative 'assessment_compiler_plugins'
 
 module Maintenance
   module AssessmentEmbeddedAntlr
@@ -50,16 +51,99 @@ module Maintenance
         'settings_scope_ids' => scope_ids.uniq.sort }
     end
 
+    CAPTURE_DIRECTORY = 'embedded-antlr'
+
+    def capture(cache, control, downloaded, selected)
+      return unless selected
+
+      cache = File.realpath(cache)
+      control = File.realpath(control)
+      directory = File.join(control, CAPTURE_DIRECTORY)
+      identities = ASM.merge(CONTAINER => selected.fetch('container_identity'))
+      classes = identities.to_h do |name, identity|
+        relative = File.join(File.dirname(CONTAINER_PATH), name)
+        source = File.join(cache, relative)
+        raise Failure, 'embedded_antlr_capture_path_unbound' unless File.realpath(source) == source &&
+          downloaded.dig('cache', relative)&.slice('sha256', 'bytes') == identity
+
+        [name, captured_bytes(source, identity)]
+      end
+      Dir.mkdir(directory, 0o700)
+      classes.each do |name, bytes|
+        File.open(File.join(directory, name), File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) { |file| file.write(bytes) }
+      end
+      { 'state' => 'collected', 'files' => identities }
+    rescue Failure, KeyError, TypeError, SystemCallError => error
+      { 'state' => 'incomplete', 'reason' => error.is_a?(Failure) ? error.message : 'embedded_antlr_capture_unavailable' }
+    end
+
+    def collected?(captures)
+      captures.keys.sort == %w[baseline candidate] && captures.values.all? { |capture| capture.dig('manifest', 'state') == 'collected' }
+    end
+
+    def acquire(http, captures, selections, java_home:, max_age_seconds:, now: nil)
+      return {} if selections.values.compact.empty?
+
+      identity = selections.dig('baseline', 'container_identity')
+      raise Failure, 'embedded_antlr_paired_selection_unavailable' unless paired_selection?(selections, identity) && collected?(captures)
+
+      expected = ASM.merge(CONTAINER => identity)
+      # Validate both phase captures before the only publisher request. A
+      # failed or changed local sample cannot spend the provider budget.
+      sources = captures.transform_values do |capture|
+        directory = capture.fetch('directory')
+        raise Failure, 'embedded_antlr_capture_binding_mismatch' unless File.realpath(directory) == directory &&
+          capture.dig('manifest', 'files') == expected
+
+        expected.to_h { |name, id| [name, captured_bytes(File.join(directory, name), id)] }
+      end
+      raise Failure, 'embedded_antlr_paired_capture_changed' unless sources.values.uniq.one?
+      raise Failure, 'embedded_antlr_java_unavailable' unless java_home && File.executable?(File.join(java_home, 'bin/java'))
+
+      url = AssessmentCompilerPlugins.artifact_url(COMPONENT)
+      body = http.get(url, json: false, max_bytes: PUBLISHER_IDENTITY.fetch('bytes'))
+      raise Failure, 'embedded_antlr_publisher_bytes_differ' unless byte_identity(body) == PUBLISHER_IDENTITY
+
+      receipt = http.receipts.reverse.find { |row| row['url'] == url && row.slice('sha256', 'bytes') == PUBLISHER_IDENTITY }
+      validate_receipt!(receipt, max_age_seconds, now || Time.now.utc)
+      proof = Dir.mktmpdir('mobi-embedded-antlr-captured-') do |staging|
+        sources.fetch('baseline').each { |name, bytes| File.binwrite(File.join(staging, name), bytes) }
+        File.binwrite(File.join(staging, 'antlr4-runtime-4.5.3.jar'), body)
+        { 'state' => MATCH, 'source' => 'paired_build_captures_and_published_jar', 'publisher_receipt' => receipt,
+          'publisher_receipt_sha256' => Maintenance.digest(receipt), 'comparison_sha256' => compare_classes(staging, java_home),
+          'verified_classes' => CLASS_COUNT }
+      end
+      selections.transform_values { |selected| selected.merge(proof) }
+    rescue Failure, KeyError, TypeError, ArgumentError, SystemCallError => error
+      selections.transform_values do |selected|
+        (selected || {}).merge('state' => 'incomplete', 'reason' => error.is_a?(Failure) ? error.message : 'embedded_antlr_capture_unavailable')
+      end
+    end
+
+    def captured_bytes(path, identity)
+      bytes = read_file(path, 1024 * 1024, exact: identity.fetch('bytes'))
+      raise Failure, 'embedded_antlr_artifact_bytes_differ' unless byte_identity(bytes) == identity
+
+      bytes
+    end
+
+    def byte_identity(bytes)
+      { 'sha256' => Digest::SHA256.hexdigest(bytes), 'bytes' => bytes.bytesize }
+    end
+
+    def paired_selection?(selections, identity)
+      selections.keys.sort == %w[baseline candidate] && identity && selections.values.all? do |selected|
+        selected && selected.values_at('component', 'container_path', 'container_identity') == [COMPONENT, CONTAINER_PATH, identity]
+      end
+    end
+
     def replay(directory, selections, java_home:, max_age_seconds:, now: Time.now.utc)
       return {} if selections.values.compact.empty?
 
       identity = selections.dig('baseline', 'container_identity')
       # The comparator runs once only when both current captures selected the
       # same outer bytes. Each phase still reports its own settings scope IDs.
-      paired = selections.keys.sort == %w[baseline candidate] && identity && selections.values.all? do |selected|
-        selected && selected.values_at('component', 'container_path', 'container_identity') == [COMPONENT, CONTAINER_PATH, identity]
-      end
-      proof = if paired
+      proof = if paired_selection?(selections, identity)
                 compare(directory, identity, java_home, max_age_seconds, now)
               else
                 { 'state' => 'incomplete', 'reason' => 'embedded_antlr_paired_selection_unavailable' }
