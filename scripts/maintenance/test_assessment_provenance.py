@@ -10,6 +10,7 @@ import zipfile
 from unittest.mock import patch
 
 import assessment_provenance as scanner
+from assessment_embedded_classes import selected, shade_recipe
 from assessment_provenance import collect
 
 
@@ -69,6 +70,25 @@ class ProvenanceTest(unittest.TestCase):
         self.assertNotIn('inspected_priority_jars', plan)
         self.assertFalse(report['selected_classpath_proven'])
         self.assertEqual(report['identity_authority'], 'embedded_claims_not_independent_byte_attribution')
+
+    def test_byte_budget_stops_after_prioritized_inputs(self):
+        files = self.fixtures()
+        priority = self.priority(files, ('home', 'z.jar'))
+        with patch.object(scanner, 'MAX_ARCHIVE_BYTES', files['home']['z.jar']['bytes']):
+            report = collect(self.roots, files, priority)
+        self.assertEqual([(row['scope'], row['path']) for row in report['archives']], [('home', 'z.jar')])
+        self.assertEqual(report['gaps'], ['archive_inspection_byte_limit'])
+        self.assertEqual(report['archive_inspection']['deferred_jars'], 2)
+
+    def test_equal_archives_share_metadata_only_after_each_path_is_verified(self):
+        files = self.fixtures()
+        with patch.object(scanner, 'jar_metadata', wraps=scanner.jar_metadata) as inspect:
+            report = collect(self.roots, files)
+        self.assertEqual(len(report['archives']), 3)
+        self.assertEqual(inspect.call_count, 1)
+        (self.home / 'z.jar').write_bytes(b'x' * files['home']['z.jar']['bytes'])
+        with self.assertRaisesRegex(ValueError, 'downloaded artifact changed'):
+            collect(self.roots, files)
 
     def test_excess_priority_and_unmatched_references_remain_explicit(self):
         files = self.fixtures()
@@ -185,6 +205,37 @@ class ProvenanceTest(unittest.TestCase):
         report = collect(self.roots, fingerprints)
         self.assertEqual(report['archives'][0]['metadata'], [])
         self.assertIn('embedded_metadata_size_or_encryption', report['archives'][0]['gaps'])
+
+    def test_publisher_classifier_recipe_binds_only_direct_exact_embedded_dependencies(self):
+        pom = '''<project>
+          <groupId>example.wrapper</groupId><artifactId>wrapper</artifactId><version>1.0</version>
+          <properties><selected.version>2.0</selected.version></properties>
+          <dependencies><dependency><groupId>example.runtime</groupId><artifactId>runtime</artifactId>
+          <version>${selected.version}</version></dependency></dependencies>
+          <build><plugins><plugin><artifactId>maven-shade-plugin</artifactId>
+          <executions><execution><phase>package</phase><goals><goal>shade</goal></goals>
+          <configuration><shadedArtifactAttached>true</shadedArtifactAttached>
+          <shadedClassifierName>nodeps</shadedClassifierName><relocations><relocation>
+          <pattern>example.runtime</pattern><shadedPattern>example.wrapper.runtime</shadedPattern>
+          </relocation></relocations></configuration></execution></executions></plugin></plugins></build>
+          </project>'''
+        entry = 'META-INF/maven/example.runtime/runtime/pom.properties'
+        props = 'groupId=example.runtime\nartifactId=runtime\nversion=2.0\n'
+        mapping = 'META-INF/maven/example.wrapper/wrapper/pom.xml'
+
+        def inspect(xml, metadata, classifier='nodeps'):
+            identity = self.archive({mapping: xml, entry: metadata})['cache']['a.jar']
+            return selected(str((self.cache / 'a.jar').resolve()), identity['sha256'], identity['bytes'],
+                            lambda stream: shade_recipe(stream, 'example.wrapper', 'wrapper', '1.0', classifier))
+
+        proof = inspect(pom, props)
+        self.assertEqual(proof['components'], [{'group': 'example.runtime', 'name': 'runtime', 'version': '2.0'}])
+        self.assertEqual(proof['mappings'], [['example/runtime/', 'example/wrapper/runtime/']])
+        self.assertEqual(inspect(pom, props.replace('2.0', '3.0'))['components'], [])
+        with self.assertRaises(ValueError):
+            inspect(pom, props, 'sources')
+        with self.assertRaises(ValueError):
+            inspect('<!DOCTYPE project>' + pom, props)
 
     def test_changed_fingerprint_and_escaped_archive_refuse(self):
         fingerprints = self.archive({})

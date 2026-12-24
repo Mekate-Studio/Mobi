@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'assessment_compiler_libraries'
+require_relative 'assessment_non_jar_ownership'
 require_relative 'assessment_publication_checksum_cache'
 require_relative 'run_store'
 
@@ -98,11 +99,15 @@ module Maintenance
       validate_compiler_ranges(@state.fetch('retained_compiler_ranges'), now) if @state.key?('retained_compiler_ranges')
       responses = @state.fetch('responses')
       raise Failure, 'invalid_publication_response_set' unless responses.is_a?(Hash)
-      retained = responses.count { |_url, response| response['state'] == 'retained' }
-      unless retained <= AssessmentPublicationChecksumCache::MAX_SIDECARS && responses.size - retained <= LIMITS['requests']
+      retained = responses.select { |_url, response| response['state'] == 'retained' }
+      sidecars = retained.keys.count { |url| url.end_with?('.sha256') }
+      artifacts = retained.reject { |url, _response| url.end_with?('.sha256') }
+      retained_bytes = artifacts.values.sum { |response| response.fetch('receipt').fetch('bytes') }
+      unless sidecars <= AssessmentPublicationChecksumCache::MAX_SIDECARS && artifacts.size <= AssessmentPublicationChecksumCache::MAX_ARTIFACTS &&
+          retained_bytes.between?(0, LIMITS.fetch('bytes')) && responses.size - retained.size <= LIMITS['requests']
         raise Failure, 'invalid_publication_response_set'
       end
-      if retained.positive?
+      unless retained.empty?
         single = @state['retained_checksum_origin']
         multiple = @state['retained_checksum_origins']
         origins = multiple || [single]
@@ -118,7 +123,7 @@ module Maintenance
         stamp = Time.iso8601(response.fetch('retrieved_at'))
         raise Failure, 'publication_response_stale_or_future' unless stamp <= now && now - stamp <= @max_age
         if response['state'] == 'retained'
-          validate_retained_checksum(url, response, priors)
+          validate_retained_response(url, response, priors)
           next
         end
         raise Failure, 'invalid_publication_response_url' unless ledger.any? { |entry| entry['url'] == url && entry['state'] == response['state'] }
@@ -137,7 +142,7 @@ module Maintenance
       raise Failure, 'malformed_publication_checkpoint'
     end
 
-    def annotated_checksum(receipt, prior)
+    def annotated_retained_response(receipt, prior)
       receipt.merge('retained_from_packet_sha256' => prior.fetch('reference').fetch('packet_sha256'))
     end
 
@@ -146,19 +151,40 @@ module Maintenance
       rows.all? { |row| row.dig('identity', 'sha256') == digest }
     end
 
-    def validate_retained_checksum(url, response, priors)
+    def validate_retained_response(url, response, priors)
       publication = url.delete_suffix('.sha256')
       receipt = response.fetch('receipt')
       prior = priors[receipt['retained_from_packet_sha256']]
       original = prior&.dig('receipts', url)
-      unless url.end_with?('.sha256') && @state['finished'].include?(publication) && original &&
-        receipt == annotated_checksum(original, prior) && response['retrieved_at'] == original['retrieved_at'] &&
-        checksum_matches?(publication, read_body(receipt), @groups.to_h.fetch(publication))
+      unless @state['finished'].include?(publication) && original &&
+        receipt == annotated_retained_response(original, prior) && response['retrieved_at'] == original['retrieved_at'] &&
+        retained_response_matches?(url, publication, read_body(receipt), original, @groups.to_h.fetch(publication))
         raise Failure, 'publication_retained_checksum_binding_mismatch'
       end
     end
 
-    def reuse_checksums
+    def retained_response_matches?(url, publication, body, receipt, rows)
+      return checksum_matches?(publication, body, rows) if url.end_with?('.sha256')
+
+      maplibre = maplibre_archive_identity(url)
+      limit = maplibre&.fetch('bytes') || @jar_fallbacks[url]&.fetch('bytes') || AssessmentCompilerLibraries::MAX_BODY
+      return false unless receipt.fetch('bytes').between?(1, limit)
+
+      identity = receipt.slice('sha256', 'bytes')
+      members = {}
+      rows.all? do |row|
+        name = row.dig('lead', 'member')
+        expected = row.fetch('identity').slice('sha256', 'bytes')
+        if name
+          selected = members[name] ||= AssessmentCompilerLibraries.member(body, name, expected_archive_bytes: maplibre&.fetch('bytes'))
+          selected == expected
+        else
+          identity == expected
+        end
+      end
+    end
+
+    def reuse_publications
       # Once a checkpoint admits receipts, recovery validates the original
       # sources without consulting the mutable cache pointer.
       return unless @checksum_cache && @groups.any? && !@state.key?('retained_checksum_origin') && !@state.key?('retained_checksum_origins')
@@ -166,29 +192,34 @@ module Maintenance
       sources = @checksum_cache.sources
       return if sources.empty?
 
-      attempts = 0
       used = []
-      groups = @groups.reject do |url, rows|
-        @state['finished'].include?(url) || @state['responses'].key?(url + '.sha256') ||
-          @state['responses'].key?(url) || rows.any? { |row| row.dig('lead', 'member') }
+      attempts = { checksum: 0, artifact: 0 }
+      artifact_bytes = 0
+      groups = @groups.reject do |url, _rows|
+        @state['finished'].include?(url) || @state['responses'].key?(url + '.sha256') || @state['responses'].key?(url)
       end
       groups.each do |publication, rows|
-        url = publication + '.sha256'
-        break if attempts >= AssessmentPublicationChecksumCache::MAX_SIDECARS || remaining_seconds(@clock.call) <= 10
+        urls = rows.any? { |row| row.dig('lead', 'member') } ? [publication] : [publication + '.sha256', publication]
+        urls.any? do |url|
+          lane, limit = url.end_with?('.sha256') ? [:checksum, AssessmentPublicationChecksumCache::MAX_SIDECARS] :
+            [:artifact, AssessmentPublicationChecksumCache::MAX_ARTIFACTS]
+          candidates = sources.filter_map do |source|
+            original = source.fetch('receipts')[url]
+            [source, original] if original
+          end
+          candidates.sort_by { |_source, original| original['retrieved_at'].to_s }.reverse_each.any? do |source, original|
+            now = @clock.call
+            break false if attempts.fetch(lane) >= limit || remaining_seconds(now) <= 10
+            next false unless fresh_response?(original, now)
+            next false if lane == :artifact && artifact_bytes + original.fetch('bytes') > LIMITS.fetch('bytes')
 
-        candidates = sources.filter_map do |source|
-          original = source.fetch('receipts')[url]
-          [source, original] if original
-        end
-        candidates.sort_by { |_source, original| original['retrieved_at'].to_s }.reverse_each do |source, original|
-          now = @clock.call
-          break if attempts >= AssessmentPublicationChecksumCache::MAX_SIDECARS || remaining_seconds(now) <= 10
+            attempts[lane] += 1
+            artifact_bytes += original.fetch('bytes') if lane == :artifact
+            next false unless reuse_response(url, publication, rows, source, original)
 
-          attempts += 1
-          next unless reuse_checksum(publication, rows, source, original, now)
-
-          used << source.fetch('reference')
-          break
+            used << source.fetch('reference')
+            true
+          end
         end
       end
       origins = used.uniq
@@ -202,12 +233,16 @@ module Maintenance
       save
     end
 
-    def reuse_checksum(publication, rows, source, original, now)
-      stamp = Time.iso8601(original.fetch('retrieved_at'))
-      return unless stamp <= now && now - stamp <= @max_age
+    def fresh_response?(receipt, now)
+      stamp = Time.iso8601(receipt.fetch('retrieved_at'))
+      stamp <= now && now - stamp <= @max_age
+    rescue KeyError, TypeError, ArgumentError
+      false
+    end
 
+    def reuse_response(url, publication, rows, source, original)
       body = read_body(original, directory: source.fetch('directory'))
-      return unless checksum_matches?(publication, body, rows)
+      return unless retained_response_matches?(url, publication, body, original, rows)
 
       file = File.join(@directory, original.fetch('sha256') + '.body')
       begin
@@ -215,8 +250,8 @@ module Maintenance
       rescue Errno::EEXIST
         read_body(original)
       end
-      @state['responses'][publication + '.sha256'] = { 'state' => 'retained', 'retrieved_at' => original.fetch('retrieved_at'),
-        'receipt' => annotated_checksum(original, source) }
+      @state['responses'][url] = { 'state' => 'retained', 'retrieved_at' => original.fetch('retrieved_at'),
+        'receipt' => annotated_retained_response(original, source) }
       @state['finished'] << publication
       true
     rescue Failure, ArgumentError, KeyError, SystemCallError
@@ -233,7 +268,7 @@ module Maintenance
       raise Failure, 'publication_resume_source_changed' unless current.all? { |key, value| binding[key] == value }
       verify_file = lambda do |reference|
         file = reference.fetch('file')
-        raise Failure, 'unsafe_publication_qualification_reference' unless file.match?(%r{\A\.maintenance/runs-release-assessment/[0-9a-f]{32}(?:\.result\.json|/steps/(?:baseline|candidate)-toolchain-mobile/(?:assessment-provenance|compiler-traces)\.json)\z})
+        raise Failure, 'unsafe_publication_qualification_reference' unless file.match?(%r{\A\.maintenance/runs-release-assessment/[0-9a-f]{32}(?:\.result\.json|/steps/(?:baseline|candidate)-toolchain-mobile/(?:assessment-provenance|compiler-traces|downloaded-artifacts)\.json)\z})
         full = File.join(root, file)
         raise Failure, 'publication_qualification_changed' unless File.file?(full) && !File.symlink?(full) && File.realpath(full) == full && File.size(full) <= AssessmentClasspaths::MAX_TEXT && Maintenance.file_sha(full) == reference.fetch('sha256')
         JSON.parse(File.read(full))
@@ -245,8 +280,9 @@ module Maintenance
       prefix = binding.fetch('qualification_result').fetch('file').delete_suffix('.result.json')
       phase_provenance = binding.fetch('phase_provenance')
       phase_traces = binding.fetch('phase_compiler_traces', {})
+      phase_downloads = binding.fetch('phase_downloaded_artifacts', {})
       unless phase_provenance.keys.sort == %w[baseline candidate] &&
-          (!binding.key?('phase_compiler_traces') || phase_traces.keys.sort == phase_provenance.keys.sort && phase_traces.values.all? { |ref| ref.is_a?(Hash) })
+          [phase_traces, phase_downloads].all? { |refs| refs.empty? || refs.keys.sort == phase_provenance.keys.sort && refs.values.all? { |ref| ref.is_a?(Hash) } }
         raise Failure, 'publication_resume_phase_coverage'
       end
       phase_provenance.each do |phase, reference|
@@ -254,11 +290,18 @@ module Maintenance
         raise Failure, 'publication_phase_path_mismatch' unless reference['file'] == control + 'assessment-provenance.json'
         provenance = verify_file.call(reference)
         classpaths = nil
+        traces = nil
         if (trace_ref = phase_traces[phase])
           raise Failure, 'publication_phase_path_mismatch' unless trace_ref['file'] == control + 'compiler-traces.json'
-          classpaths = AssessmentClasspaths.analyze(provenance.fetch('owner_inputs'), provenance.fetch('archives'), traces: verify_file.call(trace_ref))
+          traces = verify_file.call(trace_ref)
+          classpaths = AssessmentClasspaths.analyze(provenance.fetch('owner_inputs'), provenance.fetch('archives'), traces: traces)
         end
-        spec = AssessmentCompilerLibraries.requirements(provenance, classpaths: classpaths)
+        non_jars = if (download_ref = phase_downloads[phase])
+                     raise Failure, 'publication_phase_path_mismatch' unless download_ref['file'] == control + 'downloaded-artifacts.json'
+
+                     AssessmentNonJarOwnership.selection(provenance.fetch('owner_inputs'), verify_file.call(download_ref), traces: traces)
+                   end
+        spec = AssessmentCompilerLibraries.requirements(provenance, classpaths: classpaths, delegated_non_jars: non_jars&.fetch('requirements'))
         raise Failure, 'publication_phase_specification_changed' unless spec == data.fetch('specifications').fetch(phase)
       end
       policy = JSON.parse(File.read(File.join(root, 'maintenance-policy.json')))
@@ -325,8 +368,7 @@ module Maintenance
 
         input = rows.first
         identity = input.fetch('identity').slice('sha256', 'bytes')
-        archives = spec.fetch('archives').select { |archive| archive.fetch('compiler_input_paths').include?(input.fetch('path')) }
-        unless identity.fetch('bytes') == jar.fetch('bytes') && archives.one? && archives.first.fetch('identity').slice('sha256', 'bytes') == identity
+        unless identity.fetch('bytes') == jar.fetch('bytes') && exact_compiler_archive?(spec, input, identity)
           raise Failure, 'compiler_jar_retained_selected_archive_missing'
         end
         [phase, { 'url' => url, 'identity' => identity, 'input_path' => input.fetch('path'), 'phase_receipt_sha256' => sha }]
@@ -335,6 +377,16 @@ module Maintenance
         'registry' => queue_binding.fetch('registry'), 'policy_sha256' => packet.fetch('policy_sha256') }]
     rescue KeyError, TypeError, JSON::ParserError, SystemCallError
       raise Failure, 'compiler_jar_retained_evidence_unavailable'
+    end
+
+    def self.exact_compiler_archive?(spec, input, identity)
+      path = input.fetch('path')
+      scope, relative = path.split('/', 2)
+      archives = spec.fetch('archives').select do |archive|
+        archive.values_at('scope', 'path') == [scope.delete_prefix('{').delete_suffix('}'), relative] &&
+          archive.fetch('compiler_input_paths').include?(path)
+      end
+      archives.one? && archives.first.fetch('identity').slice('sha256', 'bytes') == identity
     end
 
     def self.collect_compiler_jar_ranges(http, targets, retain_chunks: false)
@@ -622,7 +674,8 @@ module Maintenance
     def interpret(http, url, rows, cached_only: false)
       AssessmentCompilerLibraries.reference(http, url, rows,
         fetch: ->(target, limit) { fetch(http, target, limit, cached_only: cached_only) }, artifact_fallback: true,
-        maplibre_archive: maplibre_archive_identity(url), jar_fallback: @jar_fallbacks[url])
+        maplibre_archive: maplibre_archive_identity(url), jar_fallback: @jar_fallbacks[url],
+        retained_body: @state.dig('responses', url, 'state') == 'retained')
     rescue Failure => error
       raise if cached_only && %w[publication_cached_response_missing publication_body_changed publication_receipt_mismatch].include?(error.message)
       rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url').merge('state' => 'incomplete', 'reason' => error.message)
@@ -658,7 +711,7 @@ module Maintenance
                      'finished' => [], 'ledger' => [], 'responses' => {}, 'batches' => [], 'throttles' => {} }
                  end
         validate
-        reuse_checksums
+        reuse_publications
         reuse_compiler_ranges
         retained_ranges = @state.fetch('retained_compiler_ranges', {})
         references = retained_ranges.fetch('references', []).dup
@@ -706,7 +759,8 @@ module Maintenance
         cost = { 'state' => @pending_count.zero? ? 'exhausted' : 'paused', 'pending_publications' => @pending_count,
           'finished_publications' => @state['finished'].size, 'byte_deferred_publications' => byte_deferred.size, 'batches' => @state['batches'].size, 'charged_requests' => @state['ledger'].size,
           'charged_bytes' => charged, 'base_requests' => @state['base_requests'], 'base_bytes' => @state['base_bytes'],
-          'retained_checksum_publications' => @state['responses'].count { |_url, response| response['state'] == 'retained' },
+          'retained_checksum_publications' => @state['responses'].count { |url, response| url.end_with?('.sha256') && response['state'] == 'retained' },
+          'retained_artifact_publications' => @state['responses'].count { |url, response| !url.end_with?('.sha256') && response['state'] == 'retained' },
           'created_at' => @state['created_at'], 'limits' => LIMITS, 'checkpoint_sha256' => @state['sha256'], 'reason' => stop_reason }
         if ranged.any?
           cost['retained_compiler_range_publications'] = ranged.size

@@ -51,6 +51,7 @@ module Maintenance
         sysroot = argv[argv.index('-syslibroot') + 1]
         if sysroot&.start_with?(developer + '/')
           sdk = '{developer}' + sysroot.delete_prefix(developer)
+          selection['sdk_stub_sysroot'] = sdk
           selection['libsystem_sysroot'] = sdk if argv.count('-lSystem') == 1
           selection['libcpp_sysroot'] = sdk if argv.count('-lc++') == 1
           selection['libobjc_sysroot'] = sdk if argv.count('-lobjc') == 1

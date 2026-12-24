@@ -2,12 +2,14 @@
 """Bounded metadata inspection of owned downloaded bytes; never imports artifacts."""
 import hashlib
 import json
+import os
 import pathlib
 import re
 import sys
 import zipfile
 
-MAX_ARCHIVES = 768
+MAX_ARCHIVES = 3072
+MAX_ARCHIVE_BYTES = 4 * 1024 * 1024 * 1024
 MAX_METADATA = 16_384
 MAX_HINTS = 1536  # Existing compiler-input (1024) plus plugin-input (512) bounds.
 MAX_TEXT = 32 * 1024 * 1024
@@ -89,17 +91,27 @@ def inspection_order(fingerprints, priority=None):
     ordered = sorted(matched) + sorted(set(jars) - matched)
     if len(ordered) > MAX_ARCHIVES:
         gaps.append('archive_count_limit')
+    scheduled = []
+    scheduled_bytes = 0
+    for key in ordered[:MAX_ARCHIVES]:
+        size = jars[key]['bytes']
+        if scheduled_bytes + size > MAX_ARCHIVE_BYTES:
+            gaps.append('archive_inspection_byte_limit')
+            break
+        scheduled.append(key)
+        scheduled_bytes += size
     if state != 'not_requested' and gaps:
         state = 'incomplete'
     receipt = {'scope': 'inspection_priority_not_ownership', 'state': state,
                'strategy': 'fingerprint_matched_inputs_first_v1', 'limit': MAX_ARCHIVES,
                'source_bindings': bindings, 'priority_references': len(references),
                'matched_priority_jars': len(matched), 'unmatched_priority_jars': len(references) - len(matched),
-               'scheduled_priority_jars': min(len(matched), MAX_ARCHIVES),
-               'deferred_priority_jars': max(0, len(matched) - MAX_ARCHIVES),
-               'inventory_jars': len(ordered), 'scheduled_jars': min(len(ordered), MAX_ARCHIVES),
-               'deferred_jars': max(0, len(ordered) - MAX_ARCHIVES), 'gaps': sorted(set(gaps))}
-    return [(scope, name, jars[(scope, name)]) for scope, name in ordered[:MAX_ARCHIVES]], receipt, uninspected
+               'scheduled_priority_jars': min(len(matched), len(scheduled)),
+               'deferred_priority_jars': max(0, len(matched) - len(scheduled)),
+               'inventory_jars': len(ordered), 'scheduled_jars': len(scheduled),
+               'scheduled_bytes': scheduled_bytes, 'byte_limit': MAX_ARCHIVE_BYTES,
+               'deferred_jars': len(ordered) - len(scheduled), 'gaps': sorted(set(gaps))}
+    return [(scope, name, jars[(scope, name)]) for scope, name in scheduled], receipt, uninspected
 
 
 def archive_path(root, name):
@@ -115,6 +127,47 @@ def archive_path(root, name):
     return path
 
 
+def stream_state(stat):
+    return stat.st_dev, stat.st_ino, stat.st_mode, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def jar_metadata(stream):
+    metadata = []
+    gaps = []
+    try:
+        with zipfile.ZipFile(stream) as archive:
+            entries = [entry for entry in archive.infolist()
+                       if entry.filename.startswith('META-INF/maven/')
+                       and entry.filename.endswith('/pom.properties')]
+            if len(entries) > 16:
+                gaps.append('embedded_metadata_count_limit')
+            else:
+                for entry in entries:
+                    if entry.file_size > MAX_METADATA or entry.flag_bits & 1:
+                        gaps.append('embedded_metadata_size_or_encryption')
+                        continue
+                    raw = archive.read(entry)
+                    props = {}
+                    for line in raw.decode('utf-8', errors='strict').splitlines():
+                        if '=' in line and not line.lstrip().startswith(('#', '!')):
+                            key, value = line.split('=', 1)
+                            props[key.strip()] = value.strip()
+                    component = {key: props.get(prop, '') for key, prop in
+                                 [('group', 'groupId'), ('name', 'artifactId'), ('version', 'version')]}
+                    if not all(COORDINATE.fullmatch(value) for value in component.values()):
+                        gaps.append('unreadable_embedded_coordinate')
+                        continue
+                    metadata.append({'member': entry.filename, 'component': component,
+                                     'body': raw.decode('utf-8'), 'sha256': hashlib.sha256(raw).hexdigest()})
+    except (zipfile.BadZipFile, UnicodeError, RuntimeError, OSError):
+        gaps.append('archive_metadata_unreadable')
+    if not metadata:
+        gaps.append('no_embedded_maven_identity')
+    if len(metadata) > 1:
+        gaps.append('multiple_embedded_owners')
+    return metadata, gaps
+
+
 def collect(roots, fingerprints, priority=None):
     archives = []
     ordered, inspection, uninspected = inspection_order(fingerprints, priority)
@@ -124,49 +177,38 @@ def collect(roots, fingerprints, priority=None):
         if base.is_symlink():
             raise ValueError('archive root is a symlink')
         safe_roots[scope] = base.resolve(strict=True)
+    inspected = {}
+    output_bytes = 0
     for scope, name, identity in ordered:
         root = safe_roots[scope]
         path = archive_path(root, name)
-        digest = hashlib.sha256()
-        with path.open('rb') as stream:
+        key = identity['sha256'], identity['bytes']
+        metadata = []
+        gaps = []
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            before = stream_state(os.fstat(stream.fileno()))
+            if before[3] != identity['bytes']:
+                raise ValueError('downloaded artifact changed before metadata inspection')
+            digest = hashlib.sha256()
+            size = 0
             for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                size += len(chunk)
+                if size > identity['bytes']:
+                    raise ValueError('downloaded artifact grew during metadata inspection')
                 digest.update(chunk)
-        actual = digest.hexdigest()
-        if actual != identity['sha256'] or path.stat().st_size != identity['bytes']:
-            raise ValueError('downloaded artifact changed before metadata inspection')
-        row = {'scope': scope, 'path': name, 'identity': identity, 'metadata': [], 'gaps': []}
-        try:
-            with zipfile.ZipFile(path) as archive:
-                entries = [entry for entry in archive.infolist()
-                           if entry.filename.startswith('META-INF/maven/')
-                           and entry.filename.endswith('/pom.properties')]
-                if len(entries) > 16:
-                    row['gaps'].append('embedded_metadata_count_limit')
-                else:
-                    for entry in entries:
-                        if entry.file_size > MAX_METADATA or entry.flag_bits & 1:
-                            row['gaps'].append('embedded_metadata_size_or_encryption')
-                            continue
-                        raw = archive.read(entry)
-                        props = {}
-                        for line in raw.decode('utf-8', errors='strict').splitlines():
-                            if '=' in line and not line.lstrip().startswith(('#', '!')):
-                                key, value = line.split('=', 1)
-                                props[key.strip()] = value.strip()
-                        component = {key: props.get(prop, '') for key, prop in
-                                     [('group', 'groupId'), ('name', 'artifactId'), ('version', 'version')]}
-                        if not all(COORDINATE.fullmatch(value) for value in component.values()):
-                            row['gaps'].append('unreadable_embedded_coordinate')
-                            continue
-                        row['metadata'].append({'member': entry.filename, 'component': component,
-                                                'body': raw.decode('utf-8'),
-                                                'sha256': hashlib.sha256(raw).hexdigest()})
-        except (zipfile.BadZipFile, UnicodeError, RuntimeError, OSError):
-            row['gaps'].append('archive_metadata_unreadable')
-        if not row['metadata']:
-            row['gaps'].append('no_embedded_maven_identity')
-        if len(row['metadata']) > 1:
-            row['gaps'].append('multiple_embedded_owners')
+            if (digest.hexdigest(), size) != key:
+                raise ValueError('downloaded artifact changed before metadata inspection')
+            if key not in inspected:
+                metadata, gaps = jar_metadata(stream)
+                inspected[key] = metadata, gaps
+            else:
+                metadata, gaps = inspected[key]
+            if stream_state(os.fstat(stream.fileno())) != before or stream_state(path.lstat()) != before:
+                raise ValueError('downloaded artifact changed during metadata inspection')
+        row = {'scope': scope, 'path': name, 'identity': identity, 'metadata': metadata, 'gaps': gaps}
+        output_bytes += len(json.dumps(row))
+        if output_bytes > MAX_TEXT:
+            raise ValueError('archive metadata output limit')
         archives.append(row)
     # Planning a slot is not evidence that bytes were read. Add actual counts
     # only after the bounded scan returns; any fatal refusal emits no report.

@@ -34,6 +34,8 @@ public final class MobiSimulatorStdlibRead {
     private static final long OUTPUT_BYTES = 128L * 1024 * 1024;
     private static final int MAX_FILELIST = 2 * 1024 * 1024;
     private static final ThreadLocal<Session> ACTIVE = new ThreadLocal<>();
+    private static final ThreadLocal<Session> BUNDLED = new ThreadLocal<>();
+    static final String BUNDLED_EVIDENCE = "MOBI_NATIVE_BUNDLED_LIBRARY_EVIDENCE";
 
     private record Identity(String sha, long bytes) {}
     private record LinkerExecutable(Identity identity, Map<String, Object> attributes, long observedAt) {}
@@ -80,6 +82,16 @@ public final class MobiSimulatorStdlibRead {
     }
 
     static void begin(List<String> arguments) {
+        if (System.getenv(BUNDLED_EVIDENCE) != null && arguments.size() <= 512 && arguments.contains("-target=ios_simulator_arm64")) {
+            try {
+                var roots = Map.of(MobiLocalKlibRead.directory("MOBI_KLIB_WORK"), "{work}", MobiLocalKlibRead.directory("MOBI_KLIB_CACHE"), "{cache}",
+                        MobiLocalKlibRead.directory("MOBI_KLIB_HOME"), "{home}");
+                BUNDLED.set(new Session(MobiLocalKlibRead.directory(BUNDLED_EVIDENCE), null, roots,
+                        MobiLocalKlibRead.argumentsDigest(arguments, roots)));
+            } catch (IOException | NoSuchAlgorithmException | RuntimeException unavailable) {
+                BUNDLED.remove();
+            }
+        }
         if (!enabled() || arguments.size() > 512 || !arguments.containsAll(List.of("-target=ios_simulator_arm64",
                 "-produce=program", "-generate-test-runner", "-module-name=shared-ios-app_test"))) return;
         try {
@@ -100,8 +112,20 @@ public final class MobiSimulatorStdlibRead {
         if (session != null) session.incomplete = true;
     }
 
+    static void frontendUnavailable() {
+        Session session = BUNDLED.get();
+        if (session != null) session.incomplete = true;
+    }
+
+    static void frontendResolved(Object graph, Path path, Set<Path> platforms) {
+        resolved(BUNDLED.get(), graph, path, platforms);
+    }
+
     static void resolved(Object graph, Path path, Set<Path> platforms) {
-        Session session = ACTIVE.get();
+        resolved(ACTIVE.get(), graph, path, platforms);
+    }
+
+    private static void resolved(Session session, Object graph, Path path, Set<Path> platforms) {
         if (session == null || session.incomplete) return;
         try {
             String name = token(session, path);
@@ -378,6 +402,7 @@ public final class MobiSimulatorStdlibRead {
     }
 
     static void finished() {
+        finishBundled();
         Session session = ACTIVE.get();
         ACTIVE.remove();
         if (session == null || session.incomplete || !session.linkerSucceeded) return;
@@ -422,6 +447,27 @@ public final class MobiSimulatorStdlibRead {
         }
     }
 
+    private static void finishBundled() {
+        Session session = BUNDLED.get();
+        BUNDLED.remove();
+        if (session == null || session.incomplete || session.graphs.isEmpty() || session.source == null) return;
+        try {
+            if (!session.source.equals(library(session.stdlib, MAX_FILES, SOURCE_BYTES)) ||
+                    !session.measuredPlatforms.equals(platformLibraries(session, session.measuredPlatforms.keySet()))) return;
+            var process = ProcessHandle.current();
+            var body = new StringBuilder().append(process.parent().orElseThrow().pid()).append('\t').append(session.start)
+                    .append('\t').append(MobiLocalKlibRead.now()).append('\t').append(session.arguments)
+                    .append('\t').append(session.graphs.size()).append('\n');
+            appendLibrary(body, token(session, session.stdlib), session.source);
+            for (var entry : new TreeMap<>(session.measuredPlatforms).entrySet()) {
+                appendLibrary(body, token(session, entry.getKey()), entry.getValue());
+            }
+            Files.writeString(session.directory.resolve("compiler-" + process.pid() + ".tsv"), body, StandardOpenOption.CREATE_NEW);
+        } catch (IOException | NoSuchAlgorithmException | RuntimeException unavailable) {
+            // A missing event cannot establish bundled library coverage.
+        }
+    }
+
     private static Identity linkOutput(Session session) {
         try {
             if (!Files.isExecutable(session.output)) return null;
@@ -445,6 +491,7 @@ public final class MobiSimulatorStdlibRead {
     }
 
     static void aborted() {
+        BUNDLED.remove();
         ACTIVE.remove();
     }
 }

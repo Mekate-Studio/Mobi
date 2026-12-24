@@ -153,6 +153,61 @@ request, and byte limits. The usual assessment still acquires JAR bodies
 only as bounded fallbacks when the sidecar is missing. See the
 [paired archive reuse evidence](evidence/2026-12-17-archive-jar-reuse.md).
 
+### Selected JARs above the ordinary response limit
+
+A primary JAR selected with the same SHA-256 and length in both phases can
+use range reads after a recorded publisher checksum 404. The assessment
+tries at most one oversized JAR in the archive follow-up. It uses the
+configured registry, the original 8 MiB response limit for each chunk and
+the existing whole-assessment budget. Every chunk must agree on the exact
+archive length and strong ETag. The concatenated bytes must match the
+selected SHA-256 and length before either phase gets credit.
+
+A warm assessment rechecks the original chunks from
+`.maintenance/selected-archive-ranges` and joins them to both new selections.
+It keeps the original provider retrieval time and still refreshes advisories.
+A sealed local packet with a qualifying checksum 404 can also seed this
+cache using the pinned Ruby and the same configured Maven endpoint.
+
+```bash
+ruby -r ./scripts/maintenance/lib/release_assessment \
+  -r ./scripts/maintenance/lib/assessment_security -e '
+    policy = "maintenance-policy.json"
+    age = JSON.parse(File.read(policy)).fetch("release_evidence_max_age_hours") * 3600
+    verifier = Maintenance::AssessmentSelectedArchiveRanges.new(
+      ".", policy_sha256: Maintenance.file_sha(policy), max_age_seconds: age)
+    puts JSON.pretty_generate(verifier.verify_assessment(".", ARGV.fetch(0)))
+  ' "$CAPTURE_REPORT"
+```
+
+This scoped recovery uses the existing 128 MiB publication-recovery budget
+and leaves the original assessment packet intact.
+
+### Embedded class provenance
+
+The assessment enumerates claims from selected archive bytes and first
+compares them against the primary publisher JAR. Canonical comparisons
+preserve instructions, frames, signatures, annotations and reflective
+parameter metadata. They can disregard source and debug tables. A
+relocated resource template is accepted only when the matching resource
+sets and bytes agree.
+
+A bounded follow-up can check a publisher's `nodeps` classifier, a verified
+publisher wrapper with an explicit Maven shade recipe, or an exact
+selected namespace subset. A nested component in a matching published
+classifier also needs its own declared coordinate, version and mapped
+namespace in the publisher's packaging metadata. When the publisher
+explicitly minimized a dependency, the check compares every selected
+class in the mapped namespace and recognizes only empty package markers
+in a byte-matched wrapper. Kotlin Gradle plugin literal rewrites require a
+matching published module identity and build source for that exact release.
+Android Lint's Protobuf and logging bridges compare against independent
+publisher inputs for both parts of the packaged namespace. The logging
+proof recompiles the published source with the observed class annotations
+and disables annotation processing. The assessment also checks advisories
+for the additional publisher coordinates. Unexplained changes keep the
+claim incomplete.
+
 ### Embedded ANTLR in the Gradle settings classpath
 
 Toolchain 0.14.1 selects `databinding-compiler-common-9.3.1.jar` as an opaque

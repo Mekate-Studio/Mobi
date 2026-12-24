@@ -12,6 +12,11 @@ provider scope. One bounded candidate is qualified per run; other version
 outcomes remain visible. Expanding scope requires an explicit implementation and
 qualification change, not a silent completeness claim.
 
+A focused `assess-releases --component NAME` run collects only the named
+family's catalog and assessment. It uses the same provider limits and cannot
+close the all-family prerequisite. The scheduled rotation still covers every
+declared family.
+
 Each new `assess-releases` packet includes an informational `completion` index,
 sealed by the existing packet digest and rendered in `summary.md`. It records the
 original source/Git/policy/run identity, exact candidate scope, four stable IDs,
@@ -58,6 +63,39 @@ Acceptance: required provenance gaps close in both phases, with exact byte/graph
 bindings and mismatch, unsupported-layout and missing-input controls. Unknown
 requirements remain explicit. A fingerprinted directory is not a published file;
 cache contents cannot be assumed selected or irrelevant.
+
+The simulator app assessment discovers SDK stubs from the actual linker record
+and verifies the selected bytes against a bounded pre-link SDK inventory. New
+stub paths within the supported SDK layout need no library-specific rule.
+Uncaptured or changed selected bytes remain an explicit gap. The downloaded JAR
+scanner keeps selected inputs first and bounds both file count and bytes.
+
+Run the full assessment locally and resolve gaps by evidence type. A dependency
+added to a captured graph or input record should enter the existing verifier
+automatically when it has a supported identity, format and publisher. Report any
+unsupported evidence or exhausted limit as incomplete in the same local result.
+Bring a consolidated assessment or adoption proposal to review when the local
+evidence supports it.
+
+The delegated assessment observes named and detached resolutions during the
+generated Android builds. It records declared validation reads separately from
+observed resolutions and retains uncovered or failed scopes. Selected
+Maven AARs and KLibs enter the existing publication queue through exact resolver
+and download identities, including opaque Gradle inputs with a unique publisher
+address. Generated Android AARs bind to the successful producer task and the
+bytes selected by the delegated resolver. Kotlin/Native bundled library
+observations use the guarded library loader and bind to the compiler process,
+arguments and invocation window.
+
+The verifier can reuse reviewed Toolchain distribution member evidence from
+the local assessment store. It checks the source-bound review receipt and the
+distribution pin before binding each selected member by exact bytes. Advisory
+collection uses fresh results. Embedded JAR claims use bounded publisher class
+comparisons and reuse fresh bodies from sealed packets. Canonical class models
+can verify rewritten constant pools and a unique package-prefix relocation when
+the class models and relocated resource references agree. The supported ANTLR
+layout also has its dedicated comparison.
+Unresolved entries remain visible in the paired security report.
 
 The index routes known provenance requirements here. New unclassified security
 gaps remain visible as `unmapped_gaps` and block this milestone until deliberately
@@ -148,6 +186,14 @@ versus candidate and infrastructure attribution, provider freshness and cleanup.
 Acceptance: the whole security stage, both advisory phases and finding comparison
 are complete, with provider failure/recovery, tamper and freshness controls. This
 milestone remains blocked by MNT-02 while selected-input evidence is incomplete.
+Fresh, paired archive fallback matches from a normal assessment can be reused
+automatically after the packet, transport receipt and retained body pass replay.
+The publication queue also reuses fresh whole responses from sealed packets
+when their bytes and any selected AAR members match the current captures.
+Additional bounded archive passes derive candidates from both captured selected
+graphs and reuse recorded missing checksum responses. For the supported ANTLR
+relocation, qualification retains the exact container and comparison libraries
+and assessment acquires the publisher JAR through the shared request budget.
 Passing advisory queries alone does not close it. Complete evidence can still
 produce findings requiring explicit human risk decisions; zero findings is not a
 workflow implementation requirement.
@@ -155,6 +201,15 @@ workflow implementation requirement.
 Next cohesive increment: combine selected ownership coverage and provider
 completion into a source-bound paired result, showing actual request/time/storage
 cost. Do not silently raise limits or discard unresolved inputs to claim success.
+
+A local Kotlin 2.5.0-RC to 2.5.0 run completed native qualification and both
+advisory phases, with 264 verified compiler publication inputs and 915 advisory
+queries per phase. It matched 95 simulator SDK stub paths per app link.
+Follow-up replays against the same sealed inputs matched all 59 paired selected
+Maven JARs and 198 embedded ANTLR classes in each phase. The run and its replays
+used 311 of the existing 384 provider requests, including compiler range
+preparation. Complete selected classpaths, delegated configuration coverage,
+non-JAR ownership and broader embedded attribution still block security.
 
 An aggregate byte refusal now leaves that publication pending while smaller
 ones continue within the existing queue bounds. The offline replay recovered

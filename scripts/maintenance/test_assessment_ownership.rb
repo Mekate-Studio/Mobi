@@ -159,6 +159,55 @@ module AssessmentOwnershipTest
     assert(inputs['gaps'].include?('embedded_claim_conflict') && inputs['gaps'].include?('embedded_claims_need_independent_byte_attribution'))
   end
 
+  test('a newly selected non-JAR joins publication verification by exact bytes and resolver component') do
+    owners = provenance.fetch('owner_inputs')
+    artifact = owners.fetch('delegated_graphs').first.fetch('data').fetch('configurations').first.fetch('artifacts').first
+    artifact['name'] = 'kotlin-gradle-plugin-2.4.10.klib'
+    id = artifact.fetch('identity')
+    path = 'gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-gradle-plugin/2.4.10/' + 'a' * 40 + '/' + artifact.fetch('name')
+    downloads = { 'cache' => { path => id }, 'home' => {} }
+    tool = Maintenance::AssessmentNonJarOwnership
+    selection = tool.selection(owners, downloads)
+    candidate = selection.fetch('requirements').first
+    assert(candidate.dig('lead', 'extension') == 'klib' && candidate['path'] == '{cache}/' + path)
+    assert(tool.bind(selection, { 'bindings' => [candidate.merge('verified' => true)] }).values_at('state', 'selected', 'verified') == ['complete', 1, 1])
+    changed = candidate.merge('identity' => id.merge('bytes' => id.fetch('bytes') + 1), 'verified' => true)
+    assert(tool.bind(selection, { 'bindings' => [changed] }).values_at('state', 'selected', 'verified') == ['incomplete', 1, 0])
+  end
+
+  test('selected publisher and generated AARs retain their separate ownership evidence') do
+    tool = Maintenance::AssessmentNonJarOwnership
+    owners = provenance.fetch('owner_inputs')
+    scope = owners.fetch('delegated_graphs').first.fetch('data').fetch('configurations').first
+    external = scope.fetch('artifacts').first
+    external['name'] = 'kotlin-gradle-plugin-2.4.10.aar'
+    external_id = external.fetch('identity')
+    external_path = 'gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-gradle-plugin/2.4.10/' + 'a' * 40 + '/' + external.fetch('name')
+    local_id = { 'kind' => 'file', 'sha256' => 'c' * 64, 'bytes' => 100 }
+    local_path = '{work}/build/tasks/_mobi-feature_aarAndroidDebug/mobi-feature-jvm.aar'
+    scope.fetch('artifacts') << external.merge('name' => File.basename(local_path), 'identity' => local_id, 'component' => { 'kind' => 'opaque', 'id' => 'd' * 64 })
+
+    make_attribute = ->(name, value) { { 'key' => name, 'value' => { 'arrayValue' => { 'values' => [{ 'stringValue' => value }] } } } }
+    trace = 'e' * 32
+    parent = { 'name' => 'task :mobi-feature:aarAndroidDebug', 'traceId' => trace, 'spanId' => 'c' * 16,
+      'startTimeUnixNano' => '10', 'endTimeUnixNano' => '30' }
+    producer = { 'name' => 'inc: run: :mobi-feature:aarAndroidDebug', 'traceId' => trace, 'spanId' => 'b' * 16,
+      'parentSpanId' => parent.fetch('spanId'), 'startTimeUnixNano' => '12', 'endTimeUnixNano' => '29',
+      'attributes' => [make_attribute.call('inputValues', "outputPath=#{local_path}"), make_attribute.call('output-files', local_path)] }
+    traces = [{ 'payloads' => [{ 'resourceSpans' => [{ 'scopeSpans' => [{ 'spans' => [parent, producer] }] }] }] }]
+    owners['local_android_archive_outputs'] = { local_path => { 'trace_id' => trace, 'span_id' => producer.fetch('spanId'), 'finished_ns' => 29,
+      'identity' => local_id } }
+    downloads = { 'cache' => { external_path => external_id }, 'home' => {} }
+    selection = tool.selection(owners, downloads, traces: traces)
+    assert(selection.fetch('local_producers').map { |row| row.fetch('path') } == [local_path])
+    proof = selection.fetch('requirements').first.merge('verified' => true)
+    assert(tool.bind(selection, { 'bindings' => [proof] }).values_at('state', 'selected', 'verified') == ['complete', 2, 2])
+    producer['endTimeUnixNano'] = '28'
+    changed = tool.selection(owners, downloads, traces: traces)
+    assert(tool.bind(changed, { 'bindings' => [proof] }).values_at('state', 'verified', 'unresolved_artifacts') ==
+      ['incomplete', 1, ['mobi-feature-jvm.aar']])
+  end
+
   if $PROGRAM_NAME == __FILE__
     failures = 0
     @tests.each do |name, block|

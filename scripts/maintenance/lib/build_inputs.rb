@@ -10,6 +10,8 @@ module Maintenance
     GAPS = %w[compiler_plugin_coordinate_attribution native_test_compiler_inputs native_bundle_internals shaded_code delegated_unrehearsed_configurations].freeze
 
     REQUIRED_CONFIGURATIONS = %w[debugCompileClasspath debugRuntimeClasspath debugAnnotationProcessorClasspath kotlinBuildToolsApiClasspath kotlinCompilerClasspath kotlinCompilerPluginClasspath kotlinCompilerPluginClasspathDebug androidJdkImage androidLintTool coreLibraryDesugaring].freeze
+    RESOLUTION_EVENT_LIMIT = 1024
+    ANDROID_ASSESSMENT_BUILDS = %w[_android-app_buildAndroidDebug _android-app_prepareAndroidDebug].freeze
 
     def self.safe_file!(path, root)
       unless File.file?(path) && !File.symlink?(path) && File.realpath(path).start_with?(File.realpath(root) + '/')
@@ -123,15 +125,36 @@ module Maintenance
       raise Failure, 'Unsupported delegated graph schema' unless data['schema'] == 1 && data['gradle'].to_s.match?(/\A\d+\.\d+(?:\.\d+)?\z/) && data['generated_task'].to_s.match?(/\A_android-app_[A-Za-z0-9]+\z/) && data['build_outcome'] == 'passed'
       rows = data.fetch('configurations')
       raise Failure, 'Missing delegated configuration inventory' unless rows.is_a?(Array) && !rows.empty?
+      coverage = data['resolution_coverage']
+      if coverage
+        counts = coverage.values_at('observed', 'completed', 'matched') if coverage.is_a?(Hash)
+        unless counts && coverage['limit'] == RESOLUTION_EVENT_LIMIT && %w[complete incomplete].include?(coverage['state']) &&
+            counts.all? { |count| count.is_a?(Integer) && count.between?(0, RESOLUTION_EVENT_LIMIT) } && counts.last == rows.count { |row| row['selection'] == 'observed' } &&
+            (coverage['state'] == 'incomplete' || counts.uniq.one? && counts.first.positive?)
+          raise Failure, 'Invalid delegated resolution coverage'
+        end
+      end
       keys = rows.map { |row| row.values_at('project', 'owner', 'configuration') }
       raise Failure, 'Duplicate delegated graph scopes' unless keys.uniq == keys
       rows.each do |row|
-        raise Failure, 'Unknown delegated configuration identity' unless row['project'].to_s.match?(/\A:[A-Za-z0-9_-]*\z/) && %w[settings buildscript project].include?(row['owner']) && row['configuration'].to_s.match?(/\A[A-Za-z0-9_-]+\z/) && [true, false].include?(row['resolvable']) && row['attributes'].is_a?(Hash)
+        kinds = coverage ? %w[settings buildscript project resolution] : %w[settings buildscript project]
+        raise Failure, 'Unknown delegated configuration identity' unless row['project'].to_s.match?(/\A:[A-Za-z0-9_-]*\z/) && kinds.include?(row['owner']) && row['configuration'].to_s.match?(/\A[A-Za-z0-9_-]+\z/) && [true, false].include?(row['resolvable']) && row['attributes'].is_a?(Hash)
         if !row['resolvable']
-          raise Failure, 'Invalid delegated unresolved scope' unless row['state'] == 'not_resolvable'
+          raise Failure, 'Invalid delegated unresolved scope' unless row['state'] == 'not_resolvable' &&
+            (!coverage || !row.key?('selection'))
           next
         end
-        if row['owner'] == 'project' && !REQUIRED_CONFIGURATIONS.include?(row['configuration'])
+        required = row['owner'] != 'project' || REQUIRED_CONFIGURATIONS.include?(row['configuration'])
+        if coverage
+          selection = row['selection']
+          if row['state'] == 'not_selected' && selection == 'not_observed' && !required && (row.keys & %w[nodes edges artifacts]).empty?
+            next
+          end
+          unless selection == 'observed' || selection == 'declared' && required && row['owner'] != 'resolution'
+            raise Failure, 'Unbound delegated resolution selection'
+          end
+          next if row['state'] == 'incomplete'
+        elsif !required
           raise Failure, 'Unmeasured delegated scope lacks explicit state' unless row['state'] == 'not_collected' && row['reason'] == 'outside_android_debug_main_scope' && (row.keys & %w[nodes edges artifacts]).empty?
           next
         end
@@ -160,6 +183,18 @@ module Maintenance
       rows
     rescue KeyError, TypeError, NoMethodError
       raise Failure, 'Malformed delegated graph evidence'
+    end
+
+    def self.delegated_complete?(packets)
+      return false unless packets.is_a?(Array) && packets.size == ANDROID_ASSESSMENT_BUILDS.size
+
+      builds = packets.map { |packet| packet.fetch('data') }
+      builds.map { |data| data['generated_task'] }.sort == ANDROID_ASSESSMENT_BUILDS && builds.all? do |data|
+        delegated!(data).none? { |row| %w[incomplete not_collected].include?(row['state']) } &&
+          data.dig('resolution_coverage', 'state') == 'complete'
+      end
+    rescue Failure, KeyError, TypeError, NoMethodError
+      false
     end
 
     def self.component!(component)

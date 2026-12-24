@@ -2,6 +2,7 @@
 
 require_relative 'assessment_packet'
 require_relative 'assessment_compiler_libraries'
+require_relative 'assessment_publication_queue'
 require_relative 'run_store'
 
 module Maintenance
@@ -11,6 +12,8 @@ module Maintenance
     DIRECTORY = 'archive-jar-fallback'
     PROOF_LIMIT = 64 * 1024
     POINTER_LIMIT = 4096
+    PACKET_LIMIT = 4
+    PACKET_POINTER = 'assessment-packets.json'
     GROUP_PASS_LIMIT = 3
     PASS_KEYS = %w[directory proof_sha256].freeze
 
@@ -35,12 +38,35 @@ module Maintenance
       remember_record(group_record(references), now)
     end
 
+    def remember_assessment(output, report)
+      run = report['run_id']
+      expected = File.join(@root, '.maintenance', 'release-assessments', run.to_s)
+      return unless RunStore::ID.match?(run.to_s) && expected == output && report['operation_state'] == 'assessment_packet_recorded'
+      return unless report.fetch('assessments').any? do |row|
+        %w[baseline candidate].all? { |phase| row.dig('stages', 'security', 'advisories', phase, 'live_archive_fallback_matches').to_i.positive? }
+      end
+
+      parent = File.dirname(@store)
+      return unless File.realpath(parent) == parent
+      Dir.mkdir(@store, 0o700) unless File.directory?(@store)
+      return unless File.realpath(@store) == @store
+
+      # The release-assessment lease serializes packet registration. The legacy
+      # manual replay pointer remains independent.
+      fresh = { 'run_id' => run, 'packet_sha256' => report.fetch('packet_sha256') }
+      entries = ([fresh] + assessment_packets).uniq { |entry| entry.fetch('run_id') }.take(PACKET_LIMIT)
+      RunStore.atomic(File.join(@store, PACKET_POINTER), { 'references' => entries })
+    rescue Failure, KeyError, SystemCallError
+      nil
+    end
+
     def load(reference = nil, now: Time.now.utc)
       return {} unless File.directory?(@store) && File.realpath(@store) == @store
 
       records = reference ? [reference] : registered
       packets = {}
       entries = records.flat_map { |record| load_record(record, now, packets).flat_map(&:values) }
+      entries.concat(assessment_packets.flat_map { |packet| load_assessment(packet, now) }) unless reference
       entries.group_by { |entry| entry.fetch('url') }.filter_map do |url, options|
         next unless options.map { |entry| entry.fetch('identity') }.uniq.one?
 
@@ -49,6 +75,90 @@ module Maintenance
     end
 
     private
+
+    def assessment_packets
+      pointer = JSON.parse(read_file(File.join(@store, PACKET_POINTER), POINTER_LIMIT))
+      records = pointer.fetch('references')
+      return [] unless records.is_a?(Array) && records.size <= PACKET_LIMIT
+
+      records.select do |row|
+        row.is_a?(Hash) && row.keys.sort == %w[packet_sha256 run_id] &&
+          RunStore::ID.match?(row['run_id'].to_s) && AssessmentPacket::SHA.match?(row['packet_sha256'].to_s)
+      end.uniq { |row| row.fetch('run_id') }
+    rescue Failure, KeyError, TypeError, JSON::ParserError, SystemCallError
+      []
+    end
+
+    def load_assessment(reference, now)
+      run = reference.fetch('run_id')
+      packet, path, seal = AssessmentPacket.read(@root, File.join('.maintenance', 'release-assessments', run, 'report.json'))
+      return [] unless packet.values_at('run_id', 'policy_sha256', 'operation_state') == [run, @policy, 'assessment_packet_recorded'] &&
+        seal == reference['packet_sha256']
+
+      directory = File.dirname(path)
+      evidence = File.join(directory, 'evidence')
+      return [] unless File.realpath(evidence) == evidence
+
+      receipts = packet.fetch('provider_evidence')
+      failures = packet.fetch('provider_failures')
+      limit = AssessmentPublicationQueue::ASSESSMENT_REQUESTS
+      return [] unless receipts.is_a?(Array) && failures.is_a?(Array) && receipts.size <= limit && failures.size <= limit
+
+      successful = receipts.group_by { |receipt| receipt.fetch('url') }
+      missing = failures.group_by { |receipt| receipt.fetch('url') }
+      selected = packet.fetch('assessments').select { |row| row['assessment_started'] && row.dig('stages', 'qualification', 'state') == 'complete' }
+      return [] unless selected.one?
+
+      paired = %w[baseline candidate].map { |phase| live_fallbacks(directory, selected.first.fetch('stages'), phase) }
+      return [] if paired.any?(&:empty?)
+
+      remaining = AssessmentSecurity::ARCHIVE_JAR_FALLBACK_BYTES * (AssessmentSecurity::ARCHIVE_FOLLOWUP_BATCHES + 1)
+      paired.first.filter_map do |url, row|
+        next unless paired.last[url] && paired.last[url].slice('identity', 'receipt_sha256') == row.slice('identity', 'receipt_sha256') &&
+          successful.fetch(url, []).one?
+        next unless checksum_charge(evidence, row, successful.fetch(url + '.sha256', []), missing.fetch(url + '.sha256', []), now)
+
+        receipt = successful.fetch(url).first
+        bytes = receipt.fetch('bytes')
+        next unless bytes.is_a?(Integer) && bytes.between?(1, remaining)
+
+        entry = jar_reference(evidence, row, receipt, now, seal, seal)
+        next unless entry
+
+        remaining -= bytes
+        entry.last
+      end
+    rescue Failure, KeyError, TypeError, ArgumentError, NoMethodError, JSON::ParserError, SystemCallError
+      []
+    end
+
+    def live_fallbacks(directory, stages, phase)
+      native = stages.dig('qualification', 'run_id')
+      return {} unless RunStore::ID.match?(native.to_s) && stages.dig('evidence', 'state') == 'complete'
+
+      relative = "native/#{native}/assessment-advisories-#{phase}.json"
+      sha = stages.dig('evidence', 'files', relative)
+      return {} unless AssessmentPacket::SHA.match?(sha.to_s) && sha == stages.dig('security', 'advisories', phase, 'receipt_sha256')
+
+      file = File.join(directory, relative)
+      return {} unless File.realpath(file) == file
+
+      body = read_file(file, AssessmentClasspaths::MAX_TEXT)
+      return {} unless Digest::SHA256.hexdigest(body) == sha
+
+      rows = JSON.parse(body).fetch('byte_references').fetch('references').select do |row|
+        row.values_at('build_selected', 'source', 'state') == [true, 'archive_jar_fallback', 'published_artifact_bytes_match'] &&
+          row['url'] == AssessmentSecurity.archive_jar_url(row.fetch('component'))
+      end
+      # The initial batch and recorded-404 recovery can be followed by the
+      # pass over previously unattempted selected archives. The total rehash
+      # budget remains independent of how many the packet recorded.
+      maximum = AssessmentSecurity::ARCHIVE_JAR_FALLBACK_LIMIT * (AssessmentSecurity::ARCHIVE_FOLLOWUP_BATCHES + 1) +
+        AssessmentSecurity::ARCHIVE_REFERENCE_LIMIT
+      return {} unless rows.size.between?(1, maximum) && rows.map { |row| row.fetch('url') }.uniq.size == rows.size
+
+      rows.to_h { |row| [row.fetch('url'), row] }
+    end
 
     def proof_count_limit
       AssessmentSecurity::ARCHIVE_REFERENCE_LIMIT / AssessmentSecurity::ARCHIVE_JAR_FALLBACK_LIMIT

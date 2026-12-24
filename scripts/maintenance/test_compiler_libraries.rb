@@ -155,6 +155,20 @@ module CompilerLibrariesTest
     assert(row['state'] == 'reference_lead' && !row['verified'] && row['priority'].zero?)
   end
 
+  test('compact Gradle hashes retain a canonical primary JAR claim only with agreeing resolver ownership') do
+    component = { 'group' => 'example', 'name' => 'library', 'version' => '1.0' }
+    # The captured hash directory can omit leading zeroes.
+    suffix = "example/library/1.0/#{'a' * 36}/library-1.0.jar"
+    lead = MOD.lead(MOD::GRADLE_CACHE + suffix)
+    assert(lead.values_at('component', 'extension', 'member') == [component, 'jar', nil])
+    archive = { 'scope' => 'cache', 'path' => (MOD::GRADLE_CACHE + suffix).delete_prefix('{cache}/'), 'identity' => identity }
+    owner = { 'components' => [component.merge('kind' => 'maven')] }
+    security = Maintenance::AssessmentSecurity
+    assert(security.selected_cache_jar_claim(archive, owner).values_at('build_selected', 'identity', 'component') == [true, identity, component])
+    assert(security.selected_cache_jar_claim(archive, { 'components' => [component.merge('version' => '2.0', 'kind' => 'maven')] }).nil?)
+    reject { MOD.lead(MOD::GRADLE_CACHE + suffix.sub('a' * 36, 'wrong')) }
+  end
+
   test('direct classified publications preserve exact safe filename tokens as unverified leads') do
     %w[jar aar klib].each do |extension|
       input = path("example/library/1.0/library-1.0-cinterop-utils.#{extension}")

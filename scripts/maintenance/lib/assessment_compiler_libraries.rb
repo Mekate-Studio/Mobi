@@ -23,17 +23,32 @@ module Maintenance
     }.freeze
     CLASSIFIER = '[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}'
     CACHE = '{home}/Library/Caches/JetBrains/Kotlin/.m2.cache/'
+    TOOLCHAIN_CACHE = '{cache}/toolchain/.m2.cache/'
+    GRADLE_CACHE = '{cache}/gradle/caches/modules-2/files-2.1/'
     AAR_MEMBERS = %w[classes.jar libs/repackaged.jar].freeze
     module_function
 
     def lead(path)
       AssessmentClasspaths.token!(path)
-      raise Failure, 'unsupported_library_cache_layout' unless path.start_with?(CACHE)
       member = AAR_MEMBERS.find { |name| path.end_with?('/' + name) }
-      relative = path.delete_prefix(CACHE)
-      relative = relative.delete_suffix('/' + member) if member
-      parts = relative.split('/')
-      filename = parts.pop; version = parts.pop; name = parts.pop
+      case path
+      when /\A(?:#{Regexp.escape(CACHE)}|#{Regexp.escape(TOOLCHAIN_CACHE)})/
+        prefix = path.start_with?(CACHE) ? CACHE : TOOLCHAIN_CACHE
+        relative = path.delete_prefix(prefix)
+        relative = relative.delete_suffix('/' + member) if member
+        parts = relative.split('/')
+        filename = parts.pop; version = parts.pop; name = parts.pop
+      when /\A#{Regexp.escape(GRADLE_CACHE)}/
+        group, name, version, digest, filename, extra = path.delete_prefix(GRADLE_CACHE).split('/')
+        # Gradle's content-addressed cache uses compact hex without padding.
+        # The directory name locates a candidate only. Selection and publisher
+        # verification still use the independently captured full SHA-256.
+        raise Failure, 'unsupported_library_cache_layout' if extra || member || !digest.to_s.match?(/\A[0-9a-f]{1,64}\z/)
+
+        parts = group.to_s.split('.')
+      else
+        raise Failure, 'unsupported_library_cache_layout'
+      end
       raise Failure, 'unsupported_library_publication_layout' unless parts.any? && name && version && filename
       component = { 'group' => parts.join('.'), 'name' => name, 'version' => version }
       AssessmentCompilerPlugins.component!(component)
@@ -60,7 +75,7 @@ module Maintenance
       raise Failure, error.message.sub('plugin_reference', 'library_reference')
     end
 
-    def requirements(provenance, classpaths: nil)
+    def requirements(provenance, classpaths: nil, delegated_non_jars: nil)
       result = { 'state' => 'incomplete', 'inputs' => [], 'archives' => [], 'gaps' => [] }
       raise Failure, 'compiler_library_provenance_text_limit' if JSON.generate(provenance).bytesize > AssessmentClasspaths::MAX_TEXT
       raise Failure, 'compiler_library_archive_limit' if provenance.fetch('archives').size > AssessmentOwnership::MAX_ARCHIVES
@@ -86,6 +101,10 @@ module Maintenance
           gaps << error.message; row.merge('state' => 'incomplete', 'reason' => error.message)
         end
       end
+      extra = Array(delegated_non_jars).reject do |row|
+        inputs.any? { |input| input['lead'] == row['lead'] && input['identity']&.slice('sha256', 'bytes') == row['identity'].slice('sha256', 'bytes') }
+      end
+      inputs.concat(extra)
       invocations = capture.fetch('invocations').map { |call| call.slice('module', 'platform', 'producer', 'version', 'span_id', 'arguments_sha256', 'library_inputs') }
       archives = observations.map do |row|
         original = provenance.fetch('archives').find { |archive| archive.values_at('scope', 'path') == row.values_at('scope', 'path') }
@@ -241,12 +260,12 @@ module Maintenance
       match[1].downcase
     end
 
-    def reference(http, url, rows, fetch:, artifact_fallback: false, maplibre_archive: nil, jar_fallback: nil)
+    def reference(http, url, rows, fetch:, artifact_fallback: false, maplibre_archive: nil, jar_fallback: nil, retained_body: false)
       root = rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url')
       members = rows.filter_map { |row| row.dig('lead', 'member') }.uniq.sort
       needs_member = !members.empty?
-      full_body = needs_member
-      request_url = needs_member ? url : url + '.sha256'
+      full_body = needs_member || retained_body
+      request_url = full_body ? url : url + '.sha256'
       if maplibre_archive
         raise Failure, 'invalid_maplibre_archive_scope' unless url == maplibre_archive_url && members == ['classes.jar'] &&
           maplibre_archive.fetch('bytes').between?(MAX_BODY + 1, MAPLIBRE_AAR_MAX)
@@ -259,13 +278,13 @@ module Maintenance
       scoped_identity = maplibre_archive || jar_fallback
       body_limit = scoped_identity ? scoped_identity.fetch('bytes') : MAX_BODY
       begin
-        body = fetch.call(request_url, needs_member ? body_limit : MAX_CHECKSUM)
-        checksum = checksum(body, url) unless needs_member
+        body = fetch.call(request_url, full_body ? body_limit : MAX_CHECKSUM)
+        checksum = checksum(body, url) unless full_body
       rescue Failure => error
         # A missing checksum can be replaced by the artifact at this exact
         # registry. Throttling/deadline/budget failures never trigger a retry.
         alternatives = %w[provider_http_404 provider_http_410 provider_response_size compiler_library_sha256_unavailable]
-        raise unless artifact_fallback && !needs_member && alternatives.include?(error.message)
+        raise unless artifact_fallback && !full_body && alternatives.include?(error.message)
         # An oversized scoped fallback reserves its captured length.
         limit = jar_fallback&.fetch('bytes') || direct_fallback_limit(rows)
         raise Failure, 'publication_whole_file_exceeds_body_limit' unless limit

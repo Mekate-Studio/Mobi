@@ -10,6 +10,7 @@ require_relative '../lib/assessment_publication_queue'
 require_relative '../lib/assessment_provider_trace'
 require_relative '../lib/assessment_kotlin_tuple'
 require_relative '../lib/assessment_toolchain_distribution'
+require_relative '../lib/assessment_bootstrap_ownership'
 
 module Maintenance
   module AssessmentPatch
@@ -88,9 +89,12 @@ module Maintenance
       @code_files += %w[assessment_services.py lib/assessment_services.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files += %w[assessment_provider_trace.java lib/assessment_provider_trace.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files << File.join(root, 'scripts/maintenance/lib/assessment_kotlin_tuple.rb')
+      @code_files += %w[lib/assessment_embedded_antlr.rb MobiAntlrRelocationProof.java].map { |file| File.join(root, 'scripts/maintenance', file) }
+      @code_files += %w[assessment_non_jar_ownership assessment_bootstrap_ownership].map { |file| File.join(root, 'scripts/maintenance/lib', file + '.rb') }
+      @code_files += %w[assessment_embedded_classes.py MobiEmbeddedRelocationProof.java lib/assessment_embedded_classes.rb lib/assessment_embedded_packaging.rb lib/assessment_selected_archive_ranges.rb lib/release_assessment.rb].map { |file| File.join(root, 'scripts/maintenance', file) }
       @code_files += %w[run_xcode_tests_with_logs.sh run_xcodebuild_with_logs.sh].map { |path| File.join(root, 'scripts/ci', path) }
       @code_files += %w[swift_export_archive_evidence.rb native_stdlib_evidence.rb skparagraph_evidence.rb inspect_skparagraph.py].map { |path| File.join(root, 'scripts/ios', path) }
-      @code_files += %w[MobiResourceJarAgent.java MobiResourceJarRead.java MobiOutputDirectoryRead.java MobiLocalKlibRead.java MobiNativeStdlibTrace.java MobiSimulatorStdlibRead.java MobiJvmSystemImageRead.java MobiCompilerJarRead.java MobiNativeCompilerJarRead.java lib/assessment_native_compiler_jar.rb lib/assessment_jvm_compiler_jar.rb MobiSwiftExporterJarRead.java MobiMappedJdkRead.java lib/assessment_swift_exporter_runtime_jdk.rb lib/assessment_mapped_jdk.rb lib/assessment_native_runtime_jdk.rb lib/assessment_android_resource_jar.rb lib/assessment_local_klibs.rb lib/assessment_simulator_stdlib.rb lib/assessment_simulator_test_output.rb lib/assessment_ios_app_link_driver.rb lib/assessment_ios_app_linker.rb lib/assessment_ios_sdk_stub.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
+      @code_files += %w[MobiResourceJarAgent.java MobiResourceJarRead.java MobiOutputDirectoryRead.java MobiLocalKlibRead.java MobiNativeStdlibTrace.java MobiSimulatorStdlibRead.java MobiJvmSystemImageRead.java MobiCompilerJarRead.java MobiNativeCompilerJarRead.java lib/assessment_native_compiler_jar.rb lib/assessment_jvm_compiler_jar.rb MobiSwiftExporterJarRead.java MobiMappedJdkRead.java lib/assessment_swift_exporter_runtime_jdk.rb lib/assessment_mapped_jdk.rb lib/assessment_native_runtime_jdk.rb lib/assessment_android_resource_jar.rb lib/assessment_local_klibs.rb lib/assessment_simulator_stdlib.rb lib/assessment_simulator_test_output.rb lib/assessment_ios_app_link_driver.rb lib/assessment_ios_app_linker.rb lib/assessment_ios_sdk_stub.rb lib/assessment_ios_sdk_inventory.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files += %w[javac jar].map { |name| File.join(java, 'bin', name) }.select { |path| File.executable?(path) }
       @code_files += %w[java jfr].map { |name| File.join(java, 'bin', name) }.select { |path| File.executable?(path) }
       @code_files << '/usr/bin/python3' if File.executable?('/usr/bin/python3')
@@ -166,7 +170,7 @@ module Maintenance
       'not_attempted'
     end
 
-    def self.phase_provenance(inputs, libraries)
+    def self.phase_provenance(inputs, libraries, receipt: {})
       sdk = AssessmentAndroidSDKPlatform
       sdk_gaps = [sdk::PUBLISHER_GAP, sdk::TIMING_GAP]
       # Use the final publisher/reader binding for this phase. The pre-provider
@@ -177,17 +181,30 @@ module Maintenance
                    else
                      [sdk::PUBLISHER_GAP]
                    end
+      gaps = (inputs.fetch('gaps') - sdk_gaps) | unresolved
+      gaps -= %w[implicit_compiler_inputs_not_enumerated complete_selected_classpaths_unproven] if receipt.dig('compiler_classpath_closure', 'state') == 'complete'
+      gaps -= [AssessmentEmbeddedClasses::GAP] if receipt.dig('embedded_class_attribution', 'state') == 'complete'
+      if receipt.dig('selected_archive_ownership', 'state') == 'complete' &&
+          receipt.dig('compiler_classpath_closure', 'state') == 'complete' && inputs.dig('observed_owner_inputs', 'complete_target_graph') == true
+        gaps -= %w[selected_maven_owner_unassigned selected_build_owner_classpaths_unproven unassigned_archive_metadata]
+        gaps -= %w[embedded_claim_conflict] if receipt.dig('embedded_class_attribution', 'state') == 'complete'
+      end
       inputs.slice('provenance_sha256', 'downloaded_archive_count', 'swift_locked_package_count', 'observed_owner_inputs')
-        .merge('gaps' => ((inputs.fetch('gaps') - sdk_gaps) | unresolved).sort)
+        .merge('gaps' => gaps.sort)
     end
 
-    def self.security(root, _source, store, result, http:)
+    def self.security(root, source, store, result, http:)
       return { 'state' => 'incomplete', 'gaps' => ['passing_resolution_pair_unavailable'] } unless result['state'] == 'checks_passed'
       id = result.fetch('run_id')
       phase_evidence = {}
       phase_traces = {}
+      phase_downloads = {}
       sdk_captures = {}
       java_homes = {}
+      antlr_captures = {}
+      embedded_captures = {}
+      relocation_context = {}
+      bootstrap_refs = {}
       phase_inputs = %w[baseline candidate].to_h do |phase|
         control = File.join(store.path(id), 'steps', phase + '-toolchain-mobile')
         check = JSON.parse(File.read(File.join(control, 'check.json')))
@@ -229,10 +246,27 @@ module Maintenance
           phase_traces[phase] = { 'file' => File.join(control, ref.fetch('file')).delete_prefix(root + '/'), 'sha256' => ref.fetch('sha256') }
         end
         downloads = evidence.key?('downloaded-artifacts') ? read.call('downloaded-artifacts', max_bytes: AssessmentClasspaths::MAX_TEXT) : nil
-        inputs = AssessmentSecurity.queries(graphs, provenance, plugin_authority: authority, compiler_traces: traces, downloaded_artifacts: downloads)
+        if downloads
+          ref = evidence.fetch('downloaded-artifacts')
+          phase_downloads[phase] = { 'file' => File.join(control, ref.fetch('file')).delete_prefix(root + '/'), 'sha256' => ref.fetch('sha256') }
+        end
+        version = owners['toolchain_version']
+        bootstrap = bootstrap_refs[version] ||= AssessmentBootstrapOwnership.references(source, version)
+        inputs = AssessmentSecurity.queries(graphs, provenance, plugin_authority: authority, compiler_traces: traces,
+          downloaded_artifacts: downloads, bootstrap: bootstrap)
+        if evidence['embedded-classes']
+          embedded_captures[phase] = read.call('embedded-classes', max_bytes: AssessmentEmbeddedClasses::MAX_CAPTURE_BYTES + 1024 * 1024)
+          resources ||= JSON.parse(File.read(File.join(control, 'native-resources.json')))
+          relocation_context[phase] = { 'java_home' => resources.fetch('java_home'),
+            'directory' => File.join(control, AssessmentEmbeddedClasses::DIRECTORY) }
+        end
         if inputs['embedded_antlr_selection']
           resources ||= JSON.parse(File.read(File.join(control, 'native-resources.json')))
           java_homes[phase] = resources.fetch('java_home')
+          if evidence['embedded-antlr-inputs']
+            antlr_captures[phase] = { 'manifest' => read.call('embedded-antlr-inputs'),
+              'directory' => File.join(control, AssessmentEmbeddedAntlr::CAPTURE_DIRECTORY) }
+          end
         end
         inputs['provider_method_observations'] = owners['provider_method_observations'] if owners['provider_method_observations']
         trace = inputs['provider_method_observations']
@@ -246,19 +280,28 @@ module Maintenance
         'qualification_result' => { 'file' => store.path(id, '.result.json').delete_prefix(root + '/'), 'sha256' => Maintenance.file_sha(store.path(id, '.result.json')) },
         'phase_provenance' => phase_evidence, 'phase_inputs_sha256' => Maintenance.digest(phase_inputs))
       context['phase_compiler_traces'] = phase_traces unless phase_traces.empty?
+      context['phase_downloaded_artifacts'] = phase_downloads unless phase_downloads.empty?
+      publication_cache = AssessmentPublicationChecksumCache.new(root, policy_sha256: context.fetch('policy_sha256'))
       queue = AssessmentPublicationQueue.new(path: File.join(http.output, 'publication-queue.json'), binding: context,
-        max_age_seconds: publication_max_age_seconds,
-        checksum_cache: AssessmentPublicationChecksumCache.new(root, policy_sha256: context.fetch('policy_sha256')))
+        max_age_seconds: publication_max_age_seconds, checksum_cache: publication_cache)
       sdk_platform = nil
       archive_cache = AssessmentArchiveJarCache.new(root, policy_sha256: context.fetch('policy_sha256'),
         max_age_seconds: publication_max_age_seconds)
+      archive_ranges = AssessmentSelectedArchiveRanges.new(root, policy_sha256: context.fetch('policy_sha256'),
+        max_age_seconds: publication_max_age_seconds)
       java_home = java_homes['baseline'] if java_homes['baseline'] == java_homes['candidate']
+      antlr_selections = phase_inputs.transform_values { |inputs| inputs['embedded_antlr_selection'] }
       embedded_antlr = AssessmentEmbeddedAntlr.replay(File.join(root, '.maintenance', 'embedded-antlr'),
-        phase_inputs.transform_values { |inputs| inputs['embedded_antlr_selection'] },
-        java_home: java_home, max_age_seconds: publication_max_age_seconds)
+        antlr_selections, java_home: java_home, max_age_seconds: publication_max_age_seconds)
       receipts = AssessmentSecurity.collect_pair(http, phase_inputs, publication_queue: queue, archive_cache: archive_cache,
-        publication_max_age_seconds: publication_max_age_seconds, embedded_antlr: embedded_antlr) do
+        publication_max_age_seconds: publication_max_age_seconds, embedded_antlr: embedded_antlr, embedded_captures: embedded_captures,
+        relocation_context: relocation_context, embedded_publications: publication_cache.sources, archive_ranges: archive_ranges) do
         sdk_platform = AssessmentAndroidSDKPlatform.collect_pair(http, sdk_captures).merge('qualification_run_id' => id)
+        if embedded_antlr.values.any? { |proof| proof['state'] != AssessmentEmbeddedAntlr::MATCH } && AssessmentEmbeddedAntlr.collected?(antlr_captures)
+          embedded_antlr.replace(AssessmentEmbeddedAntlr.acquire(http, antlr_captures, antlr_selections,
+            java_home: java_home, max_age_seconds: publication_max_age_seconds))
+        end
+        sdk_platform
       end
       summaries = %w[baseline candidate].to_h do |phase|
         receipt = receipts.fetch(phase)
@@ -286,13 +329,23 @@ module Maintenance
           'compiler_service_artifacts' => plugin['service_artifacts'] || AssessmentServices.limits!.merge('state' => 'incomplete', 'artifacts' => [], 'gaps' => ['selected_service_artifacts_unavailable']),
           'reused_archive_publications' => receipt.dig('byte_references', 'reused_compiler_publications'),
           'retained_archive_publications' => receipt.dig('byte_references', 'retained_archive_publications'),
+          'paired_selected_archive_count' => receipt.dig('byte_references', 'paired_selected_archive_count'),
+          'verified_paired_selected_archives' => receipt.dig('byte_references', 'verified_paired_selected_archives'),
+          'non_jar_ownership' => receipt['non_jar_ownership'],
+          'embedded_class_attribution' => receipt['embedded_class_attribution']&.slice('state', 'selected', 'verified', 'gaps'),
+          'compiler_classpath_closure' => receipt['compiler_classpath_closure'],
+          'selected_archive_ownership' => receipt['selected_archive_ownership'],
+          'bootstrap_ownership' => phase_inputs.fetch(phase)['bootstrap_ownership'],
+          'live_archive_fallback_matches' => receipt.dig('byte_references', 'references').count do |row|
+            row.values_at('source', 'state') == %w[archive_jar_fallback published_artifact_bytes_match]
+          end,
           'embedded_antlr_provenance' => receipt['embedded_antlr_provenance']&.slice('state', 'reason', 'container_identity',
             'verified_classes', 'publisher_receipt_sha256', 'comparison_sha256'),
           'provider_method_observations' => AssessmentProviderTrace.summary(receipt['provider_method_observations']),
           'compiler_library_ownership' => library_summary.merge('sha256' => Maintenance.digest(libraries)))]
       end
       provenance = phase_inputs.to_h do |phase, inputs|
-        [phase, phase_provenance(inputs, summaries.fetch(phase).fetch('compiler_library_ownership'))]
+        [phase, phase_provenance(inputs, summaries.fetch(phase).fetch('compiler_library_ownership'), receipt: receipts.fetch(phase))]
       end
       gaps = provenance.values.flat_map { |inputs| inputs['gaps'] }
       gaps += summaries.values.flat_map { |summary| summary['reasons'] }

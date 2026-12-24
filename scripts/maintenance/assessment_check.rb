@@ -15,6 +15,9 @@ require_relative 'lib/assessment_simulator_test_output'
 require_relative 'lib/assessment_ios_app_link_driver'
 require_relative 'lib/assessment_ios_app_linker'
 require_relative 'lib/assessment_ios_sdk_stub'
+require_relative 'lib/assessment_embedded_classes'
+require_relative 'lib/assessment_non_jar_ownership'
+require_relative 'lib/assessment_ios_sdk_inventory'
 require_relative 'lib/assessment_provider_trace'
 require_relative 'adapters/assessment_qualification'
 require 'base64'
@@ -89,7 +92,7 @@ module Maintenance
 
     def observe_local_klibs(name)
       keys = %w[JAVA_TOOL_OPTIONS MOBI_KLIB_WORK MOBI_KLIB_CACHE MOBI_KLIB_HOME MOBI_KLIB_EVIDENCE MOBI_SWIFT_ARCHIVE_EVIDENCE
-        MOBI_NATIVE_COMPILER_JAR_EVIDENCE MOBI_NATIVE_COMPILER_JDK_EVIDENCE MOBI_SIM_TEST_STDLIB_EVIDENCE MOBI_SIM_TEST_DEVELOPER_DIR MOBI_SWIFT_EXPORTER_JAR_EVIDENCE MOBI_SWIFT_EXPORTER_JDK_EVIDENCE MOBI_JVM_IMAGE_EVIDENCE MOBI_XCODE_APP_LINKER_TRACE]
+        MOBI_NATIVE_COMPILER_JAR_EVIDENCE MOBI_NATIVE_COMPILER_JDK_EVIDENCE MOBI_NATIVE_BUNDLED_LIBRARY_EVIDENCE MOBI_SIM_TEST_STDLIB_EVIDENCE MOBI_SIM_TEST_DEVELOPER_DIR MOBI_SWIFT_EXPORTER_JAR_EVIDENCE MOBI_SWIFT_EXPORTER_JDK_EVIDENCE MOBI_JVM_IMAGE_EVIDENCE MOBI_XCODE_APP_LINKER_TRACE]
       prior = @env.slice(*keys)
       @env['MOBI_SWIFT_ARCHIVE_EVIDENCE'] = '1'
       @env['MOBI_XCODE_APP_LINKER_TRACE'] = '1'
@@ -97,14 +100,16 @@ module Maintenance
         output = File.join(@control, 'ios-klibs', name)
         native_compiler_output = File.join(@control, 'ios-native-compiler-jar', name)
         native_jdk_output = File.join(@control, 'ios-native-compiler-jdk', name)
+        bundled_output = File.join(@control, 'ios-native-bundled-libraries', name)
         exporter_output = File.join(@control, 'swift-exporter-jar', name)
         image_output = File.join(File.dirname(@resource_jar_agent), 'jvm-image-' + name)
         @exporter_jdk_root = File.join(File.dirname(@resource_jar_agent), 'swift-exporter-runtime-jdk')
         runtime_jdk_output = File.join(@exporter_jdk_root, name)
-        FileUtils.mkdir_p([output, native_compiler_output, native_jdk_output, exporter_output, image_output, runtime_jdk_output], mode: 0o700)
+        FileUtils.mkdir_p([output, native_compiler_output, native_jdk_output, bundled_output, exporter_output, image_output, runtime_jdk_output], mode: 0o700)
         @env.merge!('JAVA_TOOL_OPTIONS' => [prior['JAVA_TOOL_OPTIONS'], "-javaagent:#{@resource_jar_agent}"].compact.join(' '),
           'MOBI_KLIB_WORK' => @work, 'MOBI_KLIB_CACHE' => @cache, 'MOBI_KLIB_HOME' => @env.fetch('HOME'), 'MOBI_KLIB_EVIDENCE' => output,
           'MOBI_NATIVE_COMPILER_JAR_EVIDENCE' => native_compiler_output, 'MOBI_NATIVE_COMPILER_JDK_EVIDENCE' => native_jdk_output,
+          'MOBI_NATIVE_BUNDLED_LIBRARY_EVIDENCE' => bundled_output,
           'MOBI_SWIFT_EXPORTER_JAR_EVIDENCE' => exporter_output, 'MOBI_JVM_IMAGE_EVIDENCE' => image_output,
           'MOBI_SWIFT_EXPORTER_JDK_EVIDENCE' => runtime_jdk_output)
         if name == 'ios-test'
@@ -123,6 +128,7 @@ module Maintenance
       linker_before = AssessmentIosAppLinker.snapshot(developer)
       simulator_sdk = (@ios_simulator_sdk ||= AssessmentIosSdkStub.sdk_path(developer))
       sdk_stubs_before = AssessmentIosSdkStub.snapshots(developer, simulator_sdk)
+      sdk_inventory_before = AssessmentIosSdkInventory.snapshot(developer, simulator_sdk)
       start_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
       text = yield
       (@klib_command_windows ||= {})[name] = { 'start_ns' => start_ns, 'end_ns' => Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond) }
@@ -154,6 +160,8 @@ module Maintenance
         'selection' => AssessmentIosAppLinker.selection(text, @work, name, developer, driver_selection),
         'driver_observation_sha256' => Maintenance.digest(driver) }
       (@ios_app_linkers ||= {})[name] = linker
+      (@ios_sdk_inventories ||= {})[name] = AssessmentIosSdkInventory.observe(@work, name, developer, simulator_sdk,
+        sdk_inventory_before, archive, linker)
       stub_inputs = AssessmentIosSdkStub.dependencies(@work, name, developer, simulator_sdk, archive)
       @ios_sdk_stubs ||= {}
       AssessmentIosSdkStub::LIBRARIES.each_key do |library|
@@ -223,6 +231,7 @@ module Maintenance
       FileUtils.mkdir_p(init)
       FileUtils.cp(File.join(@work, 'scripts/maintenance/adapters/delegated_resolution.gradle'), File.join(init, 'mobi-evidence.gradle'))
       @env['MOBI_ASSESS_ANDROID_TRANSFORM'] = '1'
+      @env['MOBI_ASSESS_DELEGATED_SELECTION'] = '1'
       @resource_jar_agent = AssessmentAndroidResourceJar.prepare(@control, @env.fetch('JAVA_HOME'))
       capture = AssessmentProviderTrace.start(@control, @env.fetch('JAVA_HOME'), @assessment_host['provider_targets'])
       options = capture.delete('java_tool_options')
@@ -287,6 +296,8 @@ module Maintenance
           File.join(@control, 'ios-native-compiler-jar'), @klib_command_windows)
         classpaths[AssessmentNativeRuntimeJdk::PROOF] = AssessmentNativeRuntimeJdk.capture(
           File.join(@control, 'ios-native-compiler-jdk'), @runtime_jdk_windows)
+        classpaths[AssessmentSimulatorStdlib::BUNDLED_PROOF] = AssessmentSimulatorStdlib.capture_bundled(
+          File.join(@control, 'ios-native-bundled-libraries'), @klib_command_windows)
         classpaths[AssessmentJvmSystemImage::EXPORTER_PROOF] = AssessmentJvmSystemImage.capture(@resource_jar_agent, java, @exporter_image_windows,
           modules: [AssessmentJvmSystemImage::EXPORTER_MODULE], commands: AssessmentJvmSystemImage::EXPORTER_COMMANDS)
       end
@@ -299,6 +310,7 @@ module Maintenance
         classpaths[AssessmentIosAppLinkDriver::PROOF] = @ios_app_link_drivers
         classpaths[AssessmentIosAppLinker::PROOF] = @ios_app_linkers
         classpaths.merge!(@ios_sdk_stubs)
+        classpaths[AssessmentIosSdkInventory::PROOF] = @ios_sdk_inventories
         complete_archive_links = @swift_archive_links.keys.sort == AssessmentLocalKlibs::COMMANDS.sort &&
           @swift_archive_links.values.all? { |row| row['state'] == 'app_linked_archive_bytes_matched' && row['kotlin'] == versions.first }
         unless complete_archive_links
@@ -320,7 +332,8 @@ module Maintenance
         'invocations' => classpaths.fetch('invocations'), 'compiler_classpaths' => classpaths, 'compiler_traces_sha256' => Maintenance.digest(traces),
         'swift_exporter_local_jar' => AssessmentSwiftExporterLocalJar.capture(File.join(@control, 'swift-exporter-jar'), @swift_exporter_jar_windows),
         'selected_plugin_artifacts' => plugins,
-        'delegated_graphs' => delegated, 'complete_target_graph' => false }
+        'delegated_graphs' => delegated, 'complete_target_graph' => BuildInputs.delegated_complete?(delegated) }
+      owners['local_android_archive_outputs'] = AssessmentNonJarOwnership.capture_local(@work, traces, owners)
       if @native
         owners[AssessmentSwiftExporterRuntimeJdk::PROOF] = AssessmentSwiftExporterRuntimeJdk.capture(@exporter_jdk_root, @runtime_jdk_windows)
       end
@@ -385,6 +398,17 @@ module Maintenance
           inspection['source_bindings'] == priority.fetch('source_bindings', {})
         data['owner_inputs'] = owners
         data['selected_artifact_bindings'] = AssessmentOwnership.derive(data)
+        if owners['state'] == 'collected' && data['selected_artifact_bindings']['scopes'].any?
+          explicit = owners.fetch('compiler_classpaths').fetch('inputs').values
+          selections = AssessmentEmbeddedClasses.selection(data.fetch('archives'), data.fetch('selected_artifact_bindings'), explicit)
+          capture = AssessmentEmbeddedClasses.capture({ 'cache' => @cache, 'home' => @env.fetch('HOME') }, selections,
+            controls: @control, toolchain: @version)
+          write_evidence('embedded-classes', capture)
+        end
+        antlr = AssessmentEmbeddedAntlr.selection(data, data.fetch('selected_artifact_bindings'))
+        if antlr
+          write_evidence('embedded-antlr-inputs', AssessmentEmbeddedAntlr.capture(@cache, @control, JSON.parse(File.read(fingerprints)), antlr))
+        end
         locks = @manifest.keys.grep(%r{(?:^|/)Package\.resolved\z}).to_h do |path|
           body = File.read(File.join(@work, path))
           parsed = JSON.parse(body)

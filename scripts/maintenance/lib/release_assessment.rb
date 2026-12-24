@@ -13,6 +13,7 @@ require_relative 'assessment_kotlin_build_channels'
 require_relative 'assessment_toolchain_publications'
 require_relative 'assessment_android_sdk_platform'
 require_relative 'assessment_compiler_libraries'
+require_relative 'assessment_embedded_packaging'
 require_relative '../adapters/kotlin_watch'
 require 'cgi'
 require 'rubygems/version'
@@ -82,7 +83,10 @@ module Maintenance
     end
 
     def jetbrains_redirect(url, headers)
-      if @request_limit <= AssessmentToolchainDelivery::MAX_BYTES && AssessmentToolchainDelivery.redirect_path(url)
+      if url == AssessmentEmbeddedPackaging::JETBRAINS_REGISTRY && @request_limit <= AssessmentEmbeddedPackaging::MAX_BODY
+        AssessmentJetBrainsDelivery.signed_target(AssessmentEmbeddedPackaging::JETBRAINS_DELIVERY_PATH, headers,
+          failure: 'embedded_publisher_redirect_scope')
+      elsif @request_limit <= AssessmentToolchainDelivery::MAX_BYTES && AssessmentToolchainDelivery.redirect_path(url)
         AssessmentToolchainDelivery.redirect_target(url, headers)
       elsif (limit = AssessmentKotlinBuildChannels.redirect_bytes(url)) && @request_limit <= limit
         AssessmentKotlinBuildChannels.redirect_target(url, headers)
@@ -215,9 +219,24 @@ module Maintenance
         'retry_after' => uri && @backoff[uri.host]&.iso8601 }
     end
 
-    # A range has its own receipt and never enters the whole-response cache.
     def compiler_jar_range(url, offset, length, etag: nil)
       total = AssessmentCompilerLibraries.compiler_jar_range_size(url)
+      read_jar_range(url, total, offset, length, etag: etag)
+    end
+
+    def selected_jar_range(component, total, offset, length, etag: nil)
+      # Reconstruct the primary publication URL under the configured registry.
+      # Callers must bind the total to the exact archive selected in both phases.
+      url = AssessmentSecurity.archive_jar_url(component)
+      unless total.is_a?(Integer) && total.between?(MAX_BYTES + 1, AssessmentPublicationQueue::LIMITS.fetch('bytes'))
+        raise Failure, 'selected_jar_range_size_invalid'
+      end
+
+      read_jar_range(url, total, offset, length, etag: etag)
+    end
+
+    # A range has its own receipt and never enters the whole-response cache.
+    def read_jar_range(url, total, offset, length, etag:)
       strong_etag = /\A"[\x21\x23-\x7e]{1,128}"\z/
       unless total && offset.is_a?(Integer) && length.is_a?(Integer) && length.between?(1, MAX_BYTES) &&
           offset.between?(0, total - length) && (offset.zero? ? etag.nil? : etag.is_a?(String) && etag.match?(strong_etag))
@@ -263,6 +282,8 @@ module Maintenance
     ensure
       @request_limit = nil
     end
+
+    private :read_jar_range
 
     def require_capacity!(requests:, bytes:, seconds: 0)
       raise Failure, 'provider_request_budget' if @requests + requests > @max_requests
