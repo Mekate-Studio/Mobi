@@ -170,7 +170,8 @@ module Maintenance
             'baseline_commit' => interval['baseline_commit'], 'candidate_commit' => interval['candidate_commit'], 'gaps' => catalog_gaps + interval['gaps'] + authorities['gaps'], 'authorities' => authorities.reject { |key, _| %w[primary_document supporting_sample].include?(key) } }
           row['stages']['upstream']['publication_coverage'] = publication_coverage if publication_coverage
           row['stages']['impact'] = AssessmentImpact.analyze(@root, source, name, interval)
-          row['stages']['constraints'] = AssessmentConstraints.evaluate(@root, name, pins[name], release['version'])
+          row['stages']['constraints'] = { 'state' => 'complete', 'source' => 'maintenance-policy.json',
+            'sha256' => report.fetch('policy_sha256'), 'gaps' => [] }
           begin
             edits = AssessmentPatch.prepare(source, name, pins[name], release, interval, http: http)
             row['patch_sha256'] = Maintenance.digest(edits)

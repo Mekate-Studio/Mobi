@@ -2034,6 +2034,11 @@ module ReleaseAssessmentTest
       File.write(File.join(root, '.gitignore'), ".maintenance/\nevidence/\n")
       File.write(File.join(root, 'kotlin'), "kotlin_cli_version=0.14.1\n")
       File.write(File.join(root, 'maintenance-policy.json'), JSON.generate('automatic_adoption' => false, 'minimum_release_age_days' => 7, 'release_evidence_max_age_hours' => 24))
+      # The discovery bot's historical limit excludes both fixture versions.
+      # The repo-owned decision must still use its own assessment policy.
+      File.write(File.join(root, 'renovate.json'), JSON.generate('packageRules' => [
+        { 'matchDatasources' => ['maven'], 'matchPackageNames' => ['dev.zacsweers.metro:runtime'], 'allowedVersions' => '<=1.4.5' }
+      ]))
       File.write(File.join(root, 'maintenance-interop-workarounds.json'), JSON.generate('entries' => []))
       Dir.mkdir(File.join(root, 'shared-core'))
       File.write(File.join(root, 'shared-core/module.yaml'), "dependencies:\n  - dev.zacsweers.metro:runtime:1.5.0\n  - org.jetbrains.kotlin:swift-export-embeddable:2.5.0-RC\n")
@@ -2100,6 +2105,8 @@ module ReleaseAssessmentTest
       result = runner.run
       row = result['assessments'].find { |r| r['component'] == 'metro' }
       assert(called == 1 && row['decision']['recommendation'] == 'adopt')
+      assert(row['stages']['constraints'] == { 'state' => 'complete', 'source' => 'maintenance-policy.json',
+        'sha256' => result['policy_sha256'], 'gaps' => [] })
       assert(row['stages']['impact']['actual_source_matches'].any? { |r| r['path'] == 'shared-core/FeedApi.kt' })
       assert(!result['assessment_prerequisite_complete'] && !result['adoption_authorized'] && !result['pr_creation_authorized'])
       assert(File.file?(File.join(runner.output, row.fetch('patch_file'))) && File.file?(File.join(runner.output, 'summary.md')))
@@ -3466,20 +3473,6 @@ module ReleaseAssessmentTest
       FileUtils.remove_entry(File.join(step, 'android-resource-jar'))
       File.symlink(work, File.join(step, 'android-resource-jar'))
       assert(Maintenance::AssessmentBundle.export(root, output, qualification)['state'] == 'incomplete')
-    end
-  end
-
-  test('dependency ceilings expose an existing baseline inconsistency without widening policy') do
-    Dir.mktmpdir do |root|
-      path = File.join(root, 'renovate.json')
-      File.write(path, JSON.generate('packageRules' => [{ 'matchDatasources' => ['maven'], 'matchPackageNames' => ['/^dev\\.zacsweers\\.metro:/'], 'allowedVersions' => '<=1.4.5' }]))
-      before = File.binread(path)
-      result = Maintenance::AssessmentConstraints.evaluate(root, 'metro', '1.5.0', '1.6.0')
-      assert(result['state'] == 'complete' && result['decisions_required'] == ['adopted_tuple_already_exceeds_ceiling'])
-      value = stages; value['constraints'] = result
-      decision = Maintenance::AssessmentDecision.evaluate(value, age_eligible: true, source_verified: true)
-      assert(decision['recommendation'] == 'defer' && decision['reason'] == 'dependency_ceiling_decision_required')
-      assert(File.binread(path) == before && !result['policy_changed'])
     end
   end
 

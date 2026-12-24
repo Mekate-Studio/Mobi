@@ -873,61 +873,6 @@ module Maintenance
     end
   end
 
-  module AssessmentConstraints
-    module_function
-
-    def evaluate(root, name, baseline, candidate)
-      names, datasource = case name
-                          when 'metro' then [%w[dev.zacsweers.metro:runtime dev.zacsweers.metro:compiler], 'maven']
-                          when 'kotlin' then [['org.jetbrains.kotlin:swift-export-embeddable'], 'maven']
-                          when 'toolchain' then [['JetBrains/kotlin-toolchain'], 'github-releases']
-                          else
-                            identity = ReleaseWatch::SWIFT_PACKAGES[name]
-                            [[identity && 'pointfreeco/' + identity].compact, 'git-tags']
-                          end
-      path = File.join(root, 'renovate.json')
-      return { 'state' => 'complete', 'constraints' => [], 'decisions_required' => [], 'gaps' => [] } unless File.file?(path)
-      config = JSON.parse(File.read(path))
-      rows = []; gaps = []
-      config.fetch('packageRules', []).each do |rule|
-        next unless rule['allowedVersions']
-        next if rule['matchDatasources'] && !rule['matchDatasources'].include?(datasource)
-        matched = names.any? do |package|
-          rule.fetch('matchPackageNames', []).any? do |pattern|
-            pattern.start_with?('/') && pattern.end_with?('/') ? Regexp.new(pattern[1...-1]).match?(package) : pattern == package
-          end
-        end
-        next unless matched
-        if (rule.keys - %w[description matchDatasources matchPackageNames allowedVersions]).any?
-          gaps << 'conditional_renovate_ceiling_unsupported'; next
-        end
-        bound = rule['allowedVersions'].match(/\A(<=|>=|<|>|=)?(\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?)\z/)
-        unless bound
-          gaps << 'renovate_ceiling_syntax_unsupported'; next
-        end
-        allowed = lambda do |version|
-          comparison = Gem::Version.new(version.downcase) <=> Gem::Version.new(bound[2].downcase)
-          case bound[1] || '='
-          when '<=' then comparison <= 0
-          when '>=' then comparison >= 0
-          when '<' then comparison < 0
-          when '>' then comparison > 0
-          else comparison == 0
-          end
-        end
-        rows << { 'ceiling' => rule['allowedVersions'], 'baseline_allowed' => allowed.call(baseline), 'candidate_allowed' => allowed.call(candidate) }
-      end
-      decisions = rows.filter_map do |row|
-        next if row['candidate_allowed']
-        row['baseline_allowed'] ? 'candidate_exceeds_reviewed_ceiling' : 'adopted_tuple_already_exceeds_ceiling'
-      end
-      { 'state' => gaps.empty? ? 'complete' : 'incomplete', 'constraints' => rows, 'decisions_required' => decisions.uniq, 'gaps' => gaps.uniq,
-        'source' => 'renovate.json', 'sha256' => Maintenance.file_sha(path), 'policy_changed' => false }
-    rescue RegexpError, KeyError, TypeError, ArgumentError, JSON::ParserError
-      { 'state' => 'incomplete', 'gaps' => ['malformed_dependency_constraints'], 'policy_changed' => false }
-    end
-  end
-
   module AssessmentDecision
     REQUIRED = %w[upstream impact constraints qualification security cleanup evidence].freeze
     module_function
@@ -952,9 +897,6 @@ module Maintenance
         slices << { 'action' => 'establish_missing_selected_input_provenance_and_provider_coverage',
           'code' => ['scripts/maintenance/assessment_provenance.py', 'scripts/maintenance/lib/build_inputs.rb', 'scripts/maintenance/lib/assessment_security.rb'], 'gaps' => stages['security']['gaps'] }
       end
-      unless Array(stages.dig('constraints', 'decisions_required')).empty?
-        slices << { 'action' => 'resolve_recorded_dependency_ceiling_inconsistency', 'code' => ['renovate.json'], 'decisions' => stages['constraints']['decisions_required'], 'policy_change_authorized' => false }
-      end
       slices
     end
 
@@ -972,8 +914,6 @@ module Maintenance
         recommendation = 'defer'; reason = 'release_age_blocked'
       elsif channel != 'stable'
         recommendation = 'defer'; reason = 'prerelease_adoption_requires_decision'
-      elsif Array(stages.dig('constraints', 'decisions_required')).any?
-        recommendation = 'defer'; reason = 'dependency_ceiling_decision_required'
       elsif stages.dig('security', 'blocking_findings') != []
         recommendation = 'defer'; reason = 'security_decision_required'
       else

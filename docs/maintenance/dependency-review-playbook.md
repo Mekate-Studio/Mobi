@@ -28,6 +28,11 @@ signing/delivery and workaround retirement remain explicit human decisions.
 
 ## Local assessment, approval, then one adoption PR
 
+The repo-owned assessment and adoption workflow supersedes Renovate as the
+source of update decisions. Use `maintenance-policy.json` for the release
+evidence and approval rules. Renovate candidates and ceilings are outside
+this workflow, and the pinned extractor can still produce its inventory.
+
 Complete the whole assessment locally in owned isolated copies before proposing
 adoption. Produce one exact source/patch-bound packet covering official interval
 changes, actual-code and graph applicability, security provenance/freshness,

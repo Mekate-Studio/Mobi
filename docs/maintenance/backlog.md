@@ -279,8 +279,9 @@ hosted Android and shared tests.
    in small actual-code slices, with important design choices reviewed.
 7. Keep physical-device/exact-OS-floor, recreation/process restoration and
    credentialed-delivery acceptance separate from development CI evidence.
-8. Decide disposition of superseded pilot drafts #37/#38 and open Renovate
-   PRs #31/#32/#33. Their new-release assessments remain gated by item 2.
+8. Decide disposition of superseded pilot drafts #37/#38. Renovate PRs
+   #31/#32/#33 sit outside the repo-owned assessment and adoption workflow.
+   The automated-assessment prerequisite still applies to their dependencies.
 
 Dependency adoption, age/risk exceptions, merges, signing/delivery and workaround
 retirement remain explicit human decisions. This backlog authorizes none of them.

@@ -272,9 +272,11 @@ families are outside this bounded provider scope.
 
 One age-eligible candidate is fully attempted per run, with provider rotation
 recorded in the existing history snapshot. Other versions remain age-blocked,
-incomplete or budget-deferred. Candidate preparation changes only owned copies;
-it never relaxes reviewed exporter/output guards or Renovate ceilings. Existing
-baseline inconsistencies are distinguished from newly exceeded ceilings.
+incomplete or budget-deferred. Candidate preparation changes only owned copies
+and preserves reviewed exporter and output guards. The constraints stage binds
+the repository's maintenance policy. Renovate ceilings are outside the
+assessment and adoption decision. Release age, qualification, advisory review
+and exact-packet human approval govern adoption.
 
 Kotlin preparation treats compiler and exporter as one tuple. It reads the exact
 `project.yaml` module list, requires captured module-file coverage and an explicit
