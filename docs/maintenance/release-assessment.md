@@ -35,6 +35,20 @@ tools and the same reviewed native Java build as Mobile CI. Select `JAVA_HOME`
 explicitly; a Homebrew alias is not an identity check. Set `ANDROID_HOME` to
 the installed SDK. An explicitly selected supported Maven endpoint is retained
 in the host receipt; there is no automatic endpoint fallback.
+The repo's Android entry points stage a checksum- and size-verified Gradle
+9.8.1 archive in Toolchain 0.14.1's download cache. Toolchain still owns
+extraction, generated projects and AGP execution. A local assessment can
+provide a retained publisher ZIP via `MOBI_GRADLE_DISTRIBUTION_ARCHIVE`; each
+phase verifies it and stages it in its own cache.
+
+Android launches require a Gradle user home owned by the runner account with
+mode `0700` before Toolchain starts Gradle. The launcher secures the
+checkout-managed home and requires those permissions on a custom home.
+Hosted mobile caches store the Gradle `caches` subtree under a fresh
+namespace. The Android job rejects any existing `daemon` directory at startup.
+For a persistent local Gradle home, follow Gradle's registry recovery guidance
+after known abnormal daemon termination.
+[Gradle registry recovery](https://github.com/gradle/gradle/security/advisories/GHSA-pcp8-98xm-c6pr).
 Credentialled or query-bearing Maven endpoint overrides are refused before a
 host receipt is written. Optional
 `MOBI_WATCH_GITHUB_TOKEN` is used only for public GitHub API requests, through
@@ -528,7 +542,7 @@ Interpretation caps are 32 MiB of input/output text, 4,096 delegated scopes,
 8,192 artifact references, 768 archives, 512 plugins and 2,048 invocations.
 Overflow credits no partial bindings and makes no additional provider requests.
 The complete selected classpath flag remains false. The private observer supports
-the delegated Gradle 9.8.0 and AGP 9.3.1 combination. The assessment validates
+the delegated Gradle 9.8.0 and 9.8.1 combinations with AGP 9.3.1. The assessment validates
 effective Jetifier option coverage and planned, identity and action events with
 the same reader as the compatibility report. A bounded disabled result covers
 the captured Android Debug builds. Artifact-transform input and output bytes,
@@ -776,7 +790,7 @@ reservation. The [paired MapLibre evidence](evidence/2026-12-16-maplibre-aar.md)
 records the match.
 
 The delegated Android Debug build also observes the exact MapLibre AAR input to
-AGP's `ExtractAarTransform` on Gradle 9.8.0. The transform identity binds the
+AGP's `ExtractAarTransform` on Gradle 9.8.0 and 9.8.1. The transform identity binds the
 input to its immutable workspace. The producer checks Gradle's output record,
 joins the exact JNI directory declared by the app native merge, and compares
 the ARM64 library's SHA-256 and length before and after the task. The AAR member

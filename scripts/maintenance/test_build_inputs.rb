@@ -222,12 +222,12 @@ module BuildInputsTest
     base['configurations'][0]['state'] = 'incomplete'
     reject { Maintenance::BundledInputs.match([{ 'data' => base }], [{ 'data' => candidate }]) }
   end
-  def self.maplibre_transform_packet
+  def self.maplibre_transform_packet(gradle = '9.8.1')
     transform = Maintenance::AssessmentAndroidTransform
     workspace = 'a' * 32
     artifact = { 'kind' => 'file', 'sha256' => 'b' * 64, 'bytes' => 80 }
     library = { 'kind' => 'file', 'sha256' => 'c' * 64, 'bytes' => 40 }
-    data = delegated.merge('gradle' => '9.8.0')
+    data = delegated.merge('gradle' => gradle)
     graph = data['configurations'].find { |item| item['configuration'] == 'debugRuntimeClasspath' }
     graph['project'] = ':android-app'
     graph['artifacts'] = [{ 'component' => { 'kind' => 'opaque', 'id' => 'e' * 64 }, 'name' => "#{transform::ARTIFACT}.aar",
@@ -235,7 +235,7 @@ module BuildInputsTest
     data['maplibre_native_transform'] = { 'state' => 'observed', 'action' => transform::ACTION, 'task' => transform::TASK,
       'workspace' => workspace, 'input' => { 'path' => transform::INPUT, 'identity' => artifact },
       'member' => { 'path' => transform::MEMBER, 'identity' => library },
-      'output' => { 'path' => "{gradle-home}/caches/9.8.0/transforms/#{workspace}/transformed/#{transform::ARTIFACT}/#{transform::MEMBER}",
+      'output' => { 'path' => "{gradle-home}/caches/#{gradle}/transforms/#{workspace}/transformed/#{transform::ARTIFACT}/#{transform::MEMBER}",
         'before' => library.dup, 'after' => library.dup },
       'merged' => { 'path' => transform::MERGED, 'identity' => library.dup },
       'result_identity' => { 'kind' => 'file', 'sha256' => Digest::SHA256.hexdigest(transform::MARKER), 'bytes' => transform::MARKER.bytesize } }
@@ -249,6 +249,10 @@ module BuildInputsTest
     assert(result['state'] == 'selected_transform_member_matches' && result['source_raw_sha256'] == packet['raw_sha256'])
     assert(result['receipt_sha256'] == Maintenance.digest(packet.dig('data', 'maplibre_native_transform')))
     assert(transform.derive([packet, packet])['state'] == 'incomplete')
+    assert(transform.derive([maplibre_transform_packet('9.8.0')])['state'] == 'selected_transform_member_matches')
+    assert(transform.derive([maplibre_transform_packet('9.8.2')])['state'] == 'incomplete')
+    packet['data']['gradle'] = '9.8.0'
+    assert(transform.derive([packet])['reason'] == 'transform_receipt_unbound')
   end
 
   test('changed bytes, wrong workspace or result and unselected AARs refuse transform credit') do

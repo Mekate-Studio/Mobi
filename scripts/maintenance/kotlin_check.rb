@@ -122,7 +122,7 @@ module Maintenance
       state.merge!('developer_dir' => @host.fetch('developer_dir'), 'java_home' => @host.fetch('java_home'))
       @native.save(state)
       @report['setup_stage'] = 'gradle_configuration'
-      FileUtils.mkdir_p(@env['GRADLE_USER_HOME'])
+      FileUtils.mkdir_p(@env['GRADLE_USER_HOME'], mode: 0o700)
       File.write(File.join(@env['GRADLE_USER_HOME'], 'gradle.properties'), "org.gradle.daemon=false\norg.gradle.daemon.idletimeout=1000\nkotlin.compiler.execution.strategy=in-process\norg.gradle.jvmargs=-Xmx4g #{@native.tag}\n")
       @report['setup_stage'] = 'android_sdk_inventory'
       sdk_files = Dir.glob(File.join(target, '**', '{package.xml,source.properties}')).sort.to_h { |file| [file.delete_prefix(target + '/'), Maintenance.file_sha(file)] }

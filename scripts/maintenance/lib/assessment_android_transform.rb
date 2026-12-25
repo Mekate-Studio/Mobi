@@ -14,6 +14,7 @@ module Maintenance
     MARKER = "o/#{ARTIFACT}\n"
     MAX_MEMBER_BYTES = 16 * 1024 * 1024
     GAP = 'maplibre_android_transform_bytes_unproven'
+    GRADLE_VERSIONS = %w[9.8.0 9.8.1].freeze
     PRODUCER_REASONS = %w[exact_transform_input_unavailable native_merge_execution_unproven
       native_merge_task_unobserved selected_transform_workspace_unbound transform_input_or_member_bytes_differ
       selected_transform_bytes_unavailable].freeze
@@ -32,14 +33,15 @@ module Maintenance
         return result.merge('reason' => row['reason'])
       end
 
-      raise Failure, 'Unsupported native transform producer' unless data.values_at('gradle', 'build_outcome') == %w[9.8.0 passed] &&
+      gradle = data.fetch('gradle')
+      raise Failure, 'Unsupported native transform producer' unless GRADLE_VERSIONS.include?(gradle) && data['build_outcome'] == 'passed' &&
         packet['raw_sha256'].to_s.match?(/\A[0-9a-f]{64}\z/) && row.values_at('state', 'action', 'task') == ['observed', ACTION, TASK]
 
       workspace = row.fetch('workspace')
       input, member, output, merged = row.values_at('input', 'member', 'output', 'merged')
       raise Failure, 'Unbound native transform paths' unless workspace.to_s.match?(/\A[0-9a-f]{32}\z/) &&
         input['path'] == INPUT && member['path'] == MEMBER && merged['path'] == MERGED &&
-        output['path'] == "{gradle-home}/caches/9.8.0/transforms/#{workspace}/transformed/#{ARTIFACT}/#{MEMBER}"
+        output['path'] == "{gradle-home}/caches/#{gradle}/transforms/#{workspace}/transformed/#{ARTIFACT}/#{MEMBER}"
 
       input_identity = input.fetch('identity')
       member_identity = member.fetch('identity')

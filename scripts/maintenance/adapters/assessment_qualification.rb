@@ -74,6 +74,11 @@ module Maintenance
       raise Failure, 'qualification_requires_xcode' unless status.success?
       host = { 'schema' => 1, 'ruby' => File.realpath(RbConfig.ruby), 'profile' => 'mobile', 'target_policy' => 'apple-silicon',
         'java_home' => File.realpath(java), 'android_sdk' => File.realpath(sdk), 'developer_dir' => File.realpath(developer.strip), 'macro_validation' => 'NO', 'maven_central_url' => self.class.maven_endpoint(ENV['KOTLIN_DEFAULT_MAVEN_CENTRAL_URL']) }
+      if (archive = ENV['MOBI_GRADLE_DISTRIBUTION_ARCHIVE'])
+        raise Failure, 'qualification_requires_regular_gradle_archive_seed' unless File.file?(archive) && !File.symlink?(archive)
+
+        host['delegated_gradle_archive_seed'] = File.realpath(archive)
+      end
       quality = host['ruby'].match(%r{\A(.+/\.quality)/[^/]+/[0-9a-f]{64}/ruby/bin/ruby\z})
       host['quality_store'] = quality[1] if quality
       if provider_targets

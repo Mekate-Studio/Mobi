@@ -4,6 +4,7 @@ require 'fileutils'
 require 'open3'
 require 'tmpdir'
 require 'yaml'
+require_relative 'delegated_kotlin'
 
 module ColdCacheTest
   ROOT = File.expand_path('../..', __dir__)
@@ -49,6 +50,72 @@ module ColdCacheTest
       assert(output.include?('CACHES:' + File.join(project, path)), "Cache escaped the cold workspace: #{output}")
     end
     assert(!File.exist?(inherited), 'Cold mode wrote an inherited cache')
+  end
+  %w[mobile-ci nightly-mobile-candidate].each do |name|
+    workflow = YAML.safe_load(File.read(File.join(ROOT, ".github/workflows/#{name}.yml")))
+    gradle_caches = workflow.fetch('jobs').values.flat_map { |job| job.fetch('steps', []) }.map do |step|
+      next unless step.fetch('uses', '').start_with?('actions/cache')
+
+      settings = step.fetch('with')
+      settings if settings.fetch('path').include?('.gradle-user-home')
+    end.compact
+    assert(gradle_caches.size == 4, "Expected four mobile caches in #{name}")
+    gradle_caches.each do |settings|
+      paths = settings.fetch('path').lines.map(&:strip).grep(/\.gradle-user-home/)
+      assert(paths == ['.gradle-user-home/caches'], "Gradle cache can contain daemon state in #{name}")
+      keys = [settings.fetch('key'), *settings.fetch('restore-keys').lines.map(&:strip)]
+      assert(keys.all? { |key| key.start_with?('gradle-files-v1-') }, "Old Gradle cache namespace allowed in #{name}")
+    end
+  end
+  with_project do |project, env|
+    home = File.join(project, '.gradle-user-home')
+    assert(DelegatedKotlin.prepare_gradle_home(project, nil) == File.realpath(home), 'Wrong default Gradle home')
+    assert((File.stat(home).mode & 0o7777) == 0o700, 'New Gradle home is accessible to other users')
+    FileUtils.chmod(0o755, home)
+    DelegatedKotlin.prepare_gradle_home(project, home)
+    assert((File.stat(home).mode & 0o7777) == 0o700, 'Restored Gradle home stayed accessible to other users')
+
+    other = File.join(env.fetch('HOME'), 'other')
+    FileUtils.mkdir(other, mode: 0o755)
+    symlink = File.join(project, 'symlink')
+    File.symlink(other, symlink)
+    begin
+      DelegatedKotlin.prepare_gradle_home(project, symlink)
+      raise 'Symlink Gradle home was accepted'
+    rescue Errno::ELOOP
+      assert((File.stat(other).mode & 0o7777) == 0o755, 'Symlink target permissions changed')
+    end
+    begin
+      DelegatedKotlin.prepare_gradle_home(project, other)
+      raise 'Public custom Gradle home was accepted'
+    rescue RuntimeError => error
+      assert(error.message.include?('mode 0700'), error.message)
+      assert((File.stat(other).mode & 0o7777) == 0o755, 'External directory permissions changed')
+    end
+    FileUtils.chmod(0o700, other)
+    assert(DelegatedKotlin.prepare_gradle_home(project, other) == File.realpath(other), 'Private custom Gradle home was refused')
+  end
+  with_project do |project, env|
+    home = File.join(project, '.gradle-user-home')
+    cache = File.join(home, 'caches')
+    FileUtils.mkdir_p(cache)
+    settings = env.merge('GRADLE_USER_HOME' => home, 'GITHUB_ACTIONS' => 'true')
+    script = 'source "$1"; ci_guard_hosted_gradle_home'
+    args = ['/bin/bash', '-c', script, '_', File.join(project, 'scripts/ci/lib/android.sh')]
+    output, status = Open3.capture2e(settings, *args, unsetenv_others: true)
+    assert(status.success?, "Hosted guard refused caches: #{output}")
+    registry = File.join(home, 'daemon/9.8.1/registry.bin')
+    FileUtils.mkdir_p(File.dirname(registry))
+    File.write(registry, 'keep this registry')
+    output, status = Open3.capture2e(settings, *args, unsetenv_others: true)
+    assert(!status.success? && output.include?('pre-existing Gradle daemon state'), "Hosted guard accepted a restored registry: #{output}")
+    FileUtils.mv(File.join(home, 'daemon'), File.join(home, 'kept'))
+    File.symlink('missing', File.join(home, 'daemon'))
+    output, status = Open3.capture2e(settings, *args, unsetenv_others: true)
+    assert(!status.success?, "Hosted guard accepted a dangling daemon symlink: #{output}")
+    output, status = Open3.capture2e(settings.merge('GITHUB_ACTIONS' => 'false'), *args, unsetenv_others: true)
+    assert(status.success?, "Local guard rejected an existing daemon path: #{output}")
+    assert(File.read(File.join(home, 'kept/9.8.1/registry.bin')) == 'keep this registry', 'Daemon state was modified')
   end
   %w[run_xcodebuild_with_logs.sh run_xcode_tests_with_logs.sh].each do |wrapper|
     with_project do |project, env|
