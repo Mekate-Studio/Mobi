@@ -24,6 +24,10 @@ module AndroidAabTest
       %w[build_android_aab.sh run_kotlin_with_logs.sh print_recent_logs.sh].each do |script|
         FileUtils.cp(File.join(ROOT, 'scripts/ci', script), File.join(project, 'scripts/ci', script))
       end
+      # The packaging contracts stub the Toolchain launch boundary.
+      File.write(File.join(project, 'scripts/ci/delegated_kotlin.rb'), <<~RUBY)
+        exec './kotlin', *ARGV
+      RUBY
       File.write(File.join(project, 'kotlin'), <<~'SH')
         #!/usr/bin/env bash
         set -eu

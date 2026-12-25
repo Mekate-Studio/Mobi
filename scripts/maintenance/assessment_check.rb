@@ -30,6 +30,7 @@ module Maintenance
       @assessment_host = host
       @env['JAVA_HOME'] = host.fetch('java_home')
       @env['KOTLIN_DEFAULT_MAVEN_CENTRAL_URL'] = host['maven_central_url'] if host['maven_central_url']
+      @env['MOBI_GRADLE_DISTRIBUTION_ARCHIVE'] = host['delegated_gradle_archive_seed'] if host['delegated_gradle_archive_seed']
     end
 
     def self.prepare_index(work, paths, control)

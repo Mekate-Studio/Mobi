@@ -252,7 +252,7 @@ while true; do
   echo "Running Kotlin Toolchain attempt ${attempt}/${max_attempts}: ./kotlin $*"
 
   set +e
-  ./kotlin "$@" 2>&1 | tee "${attempt_log}"
+  /usr/bin/ruby "${project_root}/scripts/ci/delegated_kotlin.rb" "$@" 2>&1 | tee "${attempt_log}"
   status=${PIPESTATUS[0]}
   set -e
 

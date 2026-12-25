@@ -8,6 +8,6 @@ dependencies:
 
 settings:
   kotlin:
-    version: 2.5.0-RC
+    version: 2.5.0
     optIns:
       - kotlinx.cinterop.ExperimentalForeignApi

@@ -25,12 +25,12 @@ module JetifierConditionsTest
     r = Maintenance::JetifierConditions.read([packet])
     assert(r['state'] == 'bounded_disabled' && r['advisory_state'] == 'review_required' && !r['mitigation_verified'] && !r['adoption_authorized'])
   end
-  test('Gradle 9.8 evidence requires full project scope and consistent transform counts') do
+  test('Gradle 9.8.1 evidence requires full project scope and consistent transform counts') do
     p = packet
-    p['data']['gradle'] = '9.8.0'
+    p['data']['gradle'] = '9.8.1'
     conditions = p['data']['jetifier_conditions']
     transforms = conditions['transforms']
-    transforms.merge!('gradle' => '9.8.0', 'identified_count' => 3, 'action_count' => 2)
+    transforms.merge!('gradle' => '9.8.1', 'identified_count' => 3, 'action_count' => 2)
     result = Maintenance::JetifierConditions.read([p])
     assert(result['state'] == 'bounded_disabled' && !result['mitigation_verified'])
     assert(Maintenance::AssessmentSecurity.measured_android_conditions?([p]))
@@ -41,7 +41,7 @@ module JetifierConditionsTest
     conditions['projects'].clear
     assert(!Maintenance::AssessmentSecurity.measured_android_conditions?([p]))
 
-    transforms['gradle'] = p['data']['gradle'] = '9.8.1'
+    transforms['gradle'] = p['data']['gradle'] = '9.8.2'
     reject { Maintenance::JetifierConditions.read([p]) }
     assert(!Maintenance::AssessmentSecurity.measured_android_conditions?([p]))
   end

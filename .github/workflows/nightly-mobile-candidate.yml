@@ -29,10 +29,10 @@ jobs:
           path: |
             .kotlin-cache
             .kotlin-user-home/Library/Caches/JetBrains/Kotlin/.m2.cache
-            .gradle-user-home
-          key: ${{ runner.os }}-${{ runner.arch }}-nightly-host-tests-${{ hashFiles('project.yaml', 'kotlin', 'Gemfile.lock', '.ruby-version', '**/module.yaml', 'scripts/ci/**') }}
+            .gradle-user-home/caches
+          key: gradle-files-v1-${{ runner.os }}-${{ runner.arch }}-nightly-host-tests-${{ hashFiles('project.yaml', 'kotlin', 'Gemfile.lock', '.ruby-version', '**/module.yaml', 'scripts/ci/**') }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-nightly-host-tests-
+            gradle-files-v1-${{ runner.os }}-${{ runner.arch }}-nightly-host-tests-
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -68,10 +68,10 @@ jobs:
           path: |
             .kotlin-cache
             .kotlin-user-home/Library/Caches/JetBrains/Kotlin/.m2.cache
-            .gradle-user-home
-          key: ${{ runner.os }}-${{ runner.arch }}-nightly-ios-tests-${{ hashFiles('project.yaml', 'kotlin', 'Gemfile.lock', '.ruby-version', '**/module.yaml', 'ios-app/**', 'shared-*/**', 'scripts/ci/**') }}
+            .gradle-user-home/caches
+          key: gradle-files-v1-${{ runner.os }}-${{ runner.arch }}-nightly-ios-tests-${{ hashFiles('project.yaml', 'kotlin', 'Gemfile.lock', '.ruby-version', '**/module.yaml', 'ios-app/**', 'shared-*/**', 'scripts/ci/**') }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-nightly-ios-tests-
+            gradle-files-v1-${{ runner.os }}-${{ runner.arch }}-nightly-ios-tests-
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -103,10 +103,10 @@ jobs:
           path: |
             .kotlin-cache
             .kotlin-user-home/Library/Caches/JetBrains/Kotlin/.m2.cache
-            .gradle-user-home
-          key: ${{ runner.os }}-${{ runner.arch }}-nightly-android-build-${{ hashFiles('project.yaml', 'kotlin', 'Gemfile.lock', '.ruby-version', '**/module.yaml', 'android-app/**', 'shared-*/**', 'scripts/ci/**') }}
+            .gradle-user-home/caches
+          key: gradle-files-v1-${{ runner.os }}-${{ runner.arch }}-nightly-android-build-${{ hashFiles('project.yaml', 'kotlin', 'Gemfile.lock', '.ruby-version', '**/module.yaml', 'android-app/**', 'shared-*/**', 'scripts/ci/**') }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-nightly-android-build-
+            gradle-files-v1-${{ runner.os }}-${{ runner.arch }}-nightly-android-build-
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -138,10 +138,10 @@ jobs:
           path: |
             .kotlin-cache
             .kotlin-user-home/Library/Caches/JetBrains/Kotlin/.m2.cache
-            .gradle-user-home
-          key: ${{ runner.os }}-${{ runner.arch }}-nightly-ios-build-${{ hashFiles('project.yaml', 'kotlin', 'Gemfile.lock', '.ruby-version', '**/module.yaml', 'ios-app/**', 'shared-*/**', 'scripts/ci/**') }}
+            .gradle-user-home/caches
+          key: gradle-files-v1-${{ runner.os }}-${{ runner.arch }}-nightly-ios-build-${{ hashFiles('project.yaml', 'kotlin', 'Gemfile.lock', '.ruby-version', '**/module.yaml', 'ios-app/**', 'shared-*/**', 'scripts/ci/**') }}
           restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-nightly-ios-build-
+            gradle-files-v1-${{ runner.os }}-${{ runner.arch }}-nightly-ios-build-
       - uses: actions/setup-java@v5
         with:
           distribution: temurin

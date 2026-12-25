@@ -144,7 +144,7 @@ run_kotlin_test() {
     mkdir -p "${HOME}/Library/Caches/JetBrains/Kotlin/telemetry"
 
     cd "${project_root}"
-    ./kotlin test -m "${module_name}" -p android "$@"
+    /usr/bin/ruby scripts/ci/delegated_kotlin.rb test -m "${module_name}" -p android "$@"
   ) >"${attempt_log_path}" 2>&1
 }
 

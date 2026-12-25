@@ -6,7 +6,7 @@ import org.gradle.api.artifacts.component.ProjectComponentIdentifier
 import java.security.MessageDigest
 import java.nio.file.Files
 
-// The transform identity is the immutable workspace key in Gradle 9.8.0.
+// The transform identity is the immutable workspace key in the reviewed builds.
 // Join its private input File to the produced result and the app task's
 // declared JNI directory. Neither the artifact name nor a cache scan is a join.
 class MobiMapLibreTransform {
@@ -78,7 +78,7 @@ class MobiMapLibreTransform {
         }
     }
 
-    void beforeMerge(task, File gradleHome) {
+    void beforeMerge(task, File gradleHome, String version) {
         if (task.path != TASK) { return }
         try {
             def gradleRoot = gradleHome.toPath().toRealPath()
@@ -87,15 +87,16 @@ class MobiMapLibreTransform {
             def paths = declared.collect { file -> file.toPath().toAbsolutePath().normalize() } as Set
             Map observed
             synchronized (this) { observed = inputs.clone() }
+            def transformRoot = "caches/$version/transforms"
             def selected = observed.keySet().findAll { id ->
-                paths.contains(gradleRoot.resolve("caches/9.8.0/transforms/$id/transformed/$ARTIFACT/jni"))
+                paths.contains(gradleRoot.resolve("$transformRoot/$id/transformed/$ARTIFACT/jni"))
             }
             if (selected.size() != 1) {
                 evidence = [state: 'incomplete', reason: 'selected_transform_workspace_unbound']
                 return
             }
             def id = selected.first()
-            def relative = "caches/9.8.0/transforms/$id"
+            def relative = "$transformRoot/$id"
             def workspace = gradleRoot.resolve(relative)
             def output = workspace.resolve("transformed/$ARTIFACT/$MEMBER")
             selectedInput = [id: id, relative: relative, workspace: workspace, input: observed.get(id),
@@ -289,7 +290,7 @@ def identifiedCount = new java.util.concurrent.atomic.AtomicInteger()
 def observerState = [state: 'incomplete', reason: 'unsupported_gradle_api']
 def listenerManager
 def listener
-def mapLibreTransform = gradle.gradleVersion == '9.8.0' && System.getenv('MOBI_ASSESS_ANDROID_TRANSFORM') == '1' ? new MobiMapLibreTransform() : null
+def mapLibreTransform = (gradle.gradleVersion in ['9.8.0', '9.8.1']) && System.getenv('MOBI_ASSESS_ANDROID_TRANSFORM') == '1' ? new MobiMapLibreTransform() : null
 def containerIdentity = { clazz ->
     while (clazz.name.endsWith('_Decorated')) { clazz = clazz.superclass }
     def file = new File(clazz.protectionDomain.codeSource.location.toURI())
@@ -300,8 +301,7 @@ def containerIdentity = { clazz ->
     }
     identity(file)
 }
-// Gradle 9.8.0 still emits the same planned, identity and action events.
-if (gradle.gradleVersion in ['9.5.0', '9.6.1', '9.8.0']) {
+if (gradle.gradleVersion in ['9.5.0', '9.6.1', '9.8.0', '9.8.1']) {
     try {
         def loader = gradle.class.classLoader
         def managerType = loader.loadClass('org.gradle.internal.operations.BuildOperationListenerManager')
@@ -428,7 +428,7 @@ def resourceEvidence = [state: 'incomplete', reason: 'task_not_observed']
 gradle.taskGraph.beforeTask { task ->
     def root = gradle.rootProject.projectDir
     if (ownedProjectRoot != null && root.parentFile.name == MobiMapLibreTransform.BUILD) {
-        mapLibreTransform?.beforeMerge(task, gradle.gradleUserHomeDir)
+        mapLibreTransform?.beforeMerge(task, gradle.gradleUserHomeDir, gradle.gradleVersion)
     }
 }
 gradle.taskGraph.afterTask { task, state ->

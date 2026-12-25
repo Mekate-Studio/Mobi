@@ -2,11 +2,21 @@
 
 set -euo pipefail
 
+# Hosted jobs cache Gradle dependencies, while daemon state starts fresh.
+ci_guard_hosted_gradle_home() {
+  local daemon_dir="${GRADLE_USER_HOME}/daemon"
+  if [[ "${GITHUB_ACTIONS:-}" == true && ( -e "${daemon_dir}" || -L "${daemon_dir}" ) ]]; then
+    printf 'Hosted Android job found pre-existing Gradle daemon state at %s\n' "${daemon_dir}" >&2
+    return 1
+  fi
+}
+
 ci_prepare_android_validation_job() {
   export MOBI_VALIDATION=1
   ci_detect_context
   export GRADLE_USER_HOME="${GRADLE_USER_HOME:-${CI_PROJECT_DIR}/.gradle-user-home}"
   ci_prepare_workspace
+  ci_guard_hosted_gradle_home
   ci_set_java_home
   ci_resolve_android_sdk_root || true
   ci_configure_path
@@ -22,6 +32,7 @@ ci_prepare_android_job() {
   ci_detect_context
   export GRADLE_USER_HOME="${GRADLE_USER_HOME:-${CI_PROJECT_DIR}/.gradle-user-home}"
   ci_prepare_workspace
+  ci_guard_hosted_gradle_home
   ci_set_java_home
   ci_resolve_android_sdk_root || true
   ci_bundle_install
