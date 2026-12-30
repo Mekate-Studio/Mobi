@@ -11,9 +11,13 @@ require_relative 'assessment_build_publications'
 require_relative 'assessment_kotlin_listings'
 require_relative 'assessment_kotlin_build_channels'
 require_relative 'assessment_toolchain_publications'
+require_relative 'assessment_toolchain_interval_notes'
+require_relative 'assessment_toolchain_prereleases'
 require_relative 'assessment_android_sdk_platform'
 require_relative 'assessment_compiler_libraries'
 require_relative 'assessment_embedded_packaging'
+require_relative 'assessment_attestation_delivery'
+require_relative 'assessment_retained_provider'
 require_relative '../adapters/kotlin_watch'
 require 'cgi'
 require 'rubygems/version'
@@ -25,24 +29,208 @@ module Maintenance
   class AssessmentHTTP
     HOSTS = %w[api.github.com kotlinlang.org youtrack.jetbrains.com api.osv.dev packages.jetbrains.team repo.maven.apache.org maven-central.storage-download.googleapis.com dl.google.com].freeze
     MAX_BYTES = 8 * 1024 * 1024
-    attr_reader :receipts, :requests, :failures, :output, :charged_bytes
+    TOOLCHAIN_ARCHIVE_HEAD = { 'method' => 'HEAD' }.freeze
+    TOOLCHAIN_ARCHIVE_METADATA_BYTES = 4096
+    attr_reader :receipts, :requests, :failures, :output, :charged_bytes, :deadline_at
 
-    def initialize(output, token: nil, max_requests: 128, seconds: 2700, transport: nil, max_total_bytes: 256 * 1024 * 1024, tag_transport: nil)
+    def initialize(output, token: nil, max_requests: 128, seconds: 2700, transport: nil, max_total_bytes: 256 * 1024 * 1024, tag_transport: nil,
+                   checkpoint: nil, checkpoint_binding: nil, resume: false, release_max_age: 86_400, advisory_max_age: 86_400, fixture_sha256: nil, catalog_fixture: nil,
+                   retained_provider: nil, observed_maven: nil)
       @output, @token, @max_requests = output, token, max_requests
       @deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
       @transport = transport || method(:request)
       @tag_transport = tag_transport
+      if fixture_sha256 && (!transport || !fixture_sha256.to_s.match?(/\A[0-9a-f]{64}\z/))
+        raise Failure, 'Controlled provider requires a sealed fixture transport'
+      end
+      @fixture_sha256 = fixture_sha256
+      @retained_provider = retained_provider
+      @observed_maven = observed_maven
+      @release_max_age = release_max_age
+      @advisory_max_age = advisory_max_age
+      @catalog_fixture = catalog_fixture
+      if catalog_fixture && (fixture_sha256 || checkpoint_binding&.fetch('fixture_sha256', nil) != catalog_fixture.reference.fetch('sha256'))
+        raise Failure, 'Controlled catalog must be bound to the provider ledger'
+      end
       @receipts, @requests, @cache, @failures, @backoff = [], 0, {}, [], {}
+      @retained_missing = {}
       @charged_bytes, @max_total_bytes = 0, max_total_bytes
+      @checkpoint, @checkpoint_binding = checkpoint, checkpoint_binding
+      @deadline_at = Time.now.utc + seconds
+      if resume
+        restore_checkpoint(release_max_age, advisory_max_age)
+      else
+        save_checkpoint
+      end
     end
+
+    def save_checkpoint
+      return unless @checkpoint
+
+      state = { 'schema' => 1, 'binding' => @checkpoint_binding, 'deadline_at' => @deadline_at.iso8601(6), 'request_limit' => @max_requests,
+        'byte_limit' => @max_total_bytes, 'requests' => @requests, 'charged_bytes' => @charged_bytes,
+        'receipts' => @receipts, 'failures' => @failures, 'backoff' => @backoff.transform_values { |stamp| stamp.iso8601 } }
+      RunStore.atomic(@checkpoint, state.merge('sha256' => Maintenance.digest(state)))
+    end
+
+    def restore_checkpoint(release_max_age, advisory_max_age)
+      unless @checkpoint && File.file?(@checkpoint) && !File.symlink?(@checkpoint) && File.size(@checkpoint) <= 8 * MAX_BYTES
+        raise Failure, 'Provider budget checkpoint unavailable'
+      end
+
+      state = JSON.parse(File.read(@checkpoint))
+      unless state.delete('sha256') == Maintenance.digest(state) && state['schema'] == 1 && state['binding'] == @checkpoint_binding &&
+             state.values_at('request_limit', 'byte_limit') == [@max_requests, @max_total_bytes] &&
+             state['requests'].is_a?(Integer) && state['requests'].between?(0, @max_requests) &&
+             state['charged_bytes'].is_a?(Integer) && state['charged_bytes'].between?(0, @max_total_bytes)
+        raise Failure, 'Provider budget checkpoint invalid'
+      end
+
+      now = Time.now.utc
+      @deadline_at = Time.iso8601(state.fetch('deadline_at'))
+      @deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + (@deadline_at - now)
+      raise Failure, 'Assessment deadline exhausted' unless remaining_seconds.positive?
+
+      @requests, @charged_bytes = state.values_at('requests', 'charged_bytes')
+      @failures = state.fetch('failures')
+      @failures.each do |failure|
+        next unless failure[AssessmentRetainedProvider::ORIGIN]
+        raise Failure, 'Retained provider source unavailable on resume' unless @retained_provider
+
+        @retained_provider.verify_missing!(failure)
+        key = failure.values_at('url_sha256', 'request_sha256', 'request_accept')
+        @retained_missing[key] = true
+      end
+      @backoff = state.fetch('backoff').transform_values { |stamp| Time.iso8601(stamp) }
+      state.fetch('receipts').each do |receipt|
+        uri = URI(receipt.fetch('url'))
+        age = now - Time.iso8601(receipt.fetch('retrieved_at'))
+        next unless age.between?(0, uri.host == 'api.osv.dev' ? advisory_max_age : release_max_age)
+        sha = receipt.fetch('sha256')
+        next unless sha.match?(/\A[0-9a-f]{64}\z/)
+
+        file = File.join(@output, sha + '.body')
+        transport = receipt.fetch('transport')
+        binary = transport == 'git_ls_remote_tags' ? '/usr/bin/git' : '/usr/bin/curl'
+        if @observed_maven && transport == @observed_maven.class::TRANSPORT
+          raise Failure, 'Observed Maven receipt changed' unless @observed_maven.valid_receipt?(receipt)
+
+          fixture_sha = nil
+        elsif transport == 'controlled_fixture'
+          fixture_sha = @fixture_sha256 || @catalog_fixture&.reference&.fetch('sha256')
+          next unless fixture_sha && receipt.fetch('transport_sha256') == fixture_sha
+
+          @catalog_fixture&.verify_receipt!(receipt)
+        else
+          next if @fixture_sha256 || !%w[https git_ls_remote_tags].include?(transport) || Maintenance.file_sha(binary) != receipt.fetch('transport_sha256')
+
+          fixture_sha = nil
+        end
+        next if transport == 'git_ls_remote_tags' && Maintenance.file_sha(File.join(__dir__, 'assessment_git.rb')) != receipt.fetch('deriver_sha256')
+        if receipt['retained_provider_packet_sha256']
+          raise Failure, 'Retained provider source unavailable on resume' unless @retained_provider
+
+          @retained_provider.verify!(receipt)
+        end
+        body = checkpoint_body(file, receipt.fetch('bytes'), sha)
+        next unless body
+
+        @receipts << receipt
+        @cache[[receipt.fetch('url'), receipt.fetch('request_sha256'), fixture_sha]] = body
+      end
+    rescue JSON::ParserError, KeyError, TypeError, ArgumentError, URI::InvalidURIError, SystemCallError
+      raise Failure, 'Provider budget checkpoint invalid'
+    end
+
+    def checkpoint_body(path, bytes, sha)
+      return unless bytes.is_a?(Integer) && bytes.between?(0, @max_total_bytes)
+
+      File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+        stat = file.stat
+        return unless stat.file? && stat.size == bytes
+
+        body = file.read(bytes + 1) || ''.b
+        body if body.bytesize == bytes && Digest::SHA256.hexdigest(body) == sha
+      end
+    rescue SystemCallError
+      nil
+    end
+
+    private :checkpoint_body, :restore_checkpoint, :save_checkpoint
 
     def remaining_seconds
       [@deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0].max
     end
 
+    def observed_maven_archive(replay, phase)
+      raise Failure, 'Observed Maven transport was not bound to this assessment' unless @observed_maven.equal?(replay)
+
+      binding = replay.transport_binding(phase)
+      url, request_sha, size = binding.values_at('url', 'request_sha256', 'bytes')
+      uri = URI(url)
+      unless uri.scheme == 'https' && HOSTS.include?(uri.host) && uri.port == 443 && !uri.userinfo && !uri.query && !uri.fragment &&
+             size.is_a?(Integer) && size.between?(1, MAX_BYTES) && replay.valid_receipt?(binding, phase)
+        raise Failure, 'Observed Maven transport request is outside the pinned route'
+      end
+      if @receipts.any? { |receipt| receipt.values_at('url', 'request_sha256') == [url, request_sha] }
+        raise Failure, 'Observed Maven phase already has a paid receipt'
+      end
+
+      request = replay.request_identity(phase)
+      reserve_request!(uri, size)
+      body = yield
+      unless body.is_a?(String) && body.bytesize == size && Digest::SHA256.hexdigest(body) == binding.fetch('sha256')
+        raise Failure, 'Observed Maven response does not match the pinned publication'
+      end
+      path = File.join(@output, binding.fetch('sha256') + '.body')
+      if File.exist?(path) || File.symlink?(path)
+        raise Failure, 'Observed Maven response cache changed' unless checkpoint_body(path, size, binding.fetch('sha256')) == body
+      else
+        Dir.mktmpdir('observed-maven-', @output) do |directory|
+          staged = File.join(directory, 'body')
+          File.binwrite(staged, body)
+          File.rename(staged, path)
+        end
+      end
+      @receipts << binding.merge('retrieved_at' => Time.now.utc.iso8601(6), 'request_accept' => '*/*')
+      save_checkpoint
+      body
+    rescue Failure => error
+      record_failure(url, uri, request, error) if request
+      raise
+    end
+
+    def with_catalog_fixture
+      raise Failure, 'Controlled catalog scope unavailable' unless @catalog_fixture && !@in_catalog_fixture
+
+      @in_catalog_fixture = true
+      begin
+        yield
+      ensure
+        @in_catalog_fixture = false
+      end
+    end
+
     def tag_refs(repository)
       raise Failure, 'unsupported_tag_repository' unless repository.match?(%r{\A[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*\z})
       fetch("https://github.com/#{repository}.git", nil, git_tags: true)
+    end
+
+    def swift_git_acquisition(repository, pack_limit)
+      unless @token && %w[swift-composable-architecture swift-case-paths].include?(repository) &&
+             pack_limit.is_a?(Integer) && pack_limit.between?(1, 32 * 1024 * 1024)
+        raise Failure, 'Swift Git acquisition requires the configured credential and a permitted repository'
+      end
+
+      uri = URI("https://github.com/pointfreeco/#{repository}.git")
+      advertisement = 1024 * 1024
+      require_capacity!(requests: 3, bytes: pack_limit + 2 * advertisement)
+      first = @requests
+      reserve_request!(uri, advertisement)
+      reserve_request!(uri, advertisement)
+      reserve_request!(uri, pack_limit)
+      yield uri.to_s, @token, [remaining_seconds, 120].min
+      { 'repository' => uri.to_s, 'request_slots' => [first + 1, first + 2, first + 3], 'charged_bytes' => pack_limit + 2 * advertisement }
     end
 
     def response_accept(uri)
@@ -54,7 +242,7 @@ module Maintenance
       '*/*'
     end
 
-    def request(url, payload = nil)
+    def request(url, payload = nil, toolchain_archive: nil)
       uri = URI(url)
       headers = ['Accept: ' + response_accept(uri), 'User-Agent: Mobi-Release-Assessment']
       if uri.host == 'api.github.com' && @token && !@token.empty?
@@ -62,10 +250,15 @@ module Maintenance
         headers << 'Authorization: Bearer ' + @token
       end
       headers << 'Content-Type: application/json' if payload
-      body, code, response_headers = curl_request(url, headers, payload)
+      head_options = toolchain_archive == :head ? { head: true } : {}
+      body, code, response_headers = curl_request(url, headers, payload, **head_options)
       remember_backoff(uri, code, response_headers)
       if code == '307' && payload.nil? && @request_limit
-        target = jetbrains_redirect(url, response_headers)
+        target = if toolchain_archive
+                   AssessmentToolchainDelivery.archive_redirect_target(url, response_headers)
+                 else
+                   jetbrains_redirect(url, response_headers)
+                 end
       end
       if target
         raise Failure, 'provider_response_size' if body.bytesize > @request_limit
@@ -73,12 +266,19 @@ module Maintenance
         # The normal fetch receipt below binds the final body to the registry URL.
         @charged_bytes -= @request_limit - body.bytesize
         reserve_request!(target, @request_limit)
-        body, code, response_headers = curl_request(target.to_s, ['Accept: */*', 'User-Agent: Mobi-Release-Assessment'], nil, signed: true)
+        body, code, response_headers = curl_request(target.to_s, ['Accept: */*', 'User-Agent: Mobi-Release-Assessment'], nil, signed: true, **head_options)
         remember_backoff(target, code, response_headers)
         @redirect_receipt = { 'status' => 307, 'host' => target.host, 'path' => target.path,
           'physical_requests' => 2 }
       end
       raise Failure, 'provider_http_' + code unless code == '200'
+      if toolchain_archive == :head
+        lengths = response_headers.lines.grep(/\AContent-Length:/i)
+        size = lengths.first[/\AContent-Length:[ \t]*([0-9]{1,15})[ \t]*\r?\n?\z/i, 1] if lengths.one?
+        raise Failure, 'toolchain_archive_content_length_unavailable' unless size&.to_i&.positive?
+
+        return JSON.generate('content_length' => size.to_i)
+      end
       body
     end
 
@@ -93,11 +293,11 @@ module Maintenance
       end
     end
 
-    def curl_request(url, headers, payload, signed: false)
+    def curl_request(url, headers, payload, signed: false, head: false)
       extra = payload ? ['--data-binary', JSON.generate(payload)] : []
       remaining = [@deadline, @request_deadline || @deadline].min - Process.clock_gettime(Process::CLOCK_MONOTONIC)
       raise Failure, 'provider_deadline' unless remaining.positive?
-      # Only the checked CDN redirect uses this branch. Its signed query is
+      # Only a checked signed delivery uses this branch. Its signed query is
       # never argv, an evidence key or diagnostic output.
       if signed
         input = "url = \"#{url}\"\n"
@@ -107,11 +307,14 @@ module Maintenance
         arguments = ['--header', '@-', *extra, url]
       end
       out = nil; status = nil; response_headers = ''
+      # HEAD has no payload body. Its Content-Length can deliberately exceed
+      # the local evidence bound. Only normalized metadata reaches the ledger.
+      size_options = head ? ['--head', '--output', File::NULL] : ['--max-filesize', (@request_limit || MAX_BYTES).to_s]
       Dir.mktmpdir('transport-', @output) do |temp|
         header_file = File.join(temp, 'headers')
         out, _err, status = Open3.capture3({ 'PATH' => '/usr/bin:/bin', 'LC_ALL' => 'C' }, '/usr/bin/curl', '--disable',
           '--proto', '=https', '--tlsv1.2', '--silent', '--show-error', '--connect-timeout', [remaining, 10].min.to_s, '--max-time', [remaining, 30].min.to_s,
-          '--max-filesize', (@request_limit || MAX_BYTES).to_s, '--dump-header', header_file, '--write-out', "\n%{http_code}", *arguments,
+          *size_options, '--dump-header', header_file, '--write-out', "\n%{http_code}", *arguments,
           stdin_data: input, unsetenv_others: true)
         response_headers = File.binread(header_file, 64 * 1024) if File.file?(header_file)
       end
@@ -122,6 +325,20 @@ module Maintenance
       end
       body, _, code = out.rpartition("\n")
       [body, code, response_headers]
+    end
+
+    def toolchain_archive_metadata(url)
+      JSON.parse(fetch(url, max_bytes: TOOLCHAIN_ARCHIVE_METADATA_BYTES, seconds: 10, toolchain_archive: :head))
+    end
+
+    def toolchain_archive_body(url, bytes)
+      fetch(url, max_bytes: bytes, seconds: 30, toolchain_archive: :get)
+    end
+
+    def attestation_bundle(signed_url, repository_id)
+      url, request_input = AssessmentAttestationDelivery.request(signed_url, repository_id)
+      fetch(url, max_bytes: AssessmentAttestationDelivery::MAX_BYTES, seconds: 15,
+        signed_attestation: [signed_url, request_input])
     end
 
     def remember_backoff(uri, code, response_headers)
@@ -144,69 +361,130 @@ module Maintenance
       raise Failure, 'provider_malformed_json'
     end
 
-    def packet(url, payload)
-      body = fetch(url, payload)
+    def packet(url, payload, max_bytes: MAX_BYTES)
+      body = fetch(url, payload, max_bytes: max_bytes).dup.force_encoding(Encoding::UTF_8)
+      raise Failure, 'provider_malformed_json_encoding' unless body.valid_encoding?
+
       { 'url' => url, 'request' => payload, 'body' => body, 'status' => 200,
         'retrieved_at' => @receipts.find { |r| r['url'] == url && r['request_sha256'] == Maintenance.digest(payload) }.fetch('retrieved_at'),
         'response_sha256' => Digest::SHA256.hexdigest(body) }
     end
 
-    def fetch(url, payload = nil, max_bytes: MAX_BYTES, seconds: nil, git_tags: false)
+    def fetch(url, payload = nil, max_bytes: MAX_BYTES, seconds: nil, git_tags: false, toolchain_archive: nil, signed_attestation: nil)
+      catalog = @catalog_fixture if @in_catalog_fixture
+      fixture_sha = catalog ? catalog.reference.fetch('sha256') : @fixture_sha256
+      raise Failure, 'Controlled fixture does not support Git acquisitions' if @fixture_sha256 && git_tags && !@tag_transport
       raise Failure, 'invalid_provider_response_limit' unless max_bytes.is_a?(Integer) && max_bytes.positive?
       raise Failure, 'provider_deadline' if seconds && (!seconds.is_a?(Numeric) || !seconds.finite? || seconds <= 0)
       uri = URI(url)
+      if toolchain_archive && (!%i[head get].include?(toolchain_archive) || payload || git_tags || fixture_sha ||
+                                !AssessmentToolchainDelivery.archive_path(url))
+        raise Failure, 'toolchain_archive_request_scope'
+      end
+      request_input = if signed_attestation
+                        signed_attestation.last
+                      else
+                        toolchain_archive == :head ? TOOLCHAIN_ARCHIVE_HEAD : payload
+                      end
       if max_bytes > MAX_BYTES
         # The general provider limit still applies outside the exact read-only
         # artifact routes. The shared byte budget is reserved below.
         scoped_limit = if payload.nil? && !git_tags
                          AssessmentKotlinBuildArtifactBinding.ci_request_bytes(uri) || AssessmentKotlinBuildChannels.redirect_bytes(url) ||
-                           AssessmentAndroidSDKPlatform.archive_request_limit(uri) || AssessmentCompilerLibraries.scoped_request_limit(uri)
+                           AssessmentAndroidSDKPlatform.archive_request_limit(uri) || AssessmentCompilerLibraries.scoped_request_limit(uri) ||
+                           (@max_total_bytes if toolchain_archive == :get)
                        end
         raise Failure, 'invalid_provider_response_limit' unless scoped_limit && max_bytes <= scoped_limit
       end
-      allowed = if git_tags
+      allowed = if signed_attestation
+        !payload && !git_tags && !toolchain_archive && !fixture_sha &&
+          AssessmentAttestationDelivery.request(signed_attestation.first, uri.path[AssessmentAttestationDelivery::PATH, 1]) == [url, request_input]
+      elsif git_tags
         uri.host == 'github.com' && uri.path.match?(%r{\A/[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.git\z})
       else
         HOSTS.include?(uri.host) || (payload.nil? &&
-          (AssessmentKotlinBuildRecords.valid_request?(uri) || AssessmentKotlinBuildArtifactBinding.valid_ci_request?(uri, max_bytes)))
+          (AssessmentKotlinBuildRecords.valid_request?(uri) || AssessmentKotlinBuildArtifactBinding.valid_ci_request?(uri, max_bytes) ||
+            (defined?(AssessmentToolchainNotes) && AssessmentToolchainNotes.request?(uri)) ||
+            (defined?(AssessmentToolchainLaunchNotes) && AssessmentToolchainLaunchNotes.request?(uri))))
       end
       raise Failure, 'Unsupported assessment URL' unless uri.scheme == 'https' && allowed && !uri.userinfo && !uri.fragment && [nil, 443].include?(uri.port)
-      key = [url, Maintenance.digest(payload)]
+      key = [url, Maintenance.digest(request_input), fixture_sha]
       if @cache.key?(key)
         raise Failure, 'provider_response_size' if @cache.fetch(key).bytesize > max_bytes
         return @cache.fetch(key)
+      end
+      if @retained_provider && !git_tags && !fixture_sha && !toolchain_archive && !signed_attestation
+        retained = retained_body(key, uri, max_bytes)
+        return retained if retained
+
+        missing_key = [Digest::SHA256.hexdigest(url), key[1], response_accept(uri)]
+        if (missing = @retained_provider.lookup_missing(missing_key, now: Time.now.utc, max_age: @release_max_age))
+          unless @retained_missing[missing_key]
+            @failures << missing
+            @retained_missing[missing_key] = true
+            save_checkpoint
+          end
+          raise AssessmentRetainedProvider::Missing, missing.fetch('reason')
+        end
       end
       @request_limit = max_bytes
       @request_deadline = seconds && Process.clock_gettime(Process::CLOCK_MONOTONIC) + seconds
       reserve_request!(uri, max_bytes)
       body = if git_tags
                require_relative 'assessment_git'
-               transport = @tag_transport || AssessmentGit.method(:tag_refs)
+               transport = catalog&.method(:tags) || @tag_transport || AssessmentGit.method(:tag_refs)
                transport.call(uri.path.delete_prefix('/').delete_suffix('.git'), seconds: [remaining_seconds, 30].min)
+             elsif signed_attestation
+               bytes, code, response_headers = curl_request(signed_attestation.first, ['Accept: */*', 'User-Agent: Mobi-Release-Assessment'], nil, signed: true)
+               remember_backoff(uri, code, response_headers)
+               raise Failure, 'provider_http_' + code unless code == '200'
+               bytes
+             elsif toolchain_archive
+               request(url, toolchain_archive: toolchain_archive)
              else
-               payload ? @transport.call(url, payload) : @transport.call(url)
+               transport = catalog&.method(:response) || @transport
+               payload ? transport.call(url, payload) : transport.call(url)
              end
       raise Failure, 'provider_response_size' unless body.is_a?(String) && body.bytesize <= max_bytes
       @charged_bytes -= max_bytes - body.bytesize
       sha = Digest::SHA256.hexdigest(body)
       File.binwrite(File.join(@output, sha + '.body'), body)
-      receipt = { 'url' => url, 'retrieved_at' => Time.now.utc.iso8601, 'sha256' => sha, 'bytes' => body.bytesize, 'request_sha256' => Maintenance.digest(payload),
+      receipt = { 'url' => url, 'retrieved_at' => Time.now.utc.iso8601, 'sha256' => sha, 'bytes' => body.bytesize, 'request_sha256' => Maintenance.digest(request_input),
         'request_accept' => git_tags ? nil : response_accept(uri),
-        'transport_sha256' => Maintenance.file_sha(git_tags ? '/usr/bin/git' : '/usr/bin/curl'),
-        'transport' => git_tags ? 'git_ls_remote_tags' : 'https',
+        'transport_sha256' => fixture_sha || Maintenance.file_sha(git_tags ? '/usr/bin/git' : '/usr/bin/curl'),
+        'transport' => fixture_sha ? 'controlled_fixture' : (git_tags ? 'git_ls_remote_tags' : 'https'),
         'deriver_sha256' => git_tags ? Maintenance.file_sha(File.join(__dir__, 'assessment_git.rb')) : nil }
       receipt['redirect'] = @redirect_receipt if @redirect_receipt
       @receipts << receipt
       @cache[key] = body
+      save_checkpoint
       body
     rescue URI::InvalidURIError, JSON::ParserError => error
       raise Failure, 'provider_malformed_' + error.class.name.split('::').last
     rescue Failure => error
-      record_failure(url, uri, payload, error, git_tags: git_tags)
+      record_failure(url, uri, request_input || payload, error, git_tags: git_tags) unless error.is_a?(AssessmentRetainedProvider::Missing)
       raise
     ensure
       @request_limit = @request_deadline = @redirect_receipt = nil
     end
+
+    def retained_body(key, uri, max_bytes)
+      max_age = uri.host == 'api.osv.dev' ? @advisory_max_age : @release_max_age
+      entry = @retained_provider.lookup([*key.take(2), response_accept(uri)], now: Time.now.utc, max_age: max_age, max_bytes: max_bytes)
+      return unless entry
+
+      receipt, path = entry
+      sha = receipt.fetch('sha256')
+      body = checkpoint_body(path, receipt.fetch('bytes'), sha)
+      return unless body
+
+      File.binwrite(File.join(@output, sha + '.body'), body)
+      @receipts << receipt
+      @cache[key] = body
+      save_checkpoint
+      body
+    end
+    private :retained_body
 
     def record_failure(url, uri, payload, error, git_tags: false)
       failed_url = uri && uri.dup
@@ -217,6 +495,7 @@ module Maintenance
         'request_accept' => uri && !git_tags ? response_accept(uri) : nil,
         'retrieved_at' => Time.now.utc.iso8601, 'reason' => error.message,
         'retry_after' => uri && @backoff[uri.host]&.iso8601 }
+      save_checkpoint
     end
 
     def compiler_jar_range(url, offset, length, etag: nil)
@@ -237,6 +516,8 @@ module Maintenance
 
     # A range has its own receipt and never enters the whole-response cache.
     def read_jar_range(url, total, offset, length, etag:)
+      raise Failure, 'Controlled fixture does not support publisher range requests' if @fixture_sha256 || @in_catalog_fixture
+
       strong_etag = /\A"[\x21\x23-\x7e]{1,128}"\z/
       unless total && offset.is_a?(Integer) && length.is_a?(Integer) && length.between?(1, MAX_BYTES) &&
           offset.between?(0, total - length) && (offset.zero? ? etag.nil? : etag.is_a?(String) && etag.match?(strong_etag))
@@ -298,12 +579,17 @@ module Maintenance
       require_capacity!(requests: 1, bytes: max_bytes)
       @requests += 1
       @charged_bytes += max_bytes
+      save_checkpoint
     end
   end
 
   module AssessmentCatalog
     VERSION = AssessmentReleaseNames::VERSION
     MAX_MAVEN_VERSIONS = 4000
+    REVIEWED_SOURCE_REFS = {
+      'ZacSweers/metro' => 'archive/metro-review-before-19',
+      'JetBrains/kotlin-toolchain' => 'timofey.solonin/KTC-5549-swiftpm-import-bootstrap-29-07-2026-1785351059'
+    }.freeze
     module_function
 
     def version(tag)
@@ -314,17 +600,26 @@ module Maintenance
 
     # Walk the whole bounded catalog: release creation order is not version order.
     # Stopping at the first older record can silently lose backported/prereleases.
-    def collect(http, repository, baseline, now: Time.now.utc, pages: 4)
-      rows = []; complete = false; gaps = []
+    def release_pages(http, repository, pages: 4, preserve_partial: false)
+      rows = []
+      count = 0
       pages.times do |index|
         page = http.get("https://api.github.com/repos/#{repository}/releases?per_page=100&page=#{index + 1}")
         raise Failure, 'invalid_release_page' unless page.is_a?(Array) && page.size <= 100
         rows.concat(page)
-        if page.size < 100
-          complete = true
-          break
-        end
+        count += 1
+        return [rows, count, true] if page.size < 100
       end
+      [rows, count, false]
+    rescue Failure => error
+      raise unless preserve_partial
+
+      [rows, count, false, error.message]
+    end
+
+    def collect(http, repository, baseline, now: Time.now.utc, pages: 4, audit_toolchain: false, toolchain_interval_notes: false, toolchain_prerelease_eligibility: false, verify_source_refs: false)
+      rows, _, complete = release_pages(http, repository, pages: pages)
+      gaps = []
       gaps << 'release_catalog_page_limit' unless complete
       baseline_version = Gem::Version.new(version(baseline).downcase)
       kotlin = repository == AssessmentReleaseNames::REPOSITORY
@@ -342,11 +637,14 @@ module Maintenance
           next unless Gem::Version.new(value.downcase) > baseline_version
           publication = AssessmentReleaseIdentity.publication(row, repository, now: now,
             ambiguous: ambiguous.key?(AssessmentReleaseIdentity.version_key(value)))
-          raise Failure, 'missing_release_notes' unless row['body'].is_a?(String) && !row['body'].strip.empty?
+          notes = row['body']
+          notes_sha = notes.is_a?(String) && !notes.strip.empty? ? Digest::SHA256.hexdigest(notes) : nil
+          raise Failure, 'missing_release_notes' unless notes_sha || toolchain_interval_notes
+
           gaps.concat(publication['gaps']) unless kotlin
           { 'version' => value, 'tag' => row['tag_name'], 'published_at' => publication['published_at'],
             'channel' => row['prerelease'] || value.include?('-') ? 'prerelease' : 'stable',
-            'url' => row.fetch('html_url'), 'notes_sha256' => Digest::SHA256.hexdigest(row['body']),
+            'url' => row.fetch('html_url'), 'notes_sha256' => notes_sha,
             'publication' => publication, 'gaps' => publication['gaps'] }
         rescue Failure, KeyError, ArgumentError, TypeError
           # Keep orderable Kotlin publications on their own row. An exact
@@ -374,6 +672,14 @@ module Maintenance
         { 'state' => 'incomplete', 'gaps' => ['baseline_publication_identity_invalid'] }
       end
       gaps.concat(baseline_publication.fetch('gaps', [])) if baseline_publication
+      if repository == AssessmentToolchainPublications::REPOSITORY && baseline_publication
+        notes = baseline_row['body']
+        if notes.is_a?(String) && !notes.strip.empty?
+          baseline_publication['notes_sha256'] = Digest::SHA256.hexdigest(notes)
+        elsif !toolchain_interval_notes
+          gaps << 'baseline_release_notes_unavailable'
+        end
+      end
       if kotlin
         tags = rows.select { |row| row['draft'] == false }.map { |row| row['tag_name'] }
         valid = tags.all? { |tag| tag.is_a?(String) && !tag.empty? && tag.bytesize <= 1024 }
@@ -384,10 +690,21 @@ module Maintenance
       end
       build_publications = complete ? AssessmentBuildPublications.publications(rows, repository, baseline, now, ambiguous) : {}
       toolchain_records = AssessmentToolchainPublications.snapshot(rows) if complete && repository == AssessmentToolchainPublications::REPOSITORY
-      { 'state' => gaps.empty? ? 'collected' : 'incomplete', 'baseline' => baseline, 'baseline_tag' => baseline_row && baseline_row['tag_name'], 'baseline_published_at' => baseline_row && baseline_row['published_at'], 'repository' => repository,
+      catalog = { 'state' => gaps.empty? ? 'collected' : 'incomplete', 'baseline' => baseline, 'baseline_tag' => baseline_row && baseline_row['tag_name'], 'baseline_published_at' => baseline_row && baseline_row['published_at'], 'repository' => repository,
         'baseline_publication' => baseline_publication, 'name_interpretation' => names, 'build_publication_witnesses' => build_publications, 'github_listing_input' => listing, 'toolchain_release_records' => toolchain_records,
         'historical_publication_input' => historical_publications,
         'releases' => releases.uniq { |r| r['tag'] }.sort_by { |r| Gem::Version.new(r['version'].downcase) }, 'gaps' => gaps.uniq }
+      if verify_source_refs && complete && (ref = REVIEWED_SOURCE_REFS[repository])
+        catalog['source_ref_candidate'] = ref unless rows.any? { |row| row['tag_name'] == ref }
+      end
+      if toolchain_prerelease_eligibility && complete
+        catalog['toolchain_publisher_records'] = AssessmentToolchainPrereleases.publisher_records(rows)
+      end
+      catalog['toolchain_listing_rows'] = rows if audit_toolchain && complete
+      if toolchain_interval_notes
+        catalog['notes_inventory'] = AssessmentToolchainIntervalNotes.inventory(complete ? rows : nil, now: now)
+      end
+      catalog
     rescue Failure, KeyError, ArgumentError, TypeError => error
       { 'state' => 'incomplete', 'baseline' => baseline, 'repository' => repository, 'releases' => [], 'gaps' => [error.message] }
     end
@@ -396,7 +713,20 @@ module Maintenance
       data = http.get("https://api.github.com/repos/#{repository}/commits/#{CGI.escape('refs/tags/' + tag)}")
       sha = data.fetch('sha')
       raise Failure, 'invalid_release_commit' unless sha.is_a?(String) && sha.match?(/\A[0-9a-f]{40}\z/)
+      if repository == AssessmentToolchainPublications::REPOSITORY && data['html_url'] != "https://github.com/#{repository}/commit/#{sha}"
+        raise Failure, 'toolchain_release_commit_repository_mismatch'
+      end
       sha
+    end
+
+    def verified_source_ref(http, repository, tag)
+      return unless tag['name'] == REVIEWED_SOURCE_REFS[repository]
+
+      sha = commit(http, repository, tag.fetch('name'))
+      raise Failure, 'reviewed_source_ref_commit_mismatch' unless sha == (tag['peeled_sha'] || tag['object_sha'])
+
+      { 'tag' => tag.fetch('name'), 'commit' => sha, 'state' => 'non_versioned_source_ref',
+        'publication' => 'absent_from_complete_publisher_catalog' }
     end
 
     MAX_TAG_RECORDS = 150_000
@@ -426,15 +756,18 @@ module Maintenance
 
     # Kotlin update leads come from published releases and exact Maven metadata.
     # The Git advertisement binds source and preserves wider build diagnostics.
-    def channels(http, repository, baseline, catalog, maven: [], kotlin_tuple: false, recover_toolchain: false,
-      kotlin_descriptor_after: nil, now: Time.now.utc, &schedule_compiler)
+    def channels(http, repository, baseline, catalog, maven: [], kotlin_tuple: false, recover_toolchain: false, audit_toolchain: false,
+      kotlin_descriptor_after: nil, now: Time.now.utc, toolchain_prerelease_eligibility: false, &schedule_compiler)
       # Witnesses are intermediate data from collect. The packet carries only
       # the input digest and a compact summary of the proofs that matched.
       catalog = catalog.dup
       build_publications = catalog.delete('build_publication_witnesses') || {}
       github_listing = catalog.delete('github_listing_input')
       toolchain_records = catalog.delete('toolchain_release_records')
+      toolchain_rows = catalog.delete('toolchain_listing_rows')
+      toolchain_publishers = catalog.delete('toolchain_publisher_records')
       historical_publication_input = catalog.delete('historical_publication_input')
+      source_ref_candidate = catalog.delete('source_ref_candidate')
       known = catalog.fetch('releases').to_h { |row| [row['version'].downcase, row.dup] }
       lower = Gem::Version.new(version(baseline).downcase)
       gaps = catalog.fetch('gaps').dup
@@ -474,6 +807,10 @@ module Maintenance
         begin
           value = version(tag['name'])
         rescue Failure
+          if tag['name'] == source_ref_candidate && (proof = verified_source_ref(http, repository, tag))
+            inventory['non_versioned_source_refs'] = [proof]
+            next
+          end
           disposition = AssessmentReleaseNames.disposition(tag['name'], names)
           if %i[historical_alias historical_build].include?(disposition)
             inventory['historical_versions'] += 1; inventory['historical_name_tags'] += 1
@@ -522,7 +859,7 @@ module Maintenance
           'gaps' => ['official_release_notes_and_publication_date_unavailable'] }
       end
       accounted = inventory['historical_versions'] + inventory['newer_versions'] + inventory['unrecognized_tags'] +
-        inventory['publication_source_alias_tags'] + inventory['blocked_build_group']['count']
+        inventory['publication_source_alias_tags'] + inventory['blocked_build_group']['count'] + Array(inventory['non_versioned_source_refs']).size
       raise Failure, 'tag_interpretation_accounting_mismatch' unless accounted == inventory['tag_count']
       inventory['diagnostic_gaps'].uniq! if kotlin
       maven = AssessmentKotlinListings::COORDINATES if listings
@@ -534,8 +871,9 @@ module Maintenance
           versions, count, sha = maven_versions(http, reference)
           reference['sha256'] = sha
           references << reference
-          if recover_toolchain && reference['url'] == AssessmentToolchainPublications::ROOT + '/maven-metadata.xml'
+          if (recover_toolchain || audit_toolchain) && reference['url'] == AssessmentToolchainPublications::ROOT + '/maven-metadata.xml'
             toolchain_listing = { 'versions' => versions, 'sha256' => sha }
+            toolchain_listing['complete'] = count <= MAX_MAVEN_VERSIONS if audit_toolchain || toolchain_prerelease_eligibility
           end
           capped = count > MAX_MAVEN_VERSIONS
           reason = capped ? 'maven_version_count_limit' : nil
@@ -582,6 +920,12 @@ module Maintenance
             descriptor_after: kotlin_descriptor_after, &schedule_compiler)
         end
       end
+      if toolchain_prerelease_eligibility
+        eligibility = AssessmentToolchainPrereleases.inventory(toolchain_publishers, toolchain_listing, groups, inventory['sha256'])
+        catalog['prerelease_eligibility'] = eligibility
+        development_versions = eligibility.fetch('maven_only_development_versions').to_h { |version| [version, true] }
+        known.delete_if { |_, release| development_versions.key?(release.fetch('version')) }
+      end
       if recover_toolchain
         catalog['toolchain_publication_recovery'] = AssessmentToolchainPublications.collect(http, known, repository, baseline,
           toolchain_listing, toolchain_records, groups, inventory['sha256'], now: now)
@@ -596,6 +940,11 @@ module Maintenance
         release['gaps'] = (Array(release['gaps']) + identity['gaps']).uniq
         gaps.concat(identity['gaps']) unless kotlin
       end
+      if audit_toolchain
+        coverage = AssessmentToolchainPublications.channel_coverage(toolchain_rows, toolchain_listing, groups, inventory.fetch('sha256'), now: now)
+        catalog['channel_coverage'] = coverage
+        gaps.concat(coverage.fetch('gaps'))
+      end
       catalog.merge('state' => gaps.empty? ? 'collected' : 'incomplete', 'gaps' => gaps.uniq,
         'baseline_source_identity' => baseline_identity,
         'tag_inventory' => inventory, 'maven_metadata' => references, 'channels_cross_checked' => listings ? listings.complete? : true,
@@ -609,6 +958,54 @@ module Maintenance
     def kotlin_age_deferred?(release, age_cutoff)
       release.dig('publication', 'state') == 'captured' &&
         Time.iso8601(release.fetch('publication').fetch('published_at')) > age_cutoff
+    end
+
+    def kotlin_rehearsal_catalog(http, baseline, candidate, commits:, now:)
+      repository = AssessmentReleaseNames::REPOSITORY
+      versions = [baseline, candidate]
+      raise Failure, 'Unexpected Kotlin rehearsal versions' unless versions == %w[2.5.0-RC 2.5.0]
+
+      raw = http.tag_refs(repository)
+      keys = versions.map { |value| AssessmentReleaseIdentity.version_key(value) }
+      tags = tag_records(raw).select do |entry|
+        name = entry.fetch('name')
+        AssessmentReleaseNames.strict?(name.delete_prefix('v')) && keys.include?(AssessmentReleaseIdentity.version_key(name))
+      end
+      groups = AssessmentReleaseIdentity.tag_groups(tags)
+      inventory_sha = Digest::SHA256.hexdigest(raw)
+      publications = versions.zip(commits).map do |value, expected|
+        tag = 'v' + value
+        record = http.get("https://api.github.com/repos/#{repository}/releases/tags/#{CGI.escape(tag)}")
+        unless record['tag_name'] == tag && record['body'].is_a?(String) && !record['body'].strip.empty?
+          raise Failure, 'Kotlin rehearsal publication or notes missing'
+        end
+        publication = AssessmentReleaseIdentity.publication(record, repository, now: now)
+        source = AssessmentReleaseIdentity.bind(repository, value, tag, publication, groups, inventory_sha)
+        AssessmentReleaseIdentity.validate!(source, repository, tag)
+        raise Failure, 'Kotlin rehearsal upstream tag differs from the retained commit' unless source['expected_object_sha'] == expected
+
+        { 'version' => value, 'tag' => tag, 'published_at' => publication['published_at'], 'url' => publication['url'],
+          'channel' => record['prerelease'] ? 'prerelease' : 'stable', 'publication' => publication, 'source_identity' => source,
+          'notes_sha256' => Digest::SHA256.hexdigest(record['body']), 'gaps' => [] }
+      end
+      before, after = publications
+      gaps = []
+      listings = AssessmentKotlinListings.new(repository, { 'complete' => false, 'tags' => publications.map { |row| row.fetch('tag') } })
+      AssessmentKotlinListings::COORDINATES.each do |coordinate|
+        reference = maven_reference(coordinate)
+        listed, total, = maven_versions(http, reference)
+        listings.capture(reference, listed.select { |value| versions.include?(value) }, reason: total > MAX_MAVEN_VERSIONS ? 'maven_version_count_limit' : nil)
+      rescue Failure => error
+        gaps << error.message
+        listings.capture(reference, [], reason: error.message)
+      end
+      tuple = listings.apply({ candidate => after }, baseline, gaps)
+      { 'state' => gaps.empty? && after.fetch('gaps').empty? ? 'collected' : 'incomplete', 'repository' => repository, 'baseline' => baseline,
+        'baseline_tag' => before.fetch('tag'), 'baseline_published_at' => before.fetch('published_at'), 'baseline_publication' => before.fetch('publication'),
+        'baseline_source_identity' => before.fetch('source_identity'), 'releases' => [after], 'gaps' => gaps.uniq,
+        'kotlin_tuple_publication' => tuple, 'scope' => 'exact_retained_kotlin_pair', 'tag_advertisement_sha256' => inventory_sha }
+    rescue Failure, KeyError, TypeError, ArgumentError => error
+      { 'state' => 'incomplete', 'repository' => repository, 'baseline' => baseline, 'releases' => [], 'gaps' => [error.message] }
     end
 
     def kotlin_publication_coverage(catalog, candidate, age_cutoff:)
@@ -743,11 +1140,13 @@ module Maintenance
                  'package_or_documentation_resource'
                elsif path.match?(%r{(?:^|/)(?:tests?|test-integration|__tests__)/}i) || path.match?(/Tests?\.(?:swift|kt|java)\z/)
                  'test'
-               elsif path.match?(/\.(?:md|rst|adoc|txt)\z/i) || path.match?(%r{(?:^|/)(?:LICENSE|NOTICE)(?:[-.]|$)})
+               elsif path.match?(/\.(?:md|rst|adoc|txt)\z/i) || path.match?(%r{(?:^|/)(?:LICENSE|NOTICE)(?:[-.]|$)}) ||
+                     path.match?(%r{(?:^|/)[^/]+\.docc/(?:[^/]+/)*[^/]+\.tutorial\z})
                  'documentation'
                elsif path.match?(/\.(?:swift|kt|java|c|cpp|h|m|mm)\z/) && !path.end_with?('Package.swift')
                  'runtime_source'
-               elsif path.match?(/(?:Package\.swift|\.(?:yaml|yml|json|toml|xml|properties|kts|gradle|sh|rb|bat|resolved|pbxproj|xcscheme|xctestplan|xcconfig|plist|podspec|lock))\z/) || path.start_with?('.github/') || %w[.editorconfig .gitattributes .gitignore .gitmodules].include?(File.basename(path))
+               elsif path.match?(/(?:Package\.swift|\.(?:yaml|yml|json|toml|xml|properties|kts|gradle|sh|rb|bat|resolved|pbxproj|xcscheme|xctestplan|xcconfig|plist|podspec|lock))\z/) || path.start_with?('.github/') || %w[Makefile .editorconfig .gitattributes .gitignore .gitmodules].include?(File.basename(path)) ||
+                     path.match?(%r{\.xcworkspace/(?:contents\.xcworkspacedata|xcshareddata/WorkspaceSettings\.xcsettings)\z})
                  'build_or_dependency_configuration'
                else
                  'unsupported_change_format'
@@ -901,6 +1300,7 @@ module Maintenance
     end
 
     def evaluate(stages, age_eligible:, source_verified:, channel: 'stable')
+      require_relative 'assessment_exposure'
       gaps = REQUIRED.filter_map { |key| key unless stages.dig(key, 'state') == 'complete' }
       gaps << 'source_drift' unless source_verified
       baseline = stages.dig('qualification', 'baseline')
@@ -914,7 +1314,7 @@ module Maintenance
         recommendation = 'defer'; reason = 'release_age_blocked'
       elsif channel != 'stable'
         recommendation = 'defer'; reason = 'prerelease_adoption_requires_decision'
-      elsif stages.dig('security', 'blocking_findings') != []
+      elsif AssessmentExposure.blocking?(stages['security'])
         recommendation = 'defer'; reason = 'security_decision_required'
       else
         recommendation = 'adopt'; reason = 'exact_packet_ready_for_human_approval'

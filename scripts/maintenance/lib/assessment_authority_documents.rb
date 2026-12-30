@@ -74,8 +74,8 @@ module Maintenance
         'tree_sha' => revision['tree_sha'], 'tree_entries' => entries.size, 'selection_until' => revision['selection_until'])
     end
 
-    def document(http, commit, path, charge, expected_blob: nil)
-      url = API + '/contents/' + path + '?ref=' + commit
+    def document(http, commit, path, charge, expected_blob: nil, api: API)
+      url = api + '/contents/' + path + '?ref=' + commit
       data = http.get(url, max_bytes: 512 * 1024)
       raise Failure, 'authority_document_content_invalid' unless data.is_a?(Hash) && data['type'] == 'file' && data['encoding'] == 'base64' && data['path'] == path && data['content'].is_a?(String) && data['sha'].is_a?(String) && data['sha'].match?(SHA)
       raise Failure, 'authority_document_body_limit' unless data['size'].is_a?(Integer) && data['size'].between?(1, MAX_BODY)

@@ -42,13 +42,13 @@ module Maintenance
       result
     end
 
-    def bind(selection, references, phase:, now:, max_age_seconds:)
+    def bind(selection, references, phase:, now:, max_age_seconds:, registry: nil)
       return selection unless selection['state'] == 'selected'
 
       incomplete = selection.merge('state' => 'incomplete')
       jar = AssessmentCompilerLibraries::KOTLIN_COMPILER_JARS.fetch(phase)
       version = jar.fetch('version')
-      url = AssessmentCompilerLibraries.kotlin_compiler_jar_url(version)
+      url = AssessmentCompilerLibraries.kotlin_compiler_jar_url(version, registry)
       return incomplete unless selection['kotlin'] == version && max_age_seconds.is_a?(Integer) && max_age_seconds.positive?
 
       matched = references.select do |reference|

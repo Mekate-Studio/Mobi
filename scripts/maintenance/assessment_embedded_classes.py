@@ -49,6 +49,22 @@ def classes(stream):
     return result
 
 
+def log4j_classes(stream):
+    with zipfile.ZipFile(stream) as jar:
+        entries = jar.infolist()
+        if len(entries) > MAX_ENTRIES:
+            raise ValueError('embedded archive entry limit')
+        names = [entry.filename for entry in entries if re.fullmatch(
+            r'(?:META-INF/versions/[0-9]+/)?org/apache/log4j/.+\.class', entry.filename
+        )]
+        if len(set(names)) != len(names) or len(names) > 1024 or any(
+            len(name) > 512 or not NAME.fullmatch(name) or
+            any(part in ('', '.', '..') for part in name.split('/')) for name in names
+        ):
+            raise ValueError('unsupported Log4j namespace entry')
+        return sorted(names)
+
+
 def archive_text(jar, name):
     matches = [entry for entry in jar.infolist() if entry.filename == name]
     if len(matches) != 1:
@@ -182,6 +198,9 @@ if __name__ == '__main__':
             if len(payload) > MAX_CONTAINER:
                 raise ValueError('embedded publisher byte limit')
             value = classes(io.BytesIO(payload))
+        elif len(sys.argv) == 5 and sys.argv[1] == '--log4j-classes':
+            path, sha, size = sys.argv[2:]
+            value = selected(path, sha, int(size), log4j_classes)
         elif len(sys.argv) == 6 and sys.argv[1] == '--source-entry':
             path, sha, size, entry = sys.argv[2:]
 

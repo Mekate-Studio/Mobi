@@ -9,14 +9,17 @@ module Maintenance
   class AssessmentPublicationQueue
     ASSESSMENT_REQUESTS = 384
     ASSESSMENT_BYTES = 256 * 1024 * 1024
+    ASSESSMENT_SECONDS = 2700
+    CHECKPOINTED_ASSESSMENT_SECONDS = 5400
     LIMITS = { 'batches' => 8, 'publications_per_batch' => 32, 'batch_bytes' => 32 * 1024 * 1024,
       'requests' => 256, 'bytes' => 128 * 1024 * 1024, 'seconds' => 600 }.freeze
     TOTAL_BYTE_PAUSE = 'publication_total_byte_budget'
     ARCHIVE_HINT_REFUSAL = 'publication_archive_size_hint_insufficient'
     COMPACT_CHECKSUM_BYTES = 512
     COMPACT_CHECKSUM_REFUSAL = 'publication_compact_checksum_response_limit'
+    SELECTED_INPUT_RESERVE = { 'requests' => 48, 'bytes' => 16 * 1024 * 1024 }.freeze
     PAUSES = %w[provider_request_budget provider_total_byte_budget provider_deadline provider_retry_after_active provider_http_429
-      publication_request_budget publication_batch_byte_budget publication_deadline].push(TOTAL_BYTE_PAUSE).freeze
+      publication_request_budget publication_batch_byte_budget publication_deadline publication_selected_input_reserve].push(TOTAL_BYTE_PAUSE).freeze
     attr_reader :pending_count, :path
 
     def initialize(path:, binding:, now: nil, max_age_seconds: 86_400, batches: LIMITS['batches'], checksum_cache: nil)
@@ -72,7 +75,7 @@ module Maintenance
       created = Time.iso8601(@state.fetch('created_at')); now = @clock.call
       raise Failure, 'publication_checkpoint_expired_or_future' unless created <= now && now - created < LIMITS['seconds']
       outer = @expected['assessment_deadline'] && Time.iso8601(@expected['assessment_deadline'])
-      raise Failure, 'publication_assessment_deadline' if outer && (now >= outer || outer - created > 2700)
+      raise Failure, 'publication_assessment_deadline' if outer && (now >= outer || outer - created > CHECKPOINTED_ASSESSMENT_SECONDS)
       urls = @groups.map(&:first)
       raise Failure, 'invalid_publication_checkpoint_progress' unless @state['finished'].is_a?(Array) && @state['finished'].uniq == @state['finished'] && (@state['finished'] - urls).empty? && @state['batches'].is_a?(Array) && @state['batches'].size <= LIMITS['batches']
       ledger = @state.fetch('ledger')
@@ -97,6 +100,9 @@ module Maintenance
       raise Failure, 'invalid_publication_aggregate_cost' unless @state['base_requests'].is_a?(Integer) && @state['base_requests'] >= 0 && @state['base_bytes'].is_a?(Integer) && @state['base_bytes'] >= 0 &&
         @state['base_requests'] + ledger.size <= ASSESSMENT_REQUESTS && @state['base_bytes'] + charged <= ASSESSMENT_BYTES && charged <= LIMITS['bytes']
       validate_compiler_ranges(@state.fetch('retained_compiler_ranges'), now) if @state.key?('retained_compiler_ranges')
+      if (range = @state['current_compiler_ranges'])
+        raise Failure, 'compiler_jar_live_range_checkpoint_changed' unless range == current_compiler_ranges(now)
+      end
       responses = @state.fetch('responses')
       raise Failure, 'invalid_publication_response_set' unless responses.is_a?(Hash)
       retained = responses.select { |_url, response| response['state'] == 'retained' }
@@ -199,7 +205,9 @@ module Maintenance
         @state['finished'].include?(url) || @state['responses'].key?(url + '.sha256') || @state['responses'].key?(url)
       end
       groups.each do |publication, rows|
-        urls = rows.any? { |row| row.dig('lead', 'member') } ? [publication] : [publication + '.sha256', publication]
+        next if @expected['named_publications'] && AssessmentCompilerLibraries.compiler_jar_range_size(publication)
+
+        urls = @whole_publications.include?(publication) || rows.any? { |row| row.dig('lead', 'member') } ? [publication] : [publication + '.sha256', publication]
         urls.any? do |url|
           lane, limit = url.end_with?('.sha256') ? [:checksum, AssessmentPublicationChecksumCache::MAX_SIDECARS] :
             [:artifact, AssessmentPublicationChecksumCache::MAX_ARTIFACTS]
@@ -259,10 +267,29 @@ module Maintenance
       false
     end
 
+    def self.with_assessment_lease(root)
+      parent = File.join(root, '.maintenance')
+      raise Failure, 'Symlinked maintenance store' if File.symlink?(parent)
+      FileUtils.mkdir_p(parent)
+      lock_path = File.join(parent, 'release-assessment.lock')
+      raise Failure, 'Symlinked assessment lease' if File.symlink?(lock_path)
+      File.open(lock_path, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lease|
+        raise Failure, 'Assessment already active' unless lease.flock(File::LOCK_EX | File::LOCK_NB)
+
+        yield parent
+      end
+    end
+
     def self.resume(root, path, http: nil)
       root = File.realpath(root); path = File.expand_path(path, root)
       relative = path.delete_prefix(root + '/')
       raise Failure, 'publication_resume_requires_owned_queue' unless relative.match?(%r{\A\.maintenance/release-assessments/[0-9a-f]{32}/evidence/publication-queue\.json\z})
+      return with_assessment_lease(root) { resume_under_lease(root, path) } unless http
+
+      resume_under_lease(root, path, http: http)
+    end
+
+    def self.resume_under_lease(root, path, http: nil)
       data = read(path); binding = data.fetch('binding')
       current = source_binding(root)
       raise Failure, 'publication_resume_source_changed' unless current.all? { |key, value| binding[key] == value }
@@ -307,12 +334,13 @@ module Maintenance
       policy = JSON.parse(File.read(File.join(root, 'maintenance-policy.json')))
       queue = new(path: path, binding: binding.reject { |key, _| %w[phase_specifications_sha256 registry].include?(key) },
         max_age_seconds: policy.fetch('release_evidence_max_age_hours') * 3600,
-        checksum_cache: AssessmentPublicationChecksumCache.new(root, policy_sha256: current.fetch('policy_sha256')))
-      http ||= AssessmentHTTP.new(File.dirname(path), max_requests: LIMITS['requests'], seconds: LIMITS['seconds'], max_total_bytes: LIMITS['bytes'])
+        checksum_cache: AssessmentPublicationChecksumCache.new(root, policy_sha256: current.fetch('policy_sha256'), named_source: binding['named_publications']))
+      http ||= publication_resume_client(root, path, policy, current)
+      before = http.requests
       results = queue.collect(http, data.fetch('specifications'))
       raise Failure, 'publication_resume_source_changed' unless current == source_binding(root)
       report = { 'schema' => 1, 'scope' => 'publication_recovery_not_full_assessment_or_advisory_renewal', 'state' => 'incomplete',
-        'phases' => results, 'provider_requests' => http.requests, 'adoption_authorized' => false, 'retirement_authorized' => false,
+        'phases' => results, 'provider_requests' => http.requests - before, 'adoption_authorized' => false, 'retirement_authorized' => false,
         'assessment_prerequisite_complete' => false, 'old_packet_freshness_renewed' => false }
       report['sha256'] = Maintenance.digest(report)
       target = File.join(File.dirname(path), 'publication-recovery-' + SecureRandom.hex(8) + '.json')
@@ -320,6 +348,47 @@ module Maintenance
       report.slice('state', 'scope', 'sha256', 'provider_requests', 'adoption_authorized', 'assessment_prerequisite_complete').merge(
         'result' => target, 'phases' => results.transform_values { |row| row.slice('coverage', 'publication_queue', 'gaps') })
     end
+
+    def self.publication_resume_client(root, path, policy, current)
+      require_relative 'assessment_packet'
+
+      evidence = File.dirname(path)
+      report_path = File.join(File.dirname(evidence), 'report.json')
+      checkpoint = File.join(evidence, 'provider-budget.json')
+      persisted = File.exist?(checkpoint) || File.symlink?(checkpoint)
+      if persisted || File.file?(report_path)
+        report, _, = AssessmentPacket.read(root, report_path)
+        if persisted || report.key?('provider_charged_bytes')
+          require_relative '../adapters/assessment_qualification'
+          id = File.basename(File.dirname(evidence))
+          endpoint = AssessmentQualification.maven_endpoint(ENV['KOTLIN_DEFAULT_MAVEN_CENTRAL_URL'])
+          raise Failure, 'publication_resume_report_binding_changed' unless report['run_id'] == id
+
+          binding = current.merge('run_id' => id, 'maven_endpoint' => endpoint)
+          if (pair = report.dig('selection', 'kotlin_rehearsal'))
+            binding.merge!('kotlin_rehearsal' => pair, 'assessment_seconds' => report.fetch('bounds').fetch('seconds'))
+          end
+          if (named = report.dig('selection', 'kotlin_publications'))
+            binding['kotlin_publications'] = named
+            require_relative 'assessment_retained_provider'
+            retained_provider = AssessmentRetainedProvider.new(named, policy_sha256: binding.fetch('policy_sha256'))
+          end
+          if (seed = report['maven_cache_seed'])
+            require_relative 'assessment_maven_cache_seed'
+            raise Failure, 'Publication resume Maven cache seed changed' unless AssessmentMavenCacheSeed.bind(seed.fetch('report')) == seed
+
+            binding['maven_cache_seed'] = seed
+          end
+          return AssessmentHTTP.new(evidence, max_requests: ASSESSMENT_REQUESTS, max_total_bytes: ASSESSMENT_BYTES,
+            checkpoint: checkpoint, checkpoint_binding: binding, resume: true, retained_provider: retained_provider,
+            release_max_age: policy.fetch('release_evidence_max_age_hours') * 3600,
+            advisory_max_age: policy.fetch('advisory_max_age_hours') * 3600)
+        end
+      end
+      AssessmentHTTP.new(evidence, max_requests: LIMITS['requests'], seconds: LIMITS['seconds'], max_total_bytes: LIMITS['bytes'])
+    end
+
+    private_class_method :resume_under_lease, :publication_resume_client
 
     def self.retained_compiler_jars(root, path)
       require_relative 'assessment_packet'
@@ -435,6 +504,110 @@ module Maintenance
       end
     end
 
+    CURRENT_RANGE_FILE = 'selected-compiler-ranges.json'
+
+    def self.current_range_proof(directory, sha, policy_sha256:, registry:, specifications:, now:, max_age:)
+      proof = read_compiler_range_proof(File.join(directory, CURRENT_RANGE_FILE), sha, policy_sha256: policy_sha256, registry: registry)
+      references = AssessmentCompilerLibraries::KOTLIN_COMPILER_JARS.map do |phase, jar|
+        url = AssessmentCompilerLibraries.kotlin_compiler_jar_url(jar.fetch('version'), registry)
+        inputs = specifications.fetch(phase).fetch('inputs').select { |input| input['state'] == 'reference_lead' && input.dig('lead', 'url') == url }
+        raise Failure, 'compiler_jar_range_current_selection_changed' unless inputs.one?
+
+        replay_range_reference(directory, proof, phase, inputs.first, now: now, max_age: max_age)
+      end
+      { 'sha256' => sha, 'references' => references, 'provider_requests' => proof.fetch('provider_requests'), 'charged_bytes' => proof.fetch('charged_bytes') }
+    end
+
+    def current_compiler_ranges(now)
+      range = @state.fetch('current_compiler_ranges')
+      @checked_live_ranges ||= self.class.current_range_proof(@directory, range.fetch('sha256'), policy_sha256: @expected.fetch('policy_sha256'),
+        registry: @expected.fetch('registry'), specifications: @specifications, now: now, max_age: @max_age)
+    end
+
+    def acquire_current_compiler_ranges(http)
+      return if @state.key?('retained_compiler_ranges') || @state.key?('current_compiler_range_attempt') || !@expected['named_publications']
+
+      source = @expected.fetch('named_publications')
+      targets, binding = self.class.retained_compiler_jars(File.expand_path('../../../..', source.fetch('file')), source.fetch('file'))
+      raise Failure, 'compiler_jar_named_packet_changed' unless binding.fetch('retained_packet_sha256') == source.fetch('packet_sha256')
+
+      targets.each do |phase, target|
+        inputs = @specifications.fetch(phase).fetch('inputs').select do |input|
+          input['state'] == 'reference_lead' && input.dig('lead', 'url') == target.fetch('url')
+        end
+        unless inputs.one? && inputs.first.fetch('path') == target.fetch('input_path') &&
+               inputs.first.fetch('identity').slice('sha256', 'bytes') == target.fetch('identity') &&
+               self.class.exact_compiler_archive?(@specifications.fetch(phase), inputs.first, target.fetch('identity'))
+          raise Failure, 'compiler_jar_range_current_selection_changed'
+        end
+        raise Failure, 'compiler_jar_range_already_processed' if @state.fetch('finished').include?(target.fetch('url'))
+      end
+      @state['current_compiler_range_attempt'] = 'started'; save
+      if reuse_named_compiler_ranges(source)
+        commit_current_compiler_ranges(targets, 'reused_named'); return
+      end
+
+      before = http.requests; bytes = http.charged_bytes
+      phases = self.class.collect_compiler_jar_ranges(http, targets, retain_chunks: true)
+      failures = phases.values.filter_map { |phase| phase['reason'] }
+      raise Failure, failures.first if failures.any?
+
+      proof = binding.merge('schema' => 1, 'state' => 'compiler_jars_verified', 'scope' => 'retained_compiler_jar_range_proof',
+        'phases' => phases, 'provider_requests' => http.requests - before, 'charged_bytes' => http.charged_bytes - bytes,
+        'provider_failures' => [], 'chunks_retained' => true, 'limits' => LIMITS, 'transport_sha256' => Maintenance.file_sha('/usr/bin/curl'))
+      proof['sha256'] = Maintenance.digest(proof)
+      RunStore.atomic(File.join(@directory, CURRENT_RANGE_FILE), proof)
+      @state['current_compiler_ranges'] = { 'sha256' => proof.fetch('sha256') }
+      commit_current_compiler_ranges(targets, 'matched')
+    rescue Failure => error
+      @state.delete('current_compiler_ranges')
+      @state['current_compiler_range_attempt'] = error.message; save
+    end
+
+    def reuse_named_compiler_ranges(source)
+      file = source.fetch('file')
+      packet, _file, seal = AssessmentPacket.read(File.expand_path('../../../..', file), file)
+      raise Failure, 'compiler_jar_named_packet_changed' unless seal == source.fetch('packet_sha256')
+
+      ranges = packet.fetch('assessments').find { |row| row['assessment_started'] }.dig('stages', 'security', 'current_compiler_ranges')
+      return false unless ranges
+
+      origin = File.join(File.dirname(file), 'evidence')
+      proof_path = File.join(origin, CURRENT_RANGE_FILE)
+      proof = self.class.read_compiler_range_proof(proof_path, ranges.fetch('sha256'),
+        policy_sha256: @expected.fetch('policy_sha256'), registry: @expected.fetch('registry'))
+      now = @clock.call
+      return false if proof.fetch('phases').values.any? do |phase|
+        phase.fetch('range_receipts').any? { |receipt| now - Time.iso8601(receipt.fetch('retrieved_at')) > @max_age }
+      end
+
+      checked = self.class.current_range_proof(origin, ranges.fetch('sha256'), policy_sha256: @expected.fetch('policy_sha256'),
+        registry: @expected.fetch('registry'), specifications: @specifications, now: now, max_age: @max_age)
+      proof.fetch('phases').each_value do |phase|
+        phase.fetch('range_receipts').each do |receipt|
+          sha, length = receipt.values_at('sha256', 'bytes')
+          bytes = self.class.read_range_file(File.join(origin, sha + '.body'), length, exact: length)
+          raise Failure, 'compiler_jar_range_replay_chunk_changed' unless Digest::SHA256.hexdigest(bytes) == sha
+
+          path = File.join(@directory, sha + '.body')
+          if File.exist?(path)
+            AssessmentPacket.reference!(path, sha)
+          else
+            File.open(path, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) { |stream| stream.write(bytes) }
+          end
+        end
+      end
+      RunStore.atomic(File.join(@directory, CURRENT_RANGE_FILE), proof)
+      @state['current_compiler_ranges'] = checked
+      true
+    end
+
+    def commit_current_compiler_ranges(targets, attempt)
+      @state['current_compiler_ranges'] = current_compiler_ranges(@clock.call)
+      @state['finished'].concat(targets.values.map { |target| target.fetch('url') })
+      @state['current_compiler_range_attempt'] = attempt; save
+    end
+
     def self.verify_compiler_jar_ranges(root, path, output:)
       require_relative 'release_assessment'
 
@@ -482,10 +655,21 @@ module Maintenance
       jar = library::KOTLIN_COMPILER_JARS.fetch(phase)
       url = library.kotlin_compiler_jar_url(jar.fetch('version'))
       rows = Array(@specifications.dig(phase, 'inputs')).select { |input| input['state'] == 'reference_lead' && input.dig('lead', 'url') == url }
+      unless rows.one? && @groups.to_h.fetch(url).one?
+        raise Failure, 'compiler_jar_range_current_selection_changed'
+      end
+
+      self.class.replay_range_reference(directory, proof, phase, rows.first, now: now, max_age: @max_age)
+    end
+
+    def self.replay_range_reference(directory, proof, phase, input, now:, max_age:)
+      library = AssessmentCompilerLibraries
+      jar = library::KOTLIN_COMPILER_JARS.fetch(phase)
+      url = library.kotlin_compiler_jar_url(jar.fetch('version'), proof.fetch('registry'))
       entry = proof.fetch('phases').fetch(phase)
       identity = entry.fetch('identity')
-      unless rows.one? && @groups.to_h.fetch(url).one? && entry.values_at('url', 'input_path') == [url, rows.first.fetch('path')] &&
-          identity == rows.first.fetch('identity').slice('sha256', 'bytes') && entry['observed'] == identity &&
+      unless input.dig('lead', 'url') == url && entry.values_at('url', 'input_path') == [url, input.fetch('path')] &&
+          identity == input.fetch('identity').slice('sha256', 'bytes') && entry['observed'] == identity &&
           entry['state'] == 'published_library_bytes_match' && identity.fetch('bytes') == jar.fetch('bytes')
         raise Failure, 'compiler_jar_range_current_selection_changed'
       end
@@ -507,13 +691,13 @@ module Maintenance
         stamp = Time.iso8601(receipt.fetch('retrieved_at'))
         unless receipt.values_at('url', 'offset', 'bytes', 'total_bytes', 'request_sha256') == [url, offset, length, total, Maintenance.digest(requested)] &&
             tag.is_a?(String) && tag.match?(/\A"[\x21\x23-\x7e]{1,128}"\z/) && (!etag || tag == etag) &&
-            (!stamps.last || stamp >= stamps.last) && stamp <= now && now - stamp <= @max_age && AssessmentPacket::SHA.match?(sha.to_s)
+            (!stamps.last || stamp >= stamps.last) && stamp <= now && now - stamp <= max_age && AssessmentPacket::SHA.match?(sha.to_s)
           raise Failure, 'compiler_jar_range_replay_receipt_invalid'
         end
         etag ||= tag
         first ||= receipt.fetch('retrieved_at')
         stamps << stamp
-        body = self.class.read_range_file(File.join(directory, sha + '.body'), AssessmentHTTP::MAX_BYTES, exact: length)
+        body = read_range_file(File.join(directory, sha + '.body'), AssessmentHTTP::MAX_BYTES, exact: length)
         raise Failure, 'compiler_jar_range_replay_chunk_changed' unless Digest::SHA256.hexdigest(body) == sha
 
         digest.update(body)
@@ -523,7 +707,7 @@ module Maintenance
         raise Failure, 'compiler_jar_range_replay_jar_changed'
       end
 
-      rows.first.fetch('lead').slice('component', 'extension', 'url').merge('state' => 'collected', 'identity' => identity,
+      input.fetch('lead').slice('component', 'extension', 'url').merge('state' => 'collected', 'identity' => identity,
         'authority' => 'published_artifact_range_replay', 'request_url' => url, 'retrieved_at' => first,
         'receipt_sha256' => Maintenance.digest(receipts), 'range_proof_sha256' => proof.fetch('sha256'),
         'range_proof_packet_sha256' => proof.fetch('retained_packet_sha256'), 'range_proof_phase' => phase)
@@ -537,23 +721,32 @@ module Maintenance
       directory = File.join(store, name)
       raise Failure, 'compiler_jar_range_directory_invalid' unless File.realpath(directory) == directory
 
-      proof = JSON.parse(self.class.read_range_file(File.join(directory, 'result.json'), 64 * 1024))
+      proof = self.class.read_compiler_range_proof(File.join(directory, 'result.json'), sha,
+        policy_sha256: @expected.fetch('policy_sha256'), registry: @expected.fetch('registry'))
+      references = %w[baseline candidate].map { |phase| compiler_range_reference(directory, proof, phase, now) }
+      { 'origin' => origin, 'references' => references, 'original_acquisition' => proof.slice('provider_requests', 'charged_bytes') }
+    end
+
+    def self.read_compiler_range_proof(path, sha, policy_sha256:, registry: nil)
+      raise Failure, 'compiler_jar_range_directory_invalid' unless File.realpath(File.dirname(path)) == File.dirname(path)
+
+      proof = JSON.parse(read_range_file(path, 64 * 1024))
       unless proof.values_at('schema', 'scope', 'state', 'chunks_retained', 'sha256', 'limits') ==
           [1, 'retained_compiler_jar_range_proof', 'compiler_jars_verified', true, sha, LIMITS] &&
           Maintenance.digest(proof.reject { |key, _| key == 'sha256' }) == sha &&
-          proof.values_at('registry', 'policy_sha256') == @expected.values_at('registry', 'policy_sha256') &&
+          proof['policy_sha256'] == policy_sha256 && (!registry || proof['registry'] == registry) &&
+          proof['registry'].to_s.match?(%r{\Ahttps://(?:maven-central\.storage-download\.googleapis\.com|repo\.maven\.apache\.org)/maven2/?\z}) &&
           proof.fetch('phases').keys.sort == %w[baseline candidate] && AssessmentPacket::SHA.match?(proof.fetch('retained_packet_sha256').to_s) &&
           proof['transport_sha256'] == Maintenance.file_sha('/usr/bin/curl')
         raise Failure, 'compiler_jar_range_origin_invalid'
       end
-      references = %w[baseline candidate].map { |phase| compiler_range_reference(directory, proof, phase, now) }
-      cost = proof.slice('provider_requests', 'charged_bytes')
-      unless proof['provider_failures'] == [] && cost.values_at('provider_requests', 'charged_bytes') ==
-          [proof.fetch('phases').values.sum { |phase| phase.fetch('range_receipts').size }, references.sum { |reference| reference.dig('identity', 'bytes') }]
+      phases = proof.fetch('phases').values
+      unless proof['provider_failures'] == [] && proof.values_at('provider_requests', 'charged_bytes') ==
+          [phases.sum { |phase| phase.fetch('range_receipts').size }, phases.sum { |phase| phase.fetch('identity').fetch('bytes') }]
         raise Failure, 'compiler_jar_range_origin_cost_invalid'
       end
 
-      { 'origin' => origin, 'references' => references, 'original_acquisition' => cost }
+      proof
     end
 
     def reuse_compiler_ranges
@@ -630,6 +823,15 @@ module Maintenance
         raise Failure, TOTAL_BYTE_PAUSE if limit > available
       end
       raise Failure, 'publication_batch_byte_budget' if used - @batch_start_bytes + limit > LIMITS['batch_bytes']
+      if @expected['named_publications']
+        begin
+          http.require_capacity!(requests: SELECTED_INPUT_RESERVE.fetch('requests') + 1, bytes: SELECTED_INPUT_RESERVE.fetch('bytes') + limit)
+        rescue Failure => error
+          raise unless %w[provider_request_budget provider_total_byte_budget].include?(error.message)
+
+          raise Failure, 'publication_selected_input_reserve'
+        end
+      end
       # Persist the worst-case cost before transport. A crash cannot erase an
       # issued request or give a fresh process a new quota.
       reservation = { 'url' => url, 'limit' => limit, 'charged_bytes' => limit, 'state' => 'reserved' }
@@ -675,7 +877,7 @@ module Maintenance
       AssessmentCompilerLibraries.reference(http, url, rows,
         fetch: ->(target, limit) { fetch(http, target, limit, cached_only: cached_only) }, artifact_fallback: true,
         maplibre_archive: maplibre_archive_identity(url), jar_fallback: @jar_fallbacks[url],
-        retained_body: @state.dig('responses', url, 'state') == 'retained')
+        retained_body: @whole_publications.include?(url) || @state.dig('responses', url, 'state') == 'retained')
     rescue Failure => error
       raise if cached_only && %w[publication_cached_response_missing publication_body_changed publication_receipt_mismatch].include?(error.message)
       rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url').merge('state' => 'incomplete', 'reason' => error.message)
@@ -685,10 +887,17 @@ module Maintenance
       raise Failure, 'publication_queue_directory_mismatch' unless File.realpath(@directory) == @directory && File.realpath(http.output) == @directory
       AssessmentCompilerPlugins.artifact_url('group' => 'example', 'name' => 'registry-validation', 'version' => '1')
       @checked_compiler_ranges = nil
+      @checked_live_ranges = nil
       @specifications = specifications
       @groups = AssessmentCompilerLibraries.publications(specifications)
+      @whole_publications = @binding.fetch('selected_whole_publications', []) & @groups.map(&:first)
+      @groups = @groups.sort_by.with_index { |(url, _), index| [@whole_publications.include?(url) ? 0 : 1, index] } if @whole_publications.any?
       @maplibre_archive = AssessmentCompilerLibraries.paired_maplibre_archive(specifications)
       @jar_fallbacks = AssessmentCompilerLibraries.scoped_jar_fallbacks(specifications)
+      # Oversized selected compiler JARs use the paired range route.
+      @whole_publications = @whole_publications.select do |url|
+        @jar_fallbacks.key?(url) || AssessmentCompilerLibraries.direct_fallback_limit(@groups.to_h.fetch(url))
+      end
       @archive_size_hints = @groups.filter_map do |url, rows|
         next if maplibre_archive_identity(url)
 
@@ -713,7 +922,9 @@ module Maintenance
         validate
         reuse_publications
         reuse_compiler_ranges
-        retained_ranges = @state.fetch('retained_compiler_ranges', {})
+        acquire_current_compiler_ranges(http)
+        live_ranges = @state['current_compiler_ranges']
+        retained_ranges = live_ranges || @state.fetch('retained_compiler_ranges', {})
         references = retained_ranges.fetch('references', []).dup
         ranged = references.map { |reference| reference.fetch('url') }
         references.concat(@groups.filter_map do |url, rows|
@@ -764,9 +975,11 @@ module Maintenance
           'created_at' => @state['created_at'], 'limits' => LIMITS, 'checkpoint_sha256' => @state['sha256'], 'reason' => stop_reason }
         if ranged.any?
           cost['retained_compiler_range_publications'] = ranged.size
-          cost['retained_compiler_range_proof'] = retained_ranges.fetch('origin').fetch('sha256')
-          cost['retained_compiler_range_original_acquisition'] = retained_ranges.fetch('original_acquisition')
+          cost['retained_compiler_range_proof'] = live_ranges ? live_ranges.fetch('sha256') : retained_ranges.fetch('origin').fetch('sha256')
+          cost['retained_compiler_range_original_acquisition'] = live_ranges ? live_ranges.slice('provider_requests', 'charged_bytes') : retained_ranges.fetch('original_acquisition')
         end
+        cost['current_compiler_range_attempt'] = @state['current_compiler_range_attempt'] if @state.key?('current_compiler_range_attempt')
+        cost['selected_input_reserve'] = SELECTED_INPUT_RESERVE if @expected['named_publications']
         specifications.to_h do |phase, spec|
           [phase, spec ? AssessmentCompilerLibraries.bind(spec, references).merge('publication_queue' => cost) : { 'state' => 'not_requested', 'gaps' => [], 'publication_queue' => cost }]
         end

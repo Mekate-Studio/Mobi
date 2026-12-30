@@ -19,8 +19,13 @@ require_relative 'lib/assessment_embedded_classes'
 require_relative 'lib/assessment_non_jar_ownership'
 require_relative 'lib/assessment_ios_sdk_inventory'
 require_relative 'lib/assessment_provider_trace'
+require_relative 'lib/assessment_swift_provider'
+require_relative 'lib/assessment_maven_cache_seed'
+require_relative 'lib/assessment_gradle_accessor_scope'
+require_relative 'lib/assessment_exclusion_checks'
 require_relative 'adapters/assessment_qualification'
 require 'base64'
+require 'etc'
 
 module Maintenance
   class AssessmentCheck < KotlinCheck
@@ -31,6 +36,7 @@ module Maintenance
       @env['JAVA_HOME'] = host.fetch('java_home')
       @env['KOTLIN_DEFAULT_MAVEN_CENTRAL_URL'] = host['maven_central_url'] if host['maven_central_url']
       @env['MOBI_GRADLE_DISTRIBUTION_ARCHIVE'] = host['delegated_gradle_archive_seed'] if host['delegated_gradle_archive_seed']
+      @env['KOTLIN_MISSING_ARTIFACT_RETRIES'] = '2' if host['controlled_swift_seed']
     end
 
     def self.prepare_index(work, paths, control)
@@ -49,7 +55,12 @@ module Maintenance
 
     def command(name, argv)
       if @native && AssessmentLocalKlibs::COMMANDS.include?(name)
-        return observe_local_klibs(name) { super }
+        return with_controlled_swift_packages do
+          text = observe_local_klibs(name) { super }
+          record_selected_swift_checkouts(name)
+          record_controlled_swift_checkout(name) if @controlled_swift_environment
+          text
+        end
       end
 
       sdk = @env['ANDROID_SDK_ROOT']
@@ -75,7 +86,7 @@ module Maintenance
       java = @env.fetch('JAVA_HOME')
       image_before = AssessmentJvmSystemImage.sample(java) if image_output
       start_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
-      text = super
+      text = with_gradle_accessor_capture(name) { super }
       end_ns = Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
       after = AssessmentAndroidSDKPlatform.command_sample(sdk)
       (@sdk_command_windows ||= {})[name] = { 'before' => before, 'after' => after, 'start_ns' => start_ns, 'end_ns' => end_ns }
@@ -88,6 +99,37 @@ module Maintenance
       if prior
         ARCHIVE_READ_ENV.each { |key| @env.delete(key) }
         @env.merge!(prior)
+      end
+    end
+
+    def with_gradle_accessor_capture(name)
+      return yield unless @assessment_host['gradle_accessor_capture'] && AssessmentAndroidSDKPlatform::ANDROID_COMMANDS.include?(name)
+
+      gradle = @env.fetch('GRADLE_USER_HOME')
+      unless @gradle_accessor_directory
+        directory = File.join(@control, 'delegated-gradle-accessor-observations')
+        Dir.mkdir(directory, 0o700)
+        @gradle_accessor_directory = directory
+      end
+      script = File.join(gradle, 'init.d', 'mobi-gradle-accessors.gradle')
+      raise Failure, 'Gradle accessor observer target already exists' if File.exist?(script) || File.symlink?(script)
+
+      FileUtils.cp(File.join(@work, 'scripts', 'maintenance', 'adapters', 'delegated_gradle_controls.gradle'), script)
+      keys = %w[MOBI_GRADLE_CONTROL_OUTPUT MOBI_GRADLE_CONTROL_WORK MOBI_GRADLE_CONTROL_NONCE]
+      prior = @env.slice(*keys)
+      nonce = @native.nonce
+      @env.merge!(keys.zip([@gradle_accessor_directory, @work, nonce]).to_h)
+      text = yield
+      if name == 'android-build-debug'
+        proof = AssessmentGradleAccessorScope.capture(@work, gradle, @gradle_accessor_directory, nonce)
+        write_evidence(AssessmentGradleAccessorScope::FILE, proof)
+      end
+      text
+    ensure
+      if prior
+        keys.each { |key| @env.delete(key) }
+        @env.merge!(prior)
+        File.unlink(script)
       end
     end
 
@@ -225,7 +267,15 @@ module Maintenance
       # This cache is owned and removed with this phase. Do not share candidate
       # packages with the baseline or reuse test DerivedData for the Debug build.
       @env['MOBI_XCODE_PACKAGES_DIR'] = File.join(@cache, 'swiftpm-checkouts')
+      @env['MOBI_ASSESS_SWIFT_LOCK'] = '1'
       @report['environment']['swift_package_checkouts'] = 'phase_owned_test_and_build_only'
+      lock_path = File.join(@work, AssessmentSwiftResolver::LOCK)
+      begin
+        @assessment_swift_lock = AssessmentSwiftProvider.lock(File.binread(lock_path))
+      rescue Failure, Errno::ENOENT => error
+        @report['swift_checkout_capture_gap'] = error.is_a?(Failure) ? error.message : 'swift_checkout_lock_missing'
+      end
+      prepare_controlled_swift_packages if @assessment_host['controlled_swift_seed']
       # Reuse the existing observer in the owned Gradle home. Its unsupported
       # transform/AGP APIs keep their explicit gaps; version guards stay intact.
       init = File.join(@env.fetch('GRADLE_USER_HOME'), 'init.d')
@@ -239,6 +289,91 @@ module Maintenance
       @provider_capture = capture
       write_evidence('provider-method-capture', capture)
       @env['JAVA_TOOL_OPTIONS'] = [@env['JAVA_TOOL_OPTIONS'], @native.tag, options].compact.join(' ') if options
+    end
+
+    def prepare_controlled_swift_packages
+      require_relative 'lib/assessment_swift_resolver'
+      seed = @assessment_host.fetch('controlled_swift_seed')
+      @report['environment']['swift_mobile_build_maven'] = @assessment_host['maven_central_url'] if seed['build_maven_endpoint']
+      path = seed.fetch('path')
+      AssessmentPacket.reference!(path, seed.fetch('sha256'))
+      input = JSON.parse(File.read(path))
+      lock = File.join(@work, AssessmentSwiftResolver::LOCK)
+      bytes = File.binread(lock)
+      pins = JSON.parse(bytes).fetch('pins')
+      if seed['verify_all_pins']
+        @controlled_swift_pins = AssessmentSwiftResolver.locked_source_pins(bytes)
+        @controlled_swift_lock_sha256 = Digest::SHA256.hexdigest(bytes)
+      end
+      selection = seed.fetch('selection')
+      @controlled_swift_pin = pins.find { |pin| pin['identity'] == selection.fetch('identity') }
+      version = selection.fetch(@report['phase'] == 'candidate' ? 'version' : 'baseline')
+      unless @controlled_swift_pin&.dig('state', 'version') == version &&
+             (@report['phase'] != 'candidate' || @controlled_swift_pin.dig('state', 'revision') == selection.fetch('revision'))
+        raise Failure, 'Controlled Swift lock does not bind the selected phase'
+      end
+      @controlled_swift_environment = AssessmentSwiftResolver.local_package_environment(input, pins,
+        config: File.join(@cache, 'swift-git-config'), home: @env.fetch('HOME'), temp: @env.fetch('TMPDIR'),
+        developer: @assessment_host.fetch('developer_dir')).reject { |key, _| %w[PATH LC_ALL].include?(key) }
+      package_cache = File.join(@cache, 'swiftpm-artifacts')
+      FileUtils.mkdir_p(File.join(package_cache, 'artifacts'))
+      FileUtils.cp(input.fetch('archive').fetch('path'), File.join(package_cache, 'artifacts'))
+      @controlled_swift_environment['MOBI_XCODE_LOCAL_PACKAGE_CACHE'] = package_cache
+      @controlled_swift_checks = []
+      with_controlled_swift_packages do
+        command('swift-lock-resolution', ['/usr/bin/xcodebuild', '-resolvePackageDependencies', '-project',
+          File.join(@work, 'ios-app/module.xcodeproj'), '-scheme', 'app', '-scmProvider', 'system',
+          '-packageCachePath', package_cache, '-clonedSourcePackagesDirPath', @env.fetch('MOBI_XCODE_PACKAGES_DIR'),
+          '-derivedDataPath', File.join(@output, 'swift-lock-derived'), '-onlyUsePackageVersionsFromResolvedFile'])
+        record_controlled_swift_checkout('swift-lock-resolution')
+      end
+    end
+
+    def with_controlled_swift_packages
+      prior = @env
+      @env = @env.merge(@controlled_swift_environment) if @controlled_swift_environment
+      yield
+    ensure
+      @env = prior
+    end
+
+    def record_selected_swift_checkouts(check)
+      return unless AssessmentSwiftProvider::CHECKS.include?(check) && @assessment_swift_lock
+
+      path = File.join(@work, AssessmentSwiftResolver::LOCK)
+      sha = Maintenance.file_sha(path) if File.file?(path) && !File.symlink?(path)
+      @assessment_swift_observations ||= {}
+      @assessment_swift_observations[check] = AssessmentSwiftProvider.observe(@assessment_swift_lock, @env.fetch('MOBI_XCODE_PACKAGES_DIR'), sha)
+      write_evidence(File.basename(AssessmentSwiftProvider::FILE, '.json'), { 'schema' => 1, 'phase' => @report.fetch('phase'),
+        'lock_sha256' => @assessment_swift_lock.fetch('sha256'), 'observations' => @assessment_swift_observations })
+    end
+
+    def record_controlled_swift_checkout(check)
+      pin = @controlled_swift_pin
+      identity = pin.fetch('identity')
+      lock_sha = Maintenance.file_sha(File.join(@work, AssessmentSwiftResolver::LOCK))
+      witness = { 'phase' => @report.fetch('phase'), 'identity' => identity, 'version' => pin.dig('state', 'version'), 'lock_sha256' => lock_sha }
+      if @controlled_swift_pins
+        raise Failure, 'Generated workspace changed the Swift lock during qualification' unless lock_sha == @controlled_swift_lock_sha256
+
+        witness['pins'] = @controlled_swift_pins.to_h do |name, locked|
+          [name, locked.merge('revision' => verified_swift_checkout(name, locked.fetch('revision')))]
+        end
+        witness['checkout_revision'] = witness['pins'].fetch(identity).fetch('revision')
+      else
+        witness['checkout_revision'] = verified_swift_checkout(identity, pin.dig('state', 'revision'))
+      end
+      @controlled_swift_checks << check
+      write_evidence('swift-locked-input', witness.merge('checks' => @controlled_swift_checks))
+    end
+
+    def verified_swift_checkout(identity, locked_revision)
+      path = File.join(@env.fetch('MOBI_XCODE_PACKAGES_DIR'), 'checkouts', identity)
+      revision = AssessmentSwiftResolver.local_git(@controlled_swift_environment.merge('PATH' => '/usr/bin:/bin', 'GIT_NO_REPLACE_OBJECTS' => '1'),
+        '-C', path, 'rev-parse', '--verify', 'HEAD').strip
+      raise Failure, "Generated workspace changed the selected Swift checkout for #{identity}" unless revision == locked_revision
+
+      revision
     end
 
     def observe_native!
@@ -381,6 +516,10 @@ module Maintenance
         RunStore.atomic(File.join(@control, 'evidence.json'), @report)
         return prerequisite
       end
+      if (seed = @assessment_host['maven_cache_seed'])
+        AssessmentMavenCacheSeed.stage(seed, toolchain: @version, home: @env.fetch('HOME'), cache: @cache)
+        write_evidence('maven-cache-seed', AssessmentMavenCacheSeed.phase_receipt(seed, @report.fetch('phase')))
+      end
       outcome = super
       begin
         # Capture once before inspection, so incidental cache files cannot spend
@@ -418,6 +557,16 @@ module Maintenance
         end
         data['swift_locks'] = locks
         write_evidence('assessment-provenance', data)
+        debug_passed = @report.fetch('commands').any? { |job| job.values_at('check', 'classification', 'exit') == ['android-build-debug', 'passed', 0] }
+        roots = { 'cache' => @cache, 'home' => @env.fetch('HOME') }
+        exclusion_inputs = AssessmentExclusionChecks.capture(@report.fetch('phase'), data, platform: Etc.uname.fetch(:sysname),
+          debug_passed: debug_passed) do |carrier|
+          root = roots.fetch(carrier.fetch('scope'))
+          path = File.join(root, carrier.fetch('path'))
+          BuildInputs.safe_file!(path, root)
+          path
+        end
+        write_evidence(AssessmentExclusionChecks::FILE, exclusion_inputs)
       rescue StandardError => error
         @report['provenance_failure'] = error.is_a?(Failure) ? error.message : error.class.name
       ensure

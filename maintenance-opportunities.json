@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "entries": [
+    {
+      "id": "nearby-return-value-checker",
+      "title": "Check discarded Nearby freshness decisions",
+      "state": "qualification_proposed",
+      "required_versions": { "kotlin": "2.5.0" },
+      "source_files": {
+        "shared-feature-nearby-vehicle-map/src/NearbyVehicleMapFreshnessPolicy.kt": "7f171c74d9739ef238ec5d609b513136055e820d17801fae21d8f6712f220237",
+        "shared-feature-nearby-vehicle-map/src/NearbyVehicleMapFeatureService.kt": "afb64aab7ef5c3757d1a08607a0625d57b207e897587ff08a50679030e2fff99"
+      },
+      "evidence": "docs/maintenance/evidence/2026-12-25-kotlin-250-opportunity-replay.md",
+      "proposal": "In an isolated patch, mark NearbyVehicleMapFreshnessPolicy with MustUseReturnValues and compare it with the unchanged policy.",
+      "benefit": "A discarded refresh decision or overlay triggers a diagnostic at the Kotlin call site.",
+      "cost": "Extends diagnostics for consumers of the policy and may require deliberate discards to be made explicit.",
+      "qualification": [
+        "An intentionally discarded shouldRefresh result produces the expected diagnostic while its real consumers compile.",
+        "Nearby freshness, stale-window and cancellation behavior is preserved.",
+        "The native export surface and existing app checks are unchanged."
+      ]
+    }
+  ]
+}

@@ -25,5 +25,18 @@ module Maintenance
       AssessmentJetBrainsDelivery.signed_target(path && DELIVERY_ROOT + path, headers, failure: 'toolchain_artifact_redirect_scope')
     end
 
+    def archive_path(url)
+      return unless url.start_with?(REGISTRY + '/')
+
+      path = url.delete_prefix(REGISTRY)
+      match = %r{\A/org/jetbrains/kotlin/kotlin-cli/(?<version>[^/]+)/kotlin-cli-\k<version>-dist\.tgz\z}.match(path)
+      path if match && AssessmentReleaseNames.strict?(match[:version])
+    end
+
+    def archive_redirect_target(url, headers)
+      path = archive_path(url)
+      AssessmentJetBrainsDelivery.signed_target(path && DELIVERY_ROOT + path, headers, failure: 'toolchain_archive_redirect_scope')
+    end
+
   end
 end

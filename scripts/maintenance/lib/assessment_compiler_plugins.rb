@@ -106,9 +106,9 @@ module Maintenance
       result.merge('gaps' => [error.is_a?(Failure) ? error.message : 'compiler_plugin_settings_unavailable'])
     end
 
-    def artifact_url(component)
+    def artifact_url(component, registry = nil)
       component!(component)
-      root = ENV.fetch('KOTLIN_DEFAULT_MAVEN_CENTRAL_URL', 'https://repo.maven.apache.org/maven2').delete_suffix('/')
+      root = (registry || ENV.fetch('KOTLIN_DEFAULT_MAVEN_CENTRAL_URL', 'https://repo.maven.apache.org/maven2')).delete_suffix('/')
       raise Failure, 'unsupported_plugin_reference_registry' unless root.match?(%r{\Ahttps://(?:repo\.maven\.apache\.org|maven-central\.storage-download\.googleapis\.com)/maven2\z})
       root = 'https://dl.google.com/dl/android/maven2' if component['group'].start_with?('androidx.', 'com.android.')
       root + '/' + component['group'].tr('.', '/') + '/' + component['name'] + '/' + component['version'] + '/' + component['name'] + '-' + component['version'] + '.jar'

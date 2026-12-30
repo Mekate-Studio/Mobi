@@ -69,6 +69,55 @@ module PublicationQueueTest
     [cache, report, file]
   end
 
+  test('selected whole publisher bytes precede the routine checksum queue under the same request cap') do
+    fixture(3) do |directory, specs, transport|
+      publications = Maintenance::AssessmentCompilerLibraries.publications(specs).map(&:first)
+      requests = []
+      client = http(directory, ->(url) { requests << url; transport.call(url) })
+      with_limits('requests' => 1) do
+        runner = MOD.new(path: File.join(directory, 'publication-queue.json'),
+          binding: binding.merge('selected_whole_publications' => [publications.last]))
+        phases = runner.collect(client, specs)
+        assert(requests == [publications.last] && client.requests == 1)
+        assert(phases.values.all? do |phase|
+          phase.dig('publication_queue', 'pending_publications') == 2 &&
+            phase.fetch('references').any? { |row| row.values_at('url', 'authority') == [publications.last, 'published_artifact_bytes'] }
+        end)
+      end
+    end
+  end
+
+  test('a paused routine queue leaves reserved requests for the paired selected archive') do
+    fixture(2) do |directory, specs, _transport|
+      selected = { 'group' => 'example', 'name' => 'selected', 'version' => '1' }
+      identity = { 'sha256' => Digest::SHA256.hexdigest('selected bytes'), 'bytes' => 'selected bytes'.bytesize }
+      url = Maintenance::AssessmentSecurity.archive_jar_url(selected) + '.sha256'
+      transport = lambda do |target, payload = nil|
+        next JSON.generate('results' => payload.fetch('queries').map { {} }) if target.end_with?('/querybatch')
+        raise "Unexpected publication request #{target}" unless target == url
+
+        identity.fetch('sha256')
+      end
+      inputs = specs.each_with_index.to_h do |(phase, specification), index|
+        [phase, { 'queries' => [{ 'commit' => (index.zero? ? 'a' : 'b') * 40 }], 'origins' => {},
+          'library_requirements' => specification, 'archive_claims' => [
+            { 'component' => selected, 'identity' => identity, 'build_selected' => true },
+            { 'component' => selected.merge('name' => 'diagnostic'), 'identity' => identity, 'build_selected' => false }] }]
+      end
+      path = File.join(directory, 'publication-queue.json')
+      source = { 'file' => File.join(directory, '.maintenance', 'release-assessments', 'a' * 32, 'report.json') }
+      runner = MOD.new(path: path, binding: binding.merge('named_publications' => source))
+      capacity = MOD::SELECTED_INPUT_RESERVE.fetch('requests') + 2
+      client = Maintenance::AssessmentHTTP.new(directory, max_requests: capacity, transport: transport)
+      receipts = Maintenance::AssessmentSecurity.collect_pair(client, inputs, publication_queue: runner, prioritize_selected: true)
+      assert(client.requests == 3 && MOD.read(path).fetch('ledger').empty?)
+      assert(receipts.values.all? do |phase|
+        phase.dig('compiler_library_ownership', 'publication_queue', 'reason') == 'publication_selected_input_reserve' &&
+          phase.dig('byte_references', 'references').map { |reference| reference.values_at('url', 'state') } == [[url, 'published_checksum_matches']]
+      end)
+    end
+  end
+
   test('fresh checksums verify both phases before request limits and recover with their original packet') do
     fixture(2) do |directory, specs, transport|
       cache, report, report_path = checksum_packet(directory, specs, transport)
@@ -861,6 +910,44 @@ module PublicationQueueTest
         assert(receipts.size == 8 && receipts.map { |receipt| receipt.fetch('etag') }.uniq.one?)
         assert(receipts.each_slice(4).all? { |batch| batch.sum { |receipt| receipt.fetch('bytes') } <= MOD::LIMITS.fetch('batch_bytes') })
       end
+    end
+  end
+
+  test('prioritized Gradle compiler ranges verify both selected identities within the existing ledger') do
+    component = Maintenance::AssessmentSelectedArchiveRanges::GRADLE_COMPILER
+    size = Maintenance::AssessmentHTTP::MAX_BYTES + 1
+    identity = { 'sha256' => Digest::SHA256.hexdigest('g' * size), 'bytes' => size }
+    row = { 'component' => component, 'identity' => identity, 'build_selected' => true }
+    claims = { 'baseline' => [row], 'candidate' => [row.dup] }
+    Dir.mktmpdir do |raw|
+      directory = File.realpath(raw)
+      policy = 'd' * 64
+      verifier = Maintenance::AssessmentSelectedArchiveRanges.new(directory, policy_sha256: policy, max_age_seconds: 3600)
+      client = Maintenance::AssessmentHTTP.new(directory, max_requests: 3, max_total_bytes: size + Maintenance::AssessmentCompilerLibraries::MAX_CHECKSUM)
+      headers_for = method(:range_headers)
+      client.define_singleton_method(:curl_request) do |url, headers, _payload|
+        next ['', '404', ''] if url.end_with?('.jar.sha256')
+
+        first, last = headers.find { |header| header.start_with?('Range:') }.scan(/\d+/).map(&:to_i)
+        length = last - first + 1
+        ['g' * length, '206', headers_for.call(first, length, size, '"gradle"')]
+      end
+      different = claims.merge('candidate' => [row.merge('identity' => identity.merge('sha256' => '0' * 64))])
+      assert(verifier.prioritize_gradle_compiler(client, different).nil? && client.requests.zero?)
+      result = verifier.prioritize_gradle_compiler(client, claims)
+      assert(result.values_at('state', 'provider_requests') == ['published_artifact_bytes_match', 2])
+      assert(client.requests == 3 && client.charged_bytes == size + Maintenance::AssessmentCompilerLibraries::MAX_CHECKSUM)
+      begin
+        registry = ENV['KOTLIN_DEFAULT_MAVEN_CENTRAL_URL']
+        ENV['KOTLIN_DEFAULT_MAVEN_CENTRAL_URL'] = 'https://repo.invalid/maven2'
+        assert(verifier.verify_packet_proof(directory, identity: identity) == result)
+      ensure
+        ENV['KOTLIN_DEFAULT_MAVEN_CENTRAL_URL'] = registry
+      end
+      assert(verifier.prioritize_gradle_compiler(client, claims) == result && client.requests == 3)
+      file = File.join(directory, Digest::SHA256.hexdigest('g') + '.body')
+      File.binwrite(file, 'h')
+      reject('selected_archive_range_chunk_changed') { verifier.verify_packet_proof(directory, identity: identity) }
     end
   end
 

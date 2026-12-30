@@ -1,0 +1,129 @@
+import groovy.json.JsonOutput
+import java.lang.management.ManagementFactory
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.attribute.PosixFilePermissions
+import java.security.MessageDigest
+import org.gradle.api.artifacts.VersionCatalogsExtension
+import org.gradle.internal.operations.BuildOperationDescriptor
+import org.gradle.internal.operations.BuildOperationListener
+import org.gradle.internal.operations.BuildOperationListenerManager
+
+// Opt-in observer for the pinned Gradle. Collect names and file identities
+// locally. Daemon credentials and registry contents stay in the Gradle home.
+def output = new File(System.getenv('MOBI_GRADLE_CONTROL_OUTPUT')).toPath().toRealPath()
+def workspace = new File(System.getenv('MOBI_GRADLE_CONTROL_WORK')).toPath().toRealPath()
+def home = new File(System.getenv('GRADLE_USER_HOME')).toPath().toRealPath()
+def nonce = System.getenv('MOBI_GRADLE_CONTROL_NONCE')
+if (gradle.gradleVersion != '9.8.1' || !(nonce ==~ /[0-9a-f]{32}/) || gradle.gradleUserHomeDir.toPath().toRealPath() != home) {
+    throw new GradleException('Unexpected delegated Gradle control scope')
+}
+
+def sha = { path ->
+    if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || path.toRealPath() != path || Files.size(path) > 1024 * 1024) {
+        throw new GradleException('Unexpected Gradle settings identity')
+    }
+    MessageDigest.getInstance('SHA-256').digest(Files.readAllBytes(path)).encodeHex().toString()
+}
+def relative = { file ->
+    def path = file.toPath().toAbsolutePath().normalize()
+    if (!path.startsWith(workspace)) { throw new GradleException('Gradle project escaped the capture workspace') }
+    workspace.relativize(path).toString()
+}
+def perm = { path -> PosixFilePermissions.toString(Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS)) }
+def operations = Collections.synchronizedMap(new LinkedHashMap())
+def listener = [
+    started: { BuildOperationDescriptor descriptor, event ->
+        def name = descriptor.displayName
+        if (name =~ /(?i)^(?:Executing generation of dependency accessors|Executing Kotlin DSL .*accessors|Execute unit of work: GENERATE_.*ACCESSORS)/ ||
+            name =~ /(?i)generatePrecompiledScriptPluginAccessors/) {
+            synchronized (operations) {
+                if (operations.size() >= 128 || name.size() > 512) { throw new GradleException('Gradle accessor observation limit') }
+                operations[descriptor.id] = [name: name, details: descriptor.details?.class?.name, finished: false]
+            }
+        }
+    },
+    progress: { id, event -> },
+    finished: { BuildOperationDescriptor descriptor, event ->
+        synchronized (operations) {
+            def entry = operations[descriptor.id]
+            if (entry != null) {
+                entry.finished = true
+                entry.failed = event.failure != null
+            }
+        }
+    }
+].asType(BuildOperationListener)
+def manager = gradle.services.get(BuildOperationListenerManager)
+manager.addListener(listener)
+
+def pid = ProcessHandle.current().pid()
+def registry = home.resolve("daemon/${gradle.gradleVersion}/registry.bin")
+def daemonLog = registry.parent.resolve("daemon-${pid}.out.log")
+def identity = { path ->
+    def attributes = Files.readAttributes(path, java.nio.file.attribute.BasicFileAttributes, LinkOption.NOFOLLOW_LINKS)
+    if (!attributes.isRegularFile() || path.toRealPath() != path || attributes.fileKey() == null) {
+        throw new GradleException('Unowned Gradle daemon file')
+    }
+    [path: home.relativize(path).toString(), file_key: attributes.fileKey().toString(), mode: perm(path),
+     created_millis: attributes.creationTime().toMillis()]
+}
+def registryStart
+
+def settingsFacts = [:]
+def modelFacts = [:]
+def tasks = []
+gradle.beforeSettings { settings ->
+    if (registryStart == null) {
+        registryStart = [registry: identity(registry), log: identity(daemonLog), home_mode: perm(home)]
+    }
+}
+gradle.settingsEvaluated { settings ->
+    def directory = settings.settingsDir.toPath().toRealPath()
+    def files = ['settings.gradle', 'settings.gradle.kts', 'gradle/libs.versions.toml'].findResults { name ->
+        def path = directory.resolve(name)
+        Files.exists(path, LinkOption.NOFOLLOW_LINKS) ? [path: relative(path.toFile()), sha256: sha(path)] : null
+    }
+    settingsFacts = [directory: relative(settings.settingsDir), name: settings.rootProject.name, files: files,
+        build_src_directory: Files.exists(directory.resolve('buildSrc'), LinkOption.NOFOLLOW_LINKS),
+        declared_catalogs: settings.dependencyResolutionManagement.versionCatalogs.names.sort()]
+}
+gradle.projectsEvaluated {
+    def projects = gradle.rootProject.allprojects
+    if (projects.size() > 32 || gradle.includedBuilds.size() > 32) { throw new GradleException('Gradle build graph observation limit') }
+    modelFacts = [included_builds: gradle.includedBuilds.collect { relative(it.projectDir) }.sort(),
+        catalogs: projects.collectEntries { project ->
+            [project.path, project.extensions.findByType(VersionCatalogsExtension)?.catalogNames?.sort() ?: []]
+        }, precompiled_sources: projects.collectMany { project ->
+            def dir = project.projectDir.toPath().resolve('src/main/kotlin')
+            if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) { return [] }
+            Files.walk(dir, 10).withCloseable { paths ->
+                paths.filter { it.toString().endsWith('.gradle.kts') }.limit(65).toList().collect { relative(it.toFile()) }
+            }
+        }.sort()]
+    if (modelFacts.precompiled_sources.size() > 64) { throw new GradleException('Gradle script source observation limit') }
+}
+gradle.taskGraph.whenReady { graph ->
+    if (graph.allTasks.size() > 1024) { throw new GradleException('Gradle task observation limit') }
+    tasks = graph.allTasks.findResults { task ->
+        def type = task.class.name
+        if (type.contains('GeneratePrecompiledScriptPluginAccessors') || task.name == 'generatePrecompiledScriptPluginAccessors') {
+            return [path: task.path, type: type]
+        }
+        null
+    }
+}
+gradle.buildFinished { result ->
+    manager.removeListener(listener)
+    def overrides = ['gradle.user.home', 'org.gradle.daemon.registry.base'].collectEntries { name ->
+        [name, [jvm: System.getProperty(name), gradle: gradle.startParameter.systemPropertiesArgs[name]]]
+    }
+    def distinct = operations.values().toList()
+    def row = [schema: 1, nonce: nonce, gradle: gradle.gradleVersion, pid: pid,
+        jvm_started_millis: ManagementFactory.runtimeMXBean.startTime, gradle_home: home.toString(),
+        registry_start: registryStart, home_mode_at_finish: perm(home), overrides: overrides,
+        settings: settingsFacts, model: modelFacts, planned_precompiled_accessor_tasks: tasks,
+        accessor_operations: distinct, outcome: result.failure == null ? 'passed' : 'failed']
+    def path = output.resolve("gradle-${pid}-${UUID.randomUUID()}.json")
+    Files.writeString(path, JsonOutput.toJson(row))
+}

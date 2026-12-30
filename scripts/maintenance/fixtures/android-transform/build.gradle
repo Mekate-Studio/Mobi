@@ -1,0 +1,77 @@
+import groovy.json.JsonOutput
+import java.security.MessageDigest
+import java.util.zip.ZipFile
+import org.gradle.api.artifacts.transform.CacheableTransform
+import org.gradle.api.artifacts.transform.InputArtifact
+import org.gradle.api.artifacts.transform.TransformAction
+import org.gradle.api.artifacts.transform.TransformOutputs
+import org.gradle.api.artifacts.transform.TransformParameters
+import org.gradle.api.artifacts.type.ArtifactTypeDefinition
+import org.gradle.api.file.FileSystemLocation
+import org.gradle.api.provider.Provider
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+
+@CacheableTransform
+abstract class MobiFixtureExtract implements TransformAction<TransformParameters.None> {
+    static final String MEMBER = 'jni/arm64-v8a/mobi-fixture.bin'
+
+    @InputArtifact
+    @PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract Provider<FileSystemLocation> getInputArtifact()
+
+    @Override
+    void transform(TransformOutputs outputs) {
+        new ZipFile(inputArtifact.get().asFile).withCloseable { archive ->
+            def entries = archive.stream().filter { it.name == MEMBER }.limit(2).toList()
+            if (entries.size() != 1 || entries.first().isDirectory() || entries.first().size <= 0 || entries.first().size > 4096) {
+                throw new GradleException('Expected exactly one bounded fixture member')
+            }
+            def entry = entries.first()
+            def bytes = archive.getInputStream(entry).withCloseable { it.readNBytes(4097) }
+            if (bytes.length != entry.size) { throw new GradleException('Fixture member bytes changed') }
+            outputs.file('selected.bin').bytes = bytes
+        }
+        new File(System.getenv('MOBI_TRANSFORM_WITNESS')).append('executed\n')
+    }
+}
+
+def archive = layout.projectDirectory.file('fixture.aar').asFile
+def artifactType = ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE
+def selected = configurations.create('selectedTransform') {
+    canBeConsumed = false
+    canBeResolved = true
+    attributes.attribute(artifactType, 'mobi-transform-bytes')
+}
+
+dependencies {
+    registerTransform(MobiFixtureExtract) {
+        from.attribute(artifactType, 'aar')
+        to.attribute(artifactType, 'mobi-transform-bytes')
+    }
+    add(selected.name, files(archive))
+}
+
+tasks.register('observeTransform') {
+    doLast {
+        def result = selected.singleFile.canonicalFile
+        def home = gradle.gradleUserHomeDir.canonicalFile.toPath()
+        if (!result.toPath().startsWith(home)) { throw new GradleException('Fixture output outside owned Gradle home') }
+        def identity = { File file ->
+            if (file.length() <= 0 || file.length() > 8192) { throw new GradleException('Fixture file size outside bounds') }
+            [sha256: MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex().toString(), bytes: file.length()]
+        }
+        def core = new File(gradle.gradleHomeDir, "lib/gradle-core-${gradle.gradleVersion}.jar")
+        def coreDigest = MessageDigest.getInstance('SHA-256')
+        core.withInputStream { stream ->
+            byte[] buffer = new byte[65536]
+            int count
+            while ((count = stream.read(buffer)) != -1) { coreDigest.update(buffer, 0, count) }
+        }
+        new File(System.getenv('MOBI_TRANSFORM_SELECTION')).text = JsonOutput.toJson([
+            gradle: gradle.gradleVersion, gradle_core_sha256: coreDigest.digest().encodeHex().toString(),
+            offline: gradle.startParameter.offline, build_cache: gradle.startParameter.buildCacheEnabled,
+            input: identity(archive), output: identity(result), selected: home.relativize(result.toPath()).toString()
+        ])
+    }
+}

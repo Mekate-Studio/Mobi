@@ -18,7 +18,7 @@ class InspectionError(ValueError):
     pass
 
 
-def inspect(body, version):
+def member_bytes(body, member_name):
     if not body or len(body) > MAX_BYTES:
         raise InspectionError('toolchain_build_info_archive_limit')
     with zipfile.ZipFile(io.BytesIO(body)) as archive:
@@ -34,9 +34,9 @@ def inspect(body, version):
                     or stat.S_IFMT(entry.external_attr >> 16) not in (0, stat.S_IFDIR, stat.S_IFREG)):
                 raise InspectionError('toolchain_build_info_unsafe_archive')
             names.add(name)
-        if MEMBER not in names:
+        if member_name not in names:
             raise InspectionError('toolchain_build_info_member_missing')
-        member = archive.getinfo(MEMBER)
+        member = archive.getinfo(member_name)
         if (member.is_dir() or stat.S_IFMT(member.external_attr >> 16) not in (0, stat.S_IFREG)
                 or not 0 < member.file_size <= MAX_MEMBER
                 or member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)):
@@ -45,7 +45,11 @@ def inspect(body, version):
             raw = stream.read(MAX_MEMBER + 1)
         if not 0 < len(raw) == member.file_size <= MAX_MEMBER:
             raise InspectionError('toolchain_build_info_member_limit')
+        return raw
 
+
+def inspect(body, version):
+    raw = member_bytes(body, MEMBER)
     text = raw.decode('utf-8')
     text = re.sub(r'/\*.*?\*/', '', text, flags=re.DOTALL)
     text = re.sub(r'^[ \t]*//[^\n]*', '', text, flags=re.MULTILINE)

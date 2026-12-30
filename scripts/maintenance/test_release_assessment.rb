@@ -2,6 +2,11 @@
 
 require_relative 'assessment_cli'
 require_relative 'lib/assessment_packet'
+require_relative 'lib/assessment_adoption_preview'
+require_relative 'lib/assessment_live_apply'
+require_relative 'lib/assessment_metro_attestations'
+require_relative 'lib/assessment_rollback_rehearsal'
+require_relative 'lib/assessment_clocks_rehearsal'
 require_relative 'lib/assessment_kotlin_artifact_replay'
 require_relative 'lib/assessment_security'
 require_relative 'assessment_check'
@@ -49,11 +54,393 @@ module ReleaseAssessmentTest
     Maintenance::AssessmentCatalog.collect(transport, 'example/owner', '1.0.0', now: NOW, pages: count)
   end
 
+  test('Metro compatibility binds the exact Kotlin row and inclusive Metro range') do
+    metro = Maintenance::AssessmentMetroHistory
+    doc = { 'body_sha256' => 'a' * 64, 'body' => <<~MARKDOWN }
+      | Kotlin version | Metro versions (inclusive) | Notes |
+      | --- | --- | --- |
+      | 2.4.20 | 1.2.0 - | |
+      | 2.5.0-Beta2 | 1.5.0 - | |
+      | 2.5.0-dev-10106 | 1.4.5 - [1.4.5] | |
+
+      ## Tested Versions
+
+      | Kotlin Version |
+      | --- |
+      | 2.4.20 |
+      | 2.5.0-Beta2 |
+    MARKDOWN
+    assert(metro.compatibility_row(doc, '1.4.5', '2.4.20').values_at('state', 'listed_in_ci_tested_versions') ==
+      ['publisher_documented', true])
+    assert(metro.compatibility_row(doc, '1.5.0', '2.5.0-Beta2')['state'] == 'publisher_documented')
+    assert(metro.compatibility_row(doc, '1.5.0', '2.5.0').values_at('state', 'listed_in_ci_tested_versions') ==
+      ['publisher_pair_unproven', false])
+    assert(metro.compatibility_row(doc, '1.4.5', '2.5.0-Beta2')['state'] == 'publisher_pair_unproven')
+    assert(metro.compatibility_row(doc, '1.5.0', '2.5.0-dev-10106')['state'] == 'publisher_pair_unproven')
+  end
+
+  test('Metro archive checks bind exact module metadata and retained selected bytes') do
+    metro = Maintenance::AssessmentMetroArchives
+    version = '1.5.0'
+    name = "runtime-jvm-#{version}.jar"
+    body = "PK\x03\x04example".b
+    checksum = Digest::SHA256.hexdigest(body)
+    spec = { 'url' => name, 'size' => body.bytesize, 'sha256' => checksum }
+    component = { 'group' => 'dev.zacsweers.metro', 'module' => 'runtime', 'version' => version,
+      'url' => "../../runtime/#{version}/runtime-#{version}.module", 'attributes' => { 'org.gradle.status' => 'release' } }
+    variants = [{ 'name' => 'jvmApiElements-published', 'files' => [spec] }]
+    inputs = {
+      metro.artifact_url('runtime-jvm', version, 'module') => JSON.generate('formatVersion' => '1.1', 'component' => component, 'variants' => variants),
+      metro.artifact_url('runtime-jvm', version, 'jar') => body
+    }
+    client = Object.new
+    client.define_singleton_method(:get) { |url, **| inputs.fetch(url) }
+    metadata = metro.metadata(client, 'runtime-jvm', version)
+    archive = metro.archive(client, metadata, 'runtime-jvm', version, 'jar')
+    assert(archive.values_at('bytes', 'sha256') == [body.bytesize, checksum])
+    inputs[archive.fetch('url')] = body.sub('example', 'changed')
+    reject('historical_metro_archive_bytes_mismatch') { metro.archive(client, metadata, 'runtime-jvm', version, 'jar') }
+
+    identity = archive.slice('bytes', 'sha256')
+    retained = { 'metro' => version, 'compiler_identity' => identity,
+      'platforms' => { 'android' => { 'runtime' => 'runtime-jvm', 'runtime_identity' => identity } } }
+    archives = { version => { 'archives' => { 'compiler' => archive, 'runtime-jvm' => archive } } }
+    assert(metro.bind_mobi!(retained, archives)['state'] == 'retained_mobi_checks_and_selected_archives_verified')
+    retained['platforms']['android']['runtime_identity'] = identity.merge('sha256' => '0' * 64)
+    reject('differ from the publisher archives') { metro.bind_mobi!(retained, archives) }
+  end
+
+  test('Metro attestation lookup distinguishes absence, provider failure and wrong publisher evidence') do
+    stage = Maintenance::AssessmentMetroAttestations
+    metro = Maintenance::AssessmentMetroHistory
+    compiler = { 'sha256' => 'a' * 64, 'source_ref' => 'refs/tags/1.5.0', 'source_commit' => metro::COMMITS.last }
+    bundle = { 'dsseEnvelope' => {}, 'verificationMaterial' => {} }
+    listing_url = stage.lookup_url(compiler)
+    bodies = { listing_url => '{"attestations":[]}', metro::API => { 'id' => 42, 'full_name' => metro::REPOSITORY } }
+    reader = Object.new
+    reader.define_singleton_method(:get) { |url, **| bodies.fetch(url) }
+    refuse_unseen = ->(*) { raise 'Unexpected signature verification' }
+    assert(stage.lookup(reader, compiler, refuse_unseen)['state'] == 'no_publisher_attestation_listed')
+    bodies[listing_url] = JSON.generate('attestations' => [{ 'repository_id' => 41, 'bundle' => bundle }])
+    assert(stage.lookup(reader, compiler, refuse_unseen)['state'] == 'publisher_repository_mismatch')
+    bodies[listing_url] = JSON.generate('attestations' => [{ 'repository_id' => 42, 'bundle' => bundle }] * (stage::MAX_ENTRIES + 1))
+    assert(stage.lookup(reader, compiler, refuse_unseen)['state'] == 'lookup_limit_exceeded')
+    bodies[listing_url] = JSON.generate('attestations' => [{ 'repository_id' => 42, 'bundle' => bundle }])
+    approved = ->(entry, bundles, id) do
+      assert(bundles == [bundle] && id == 42)
+      args = stage.verification_args('/local/gh', '/local/artifact', '/local/bundle', '/local/root', entry)
+      assert(args[args.index('--source-ref') + 1] == entry.fetch('source_ref'))
+      assert(args[args.index('--source-digest') + 1] == entry.fetch('source_commit'))
+      assert(args[args.index('--repo') + 1] == metro::REPOSITORY && args[args.index('--signer-repo') + 1] == metro::REPOSITORY)
+      entry == compiler ? 'verified' : 'attestation_verification_refused'
+    end
+    assert(stage.lookup(reader, compiler, approved)['state'] == 'verified')
+    earlier = compiler.merge('source_ref' => 'refs/tags/1.4.5', 'source_commit' => metro::COMMITS.first)
+    assert(stage.lookup(reader, earlier, approved)['state'] == 'attestation_verification_refused')
+    invalid = Object.new
+    invalid.define_singleton_method(:get) { |*, **| raise Maintenance::Failure, 'provider_http_404' }
+    assert(stage.evaluate(invalid, [compiler], refuse_unseen).first.values_at('state', 'reason') == %w[evidence_unavailable provider_http_404])
+    invalid.define_singleton_method(:get) { |*, **| raise Maintenance::Failure, 'provider_network_failure' }
+    assert(stage.evaluate(invalid, [compiler, earlier], refuse_unseen).map { |entry| entry['state'] } == ['provider_retry_required'])
+  end
+
+  test('Attestation delivery binds its signed request without exposing the signed query') do
+    delivery = Maintenance::AssessmentAttestationDelivery
+    path = 'https://tmaproduction.blob.core.windows.net/attestations/42/2026/10/26/123.json.sn'
+    first = path + '?sv=1&sig=controlled%2Bfixture'
+    public_uri, request = delivery.request(first, 42)
+    assert(public_uri == path && request == { 'signed_url_sha256' => Digest::SHA256.hexdigest(first) })
+    reject('location_unbound') { delivery.request(first, 43) }
+    reject('location_unbound') { delivery.request(first.sub('tmaproduction.blob.core.windows.net', 'example.invalid'), 42) }
+    reject('location_unbound') { delivery.request(first + '&sig=duplicate', 42) }
+  end
+
+  test('Metro assessment preserves unavailable attestations and blocks only when policy requires them') do
+    gate = Maintenance::AssessmentMetroGate
+    versions = Maintenance::AssessmentMetroHistory::VERSIONS
+    releases = versions.to_h { |version| [version, {}] }
+    archives = versions.to_h do |version|
+      artifacts = Maintenance::AssessmentMetroArchives::FILES.keys.to_h do |artifact|
+        [artifact, { 'sha256' => Digest::SHA256.hexdigest(artifact + version), 'bytes' => 42 }]
+      end
+      [version, { 'tag' => version, 'release_commit' => 'a' * 40, 'archives' => artifacts }]
+    end
+    provider = Object.new
+    provider.define_singleton_method(:get) { |*, **| raise Maintenance::Failure, 'provider_http_404' }
+    optional = gate.assess(provider, releases, nil, nil, policy: {}, archives: archives)
+    required = gate.assess(provider, releases, nil, nil, policy: { gate::POLICY => true }, archives: archives)
+    assert(optional.values_at('state', 'attestation_state', 'gaps') == ['complete', 'open', []])
+    assert(required.values_at('state', 'attestation_state', 'gaps') == ['incomplete', 'open', [gate::BLOCKER]])
+    assert(optional['attestations'] == required['attestations'] && optional['attestations'].size == 10)
+    assert(gate.decision(optional).nil? && gate.decision(required)['reason'] == gate::BLOCKER)
+    assert(required['policy_outcomes'] == { 'optional' => 'eligible_for_next_stage', 'required' => 'blocked' })
+  end
+
+  test('Toolchain inventory distinguishes published prereleases from Maven-only leads and incomplete listings') do
+    owner = Maintenance::AssessmentToolchainPublications
+    published = [
+      release('1.0.0', 'html_url' => owner::SOURCE + '/releases/tag/v1.0.0'),
+      release('1.1.0-RC1', prerelease: true, 'html_url' => owner::SOURCE + '/releases/tag/v1.1.0-RC1')
+    ]
+    refs = published.each_with_index.map do |record, index|
+      { 'name' => record.fetch('tag_name'), 'object_sha' => (index + 1).to_s * 40 }
+    end
+    tags = Maintenance::AssessmentReleaseIdentity.tag_groups(refs)
+    maven = { 'versions' => %w[1.0.0 1.1.0-RC1 1.1.0-dev-10], 'complete' => true, 'sha256' => 'b' * 64 }
+    coverage = owner.channel_coverage(published, maven, tags, 'a' * 64, now: NOW)
+    prerelease = coverage.fetch('channels').fetch('prerelease')
+    assert(prerelease.values_at('github_publications', 'github_publications_with_advertised_tags', 'maven_versions', 'maven_only_versions') == [1, 1, 2, 1])
+    assert(prerelease['maven_only_state'] == 'publication_unavailable')
+    assert(coverage.fetch('gaps') == ['toolchain_maven_only_release_publication_unavailable'])
+
+    incomplete = owner.channel_coverage(nil, maven, tags, 'a' * 64, now: NOW)
+    assert(incomplete.fetch('gaps').include?('toolchain_github_listing_incomplete'))
+    assert(incomplete.dig('channels', 'prerelease', 'maven_only_state') == 'unknown')
+    assert(incomplete.dig('channels', 'prerelease', 'maven_only_versions').nil?)
+  end
+
+  test('historical Toolchain build requires complete catalog evidence and one exact Maven entry') do
+    version = '0.14.0-dev-4632'
+    owner = Maintenance::AssessmentToolchainCatalog
+    catalog = { 'channel_coverage' => { 'github_listing_complete' => true, 'maven_listing_complete' => false } }
+    guarded = Object.new
+    guarded.define_singleton_method(:get) { |url, **| raise "Unexpected provider route #{url}" }
+    assert(owner.check_historical_build(guarded, catalog, version)['gaps'] == ['toolchain_historical_build_catalog_evidence_incomplete'])
+
+    versions = "<version>#{version}</version>" * 2
+    listing = '<metadata><groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-cli</artifactId>' +
+      '<versioning><versions>' + versions + '</versions></versioning></metadata>'
+    maven = Maintenance::AssessmentToolchainPublications::ROOT + '/maven-metadata.xml'
+    guarded.define_singleton_method(:get) do |url, **|
+      raise "Unexpected provider route #{url}" unless url == maven
+
+      listing
+    end
+    catalog['channel_coverage'].merge!('maven_listing_complete' => true, 'github_publications' => [],
+      'maven_listing_sha256' => Digest::SHA256.hexdigest(listing))
+    assert(owner.check_historical_build(guarded, catalog, version)['gaps'] == ['toolchain_historical_build_maven_listing_unbound'])
+  end
+
+  test('an assessment Maven seed binds the sealed receipt and refuses changed donor bytes') do
+    Dir.mktmpdir do |temporary|
+      directory = File.realpath(temporary)
+      seed = Maintenance::AssessmentMavenCacheSeed
+      name = 'example/group/library/1/library-1.pom'
+      body = '<project/>'
+      file = File.join(directory, Maintenance::AssessmentAndroidMavenReuse::CACHE, name)
+      FileUtils.mkdir_p(File.dirname(file))
+      File.binwrite(file, body)
+      sha512 = Digest::SHA512.hexdigest(body)
+      File.write(file + '.sha512', sha512)
+      identity = { 'sha256' => Digest::SHA256.hexdigest(body), 'bytes' => body.bytesize }
+      manifest = File.join(directory, seed::FILES.first)
+      Maintenance::RunStore.atomic(manifest, { 'rows' => { name => { 'state' => 'present_verified', 'identity' => identity } } })
+      summary = { 'schema' => 1, 'authority' => 'local_checksum_derived_from_verified_retained_bytes',
+        'manifest_sha256' => Maintenance.file_sha(manifest), 'seeded_files' => 1, 'seeded_bytes' => body.bytesize }
+      Maintenance::RunStore.atomic(File.join(directory, seed::FILES.last),
+        summary.merge('files' => { name => identity.merge('local_sha512' => sha512) }))
+      refs = seed::FILES.to_h do |name|
+        input = File.join(directory, name)
+        [name, { 'sha256' => Maintenance.file_sha(input), 'bytes' => File.size(input) }]
+      end
+      packet = { 'schema' => 1, 'kind' => 'adopted_android_maven_cache_rehearsal', 'state' => 'complete',
+        'tuple' => { 'toolchain' => seed::TOOLCHAIN }, 'seed' => summary, 'evidence' => refs,
+        'adoption_authorized' => false, 'retirement_authorized' => false, 'pr_creation_authorized' => false }
+      report = File.join(directory, 'report.json')
+      Maintenance::RunStore.atomic(report, packet.merge('packet_sha256' => Maintenance.digest(packet)))
+      reference = seed.bind(report)
+      assert(reference['seeded_files'] == 1 && reference['inputs'] == refs)
+      home = File.join(directory, 'owned-home')
+      cache = File.join(directory, 'owned-cache')
+      seed.stage(reference, toolchain: seed::TOOLCHAIN, home: home, cache: cache)
+      cli_file = File.join(cache, 'toolchain', '.m2.cache', name)
+      build_file = File.join(home, 'Library/Caches/JetBrains/Kotlin/.m2.cache', name)
+      assert([cli_file, build_file].all? { |staged| File.binread(staged) == body && File.read(staged + '.sha512') == sha512 })
+      assert([file, cli_file, build_file].map { |staged| File.stat(staged).ino }.uniq.size == 3)
+      File.binwrite(file, body.reverse)
+      reject('Maven bytes or checksum changed') { seed.bind(report) }
+      assert(seed.bind(report, verify_cache: false) == reference)
+      File.unlink(file)
+      reject('identity is unbound') { seed.bind(report) }
+    end
+  end
+
+  test('provider resume refreshes stale advisory evidence within the original request limit') do
+    Dir.mktmpdir do |directory|
+      checkpoint = File.join(directory, 'provider-budget.json')
+      transport = ->(_url) { '{}' }
+      args = { checkpoint: checkpoint, checkpoint_binding: { 'run_id' => 'same-run' }, max_requests: 384, transport: transport }
+      releases = 'https://api.github.com/repos/example/project/releases'
+      advisory = 'https://api.osv.dev/v1/vulns/EXAMPLE'
+      first = Maintenance::AssessmentHTTP.new(directory, **args)
+      first.get(releases)
+      first.get(advisory)
+      state = JSON.parse(File.read(checkpoint))
+      state.fetch('receipts').last['retrieved_at'] = (Time.now.utc - 7200).iso8601
+      # Model the rest of the consumed budget without issuing fixture requests.
+      state['requests'] = 383
+      state['sha256'] = Maintenance.digest(state.reject { |key, _| key == 'sha256' })
+      Maintenance::RunStore.atomic(checkpoint, state)
+      reject('Provider budget checkpoint invalid') do
+        Maintenance::AssessmentHTTP.new(directory, **args.merge(checkpoint_binding: { 'run_id' => 'different-run' }), resume: true)
+      end
+      resumed = Maintenance::AssessmentHTTP.new(directory, **args, resume: true, advisory_max_age: 3600)
+      assert(resumed.receipts.map { |receipt| receipt['url'] } == [releases])
+      resumed.get(releases)
+      assert(resumed.requests == 383)
+      resumed.get(advisory)
+      assert(resumed.requests == 384 && resumed.receipts.size == 2)
+      reject('provider_request_budget') { resumed.get(releases + '?page=2') }
+    end
+  end
+
+  test('named provider responses reuse only exact fresh bytes and preserve the resumed ledger') do
+    Dir.mktmpdir do |temporary|
+      root = File.realpath(temporary)
+      run = 'a' * 32
+      policy = 'b' * 64
+      owner = File.join(root, '.maintenance', 'release-assessments', run)
+      prior = File.join(owner, 'evidence')
+      output = File.join(root, 'current')
+      [prior, output].each { |directory| FileUtils.mkdir_p(directory) }
+      report = File.join(owner, 'report.json')
+      url = 'https://api.osv.dev/v1/querybatch'
+      request = { 'queries' => [{ 'commit' => 'c' * 40 }] }
+      body = '{"results":[{"summary":"café"}]}'
+      sha = Digest::SHA256.hexdigest(body)
+      retrieved = Time.now.utc
+      receipt = { 'url' => url, 'sha256' => sha, 'bytes' => body.bytesize, 'retrieved_at' => retrieved.iso8601,
+        'request_sha256' => Maintenance.digest(request), 'request_accept' => 'application/json', 'transport' => 'https',
+        'transport_sha256' => Maintenance.file_sha('/usr/bin/curl') }
+      prior_body = File.join(prior, sha + '.body')
+      File.binwrite(prior_body, body)
+      packet = { 'schema' => 1, 'kind' => 'local_release_assessment', 'run_id' => run, 'policy_sha256' => policy,
+        'operation_state' => 'assessment_packet_recorded', 'provider_evidence' => [receipt],
+        'adoption_authorized' => false, 'pr_creation_authorized' => false, 'retirement_authorized' => false }
+      seal = Maintenance.digest(packet)
+      Maintenance::RunStore.atomic(report, packet.merge('packet_sha256' => seal))
+      source = Maintenance::AssessmentRetainedProvider.new({ 'file' => report, 'run_id' => run, 'packet_sha256' => seal }, policy_sha256: policy)
+      key = receipt.values_at('url', 'request_sha256', 'request_accept')
+      assert(source.lookup(key, now: retrieved + 7200, max_age: 3600, max_bytes: 4096).nil?)
+      assert(source.lookup([url, Maintenance.digest(nil), 'application/json'], now: retrieved, max_age: 3600, max_bytes: 4096).nil?)
+      assert(source.lookup(key, now: retrieved, max_age: 3600, max_bytes: 1).nil?)
+      args = { retained_provider: source, checkpoint: File.join(output, 'provider-budget.json'), checkpoint_binding: { 'run_id' => 'current' },
+        transport: ->(*) { raise 'unexpected provider request' } }
+      first = Maintenance::AssessmentHTTP.new(output, **args)
+      response = first.packet(url, request)
+      assert(response['body'] == body && response['response_sha256'] == sha && first.requests.zero? && first.charged_bytes.zero?)
+      retained = first.receipts.fetch(0)
+      assert(retained['retained_provider_packet_sha256'] == seal && retained['retrieved_at'] == receipt['retrieved_at'])
+      reject('response binding changed') { source.verify!(retained.merge('request_sha256' => 'd' * 64)) }
+      resumed = Maintenance::AssessmentHTTP.new(output, **args, resume: true)
+      assert(resumed.packet(url, request)['body'] == body && resumed.requests.zero? && resumed.deadline_at.iso8601(6) == first.deadline_at.iso8601(6))
+
+      File.binwrite(prior_body, body.reverse)
+      refreshed = Maintenance::AssessmentHTTP.new(output, retained_provider: source, transport: ->(*) { body })
+      assert(refreshed.packet(url, request)['body'] == body && refreshed.requests == 1 && refreshed.charged_bytes == body.bytesize)
+      assert(!refreshed.receipts.fetch(0).key?('retained_provider_packet_sha256'))
+    end
+  end
+
+  test('failed advisory recovery and changed retained bytes use the existing checkpoint budget') do
+    Dir.mktmpdir do |directory|
+      checkpoint = File.join(directory, 'provider-budget.json')
+      url = Maintenance::AdvisoryReview::API + 'vulns/CONTROLLED'
+      attempts = 0
+      transport = lambda do |_url|
+        attempts += 1
+        raise Maintenance::Failure, 'provider_network_failure' if attempts == 2
+
+        '{}'
+      end
+      args = { checkpoint: checkpoint, checkpoint_binding: { 'run_id' => 'same-advisory-run' }, max_requests: 384,
+        transport: transport, fixture_sha256: 'a' * 64 }
+      first = Maintenance::AssessmentHTTP.new(directory, **args)
+      first.get(url)
+      state = JSON.parse(File.read(checkpoint))
+      state['requests'] = 382
+      state['sha256'] = Maintenance.digest(state.reject { |key, _| key == 'sha256' })
+      Maintenance::RunStore.atomic(checkpoint, state)
+      File.binwrite(File.join(directory, first.receipts.first.fetch('sha256') + '.body'), '[]')
+
+      retrying = Maintenance::AssessmentHTTP.new(directory, **args, resume: true)
+      assert(retrying.receipts.empty? && retrying.requests == 382)
+      reject('provider_network_failure') { retrying.get(url) }
+      resumed = Maintenance::AssessmentHTTP.new(directory, **args, resume: true)
+      assert(resumed.requests == 383 && resumed.failures.last['reason'] == 'provider_network_failure')
+      assert(resumed.get(url) == {} && resumed.requests == 384 && resumed.deadline_at.iso8601(6) == first.deadline_at.iso8601(6))
+      assert(resumed.get(url) == {} && attempts == 3)
+      reject('provider_request_budget') { resumed.get(url + '-OTHER') }
+      assert(resumed.requests == 384 && attempts == 3)
+    end
+  end
+
+  test('historical advisory replay binds non-ASCII bytes and rejects stale or changed responses') do
+    require_relative 'lib/assessment_advisory_replay'
+    Dir.mktmpdir do |directory|
+      url = Maintenance::AdvisoryReview::API + 'vulns/CONTROLLED'
+      body = JSON.generate({ 'details' => 'proveniens og ændring' })
+      sha = Digest::SHA256.hexdigest(body)
+      receipt = { 'url' => url, 'sha256' => sha, 'bytes' => body.bytesize, 'transport' => 'https',
+        'transport_sha256' => 'a' * 64, 'request_sha256' => Maintenance.digest(nil), 'retrieved_at' => NOW.iso8601 }
+      original = { 'url' => url, 'request' => nil, 'response_sha256' => sha, 'body' => body,
+        'retrieved_at' => NOW.iso8601, 'status' => 200 }
+      phases = { 'baseline' => { 'batches' => [], 'records' => [original] } }
+      reader = Maintenance::AssessmentAdvisoryReplay::RetainedAdvisories
+      replay = ->(responses) { reader.new(File.realpath(directory), responses, phases, capture_end: NOW + 60, max_age: 86_400).packet(url, nil) }
+      File.binwrite(File.join(directory, sha + '.body'), body)
+      assert(replay.call([receipt]) == original)
+      reject('receipt_missing') { replay.call([]) }
+      reject('stale_at_capture') { replay.call([receipt.merge('retrieved_at' => (NOW - 86_401).iso8601)]) }
+      alternate = body.sub('proveniens', 'forandring')
+      alternate_sha = Digest::SHA256.hexdigest(alternate)
+      File.binwrite(File.join(directory, alternate_sha + '.body'), alternate)
+      reject('differs_from_phase_receipt') { replay.call([receipt.merge('sha256' => alternate_sha, 'bytes' => alternate.bytesize)]) }
+    end
+  end
+
   test('all published channels and numeric prerelease ordering survive catalog normalization') do
     value = catalog([[release('1.1.0-Beta10'), release('1.1.0-Beta2'), release('1.1.0'), release('2.0.0', draft: true)]])
     assert(value['state'] == 'collected')
     assert(value['releases'].map { |r| r['version'] } == %w[1.1.0-Beta2 1.1.0-Beta10 1.1.0])
     assert(value['releases'].first['channel'] == 'prerelease')
+  end
+
+  test('the exact Kotlin rehearsal catalogs only its two publications and refuses a moved tag') do
+    catalog = Maintenance::AssessmentCatalog
+    repo = 'JetBrains/kotlin'
+    versions = %w[2.5.0-RC 2.5.0]
+    commits = ['a' * 40, 'b' * 40]
+    records = versions.to_h do |version|
+      tag = 'v' + version
+      ["https://api.github.com/repos/#{repo}/releases/tags/#{tag}",
+        JSON.generate(release(version, html_url: "https://github.com/#{repo}/releases/tag/#{tag}", prerelease: version.end_with?('-RC')))]
+    end
+    maven = Maintenance::AssessmentKotlinListings::COORDINATES.to_h do |coordinate|
+      group, artifact = coordinate.split(':')
+      versions_xml = (versions + ['2.6.1']).map { |version| "<version>#{version}</version>" }.join
+      [catalog.maven_reference(coordinate).fetch('url'), "<metadata><groupId>#{group}</groupId><artifactId>#{artifact}</artifactId>" \
+        "<versioning><versions>#{versions_xml}</versions></versioning></metadata>"]
+    end
+    Dir.mktmpdir do |directory|
+      calls = []
+      transport = lambda do |url|
+        calls << url
+        records.merge(maven).fetch(url)
+      end
+      git = lambda do |repository, seconds:|
+        assert(repository == repo && seconds.positive?)
+        versions.zip(commits).map { |version, sha| "#{sha}\trefs/tags/v#{version}\n" }.join + "#{'c' * 40}\trefs/tags/v2.6.1\n"
+      end
+      http = Maintenance::AssessmentHTTP.new(directory, transport: transport, tag_transport: git)
+      result = catalog.kotlin_rehearsal_catalog(http, *versions, commits: commits, now: NOW)
+      assert(result['state'] == 'collected' && result.fetch('releases').map { |row| row['version'] } == [versions.last])
+      assert(result.dig('baseline_source_identity', 'expected_object_sha') == commits.first && result.dig('kotlin_tuple_publication', 'baseline', 'state') == 'listed')
+      assert(calls == records.keys + maven.keys && http.requests == 6)
+      refused = catalog.kotlin_rehearsal_catalog(http, *versions, commits: [commits.first, 'd' * 40], now: NOW)
+      assert(refused['state'] == 'incomplete' && refused['releases'].empty? && refused.fetch('gaps').any? { |gap| gap.include?('differs from the retained commit') })
+      assert(http.requests == 6)
+    end
   end
   test('catalog walks past older records and marks a full-page bound incomplete') do
     full = Array.new(100) { release('0.9.0') }
@@ -226,6 +613,65 @@ module ReleaseAssessmentTest
       assert(receipt['transport'] == 'git_ls_remote_tags' && receipt['transport_sha256'] == Maintenance.file_sha('/usr/bin/git'))
       reject('budget') { http.tag_refs('example/other') }
       reject('repository') { http.tag_refs('example/owner/../../bad') }
+    end
+  end
+  test('controlled tag inventory resumes against the same sealed provider budget') do
+    Dir.mktmpdir do |directory|
+      fixture_sha = 'f' * 64
+      raw = 'a' * 40 + "\trefs/tags/v1.1.0\n"
+      calls = 0
+      tags = lambda do |_repository, seconds:|
+        assert(seconds.positive?)
+        calls += 1
+        raw
+      end
+      args = { transport: ->(_url) { raise 'unexpected HTTP transport' }, fixture_sha256: fixture_sha,
+        checkpoint: File.join(directory, 'budget.json'), checkpoint_binding: { 'fixture_sha256' => fixture_sha }, max_requests: 384 }
+      initial = Maintenance::AssessmentHTTP.new(directory, **args, tag_transport: tags)
+      assert(initial.tag_refs('example/owner') == raw)
+      assert(initial.receipts.first.values_at('transport', 'transport_sha256') == ['controlled_fixture', fixture_sha])
+      resumed = Maintenance::AssessmentHTTP.new(directory, **args, tag_transport: tags, resume: true)
+      assert(resumed.tag_refs('example/owner') == raw)
+      assert(resumed.requests == 1 && resumed.charged_bytes == raw.bytesize && calls == 1)
+      sealed_without_tags = Maintenance::AssessmentHTTP.new(directory, **args, resume: true)
+      reject('Controlled fixture does not support Git acquisitions') { sealed_without_tags.tag_refs('example/other') }
+      assert(sealed_without_tags.requests == 1 && calls == 1)
+    end
+  end
+  test('historical catalog overlay keeps controlled and provider responses distinct in one ledger') do
+    Dir.mktmpdir do |directory|
+      fixture_sha = 'f' * 64
+      url = 'https://api.github.com/repos/example/project/releases'
+      fixture = Object.new
+      fixture.define_singleton_method(:reference) { { 'sha256' => fixture_sha } }
+      fixture.define_singleton_method(:response) do |route|
+        raise Maintenance::Failure, 'controlled_fixture_route_missing' unless route == url
+
+        '["controlled"]'
+      end
+      fixture.define_singleton_method(:verify_receipt!) do |receipt|
+        ReleaseAssessmentTest.assert(receipt.values_at('url', 'sha256') == [url, Digest::SHA256.hexdigest('["controlled"]')])
+      end
+      live_calls = 0
+      transport = lambda do |_route|
+        live_calls += 1
+        '["provider"]'
+      end
+      args = { catalog_fixture: fixture, transport: transport, max_requests: 384,
+        checkpoint: File.join(directory, 'budget.json'), checkpoint_binding: { 'fixture_sha256' => fixture_sha } }
+      http = Maintenance::AssessmentHTTP.new(directory, **args)
+      http.with_catalog_fixture do
+        assert(http.get(url) == ['controlled'])
+        reject('controlled_fixture_route_missing') { http.get(url + '?page=2') }
+      end
+      assert(live_calls.zero?)
+      assert(http.get(url) == ['provider'])
+      assert(http.receipts.map { |receipt| receipt.fetch('transport') } == %w[controlled_fixture https])
+
+      resumed = Maintenance::AssessmentHTTP.new(directory, **args, resume: true)
+      resumed.with_catalog_fixture { assert(resumed.get(url) == ['controlled']) }
+      assert(resumed.get(url) == ['provider'])
+      assert(resumed.requests == 3 && live_calls == 1 && resumed.deadline_at.to_i == http.deadline_at.to_i)
     end
   end
   test('inventory transport is credential-free, bounded, and removes storage on success and failure') do
@@ -1477,6 +1923,194 @@ module ReleaseAssessmentTest
     JSON.generate('sha' => revision, 'html_url' => Maintenance::AssessmentToolchainPublications::SOURCE + '/commit/' + revision)
   end
 
+  test('Toolchain interval requires the resolved commit URL and baseline release notes') do
+    catalog = Maintenance::AssessmentCatalog
+    toolchain = Maintenance::AssessmentToolchainPublications
+    revision = 'a' * 40
+    row = release('0.14.1', html_url: toolchain::SOURCE + '/releases/tag/v0.14.1', body: ' ')
+    commit = JSON.parse(toolchain_commit(revision))
+    client = Object.new
+    client.define_singleton_method(:get) { |url| url.include?('/releases?') ? [row] : commit }
+
+    assert(catalog.commit(client, toolchain::REPOSITORY, 'v0.14.1') == revision)
+    commit['html_url'] = 'https://github.com/example/other/commit/' + revision
+    reject('toolchain_release_commit_repository_mismatch') { catalog.commit(client, toolchain::REPOSITORY, 'v0.14.1') }
+    result = catalog.collect(client, toolchain::REPOSITORY, '0.14.1', now: NOW)
+    assert(result['state'] == 'incomplete' && result['gaps'].include?('baseline_release_notes_unavailable'))
+  end
+
+  test('historical Toolchain comparisons bind diverged endpoints and refuse a changed merge base or head') do
+    history = Maintenance::AssessmentToolchainHistory
+    baseline, candidate, merge = %w[a b c].map { |char| char * 40 }
+    first = { 'status' => 'diverged', 'ahead_by' => 3, 'behind_by' => 2, 'total_commits' => 3,
+      'base_commit' => { 'sha' => baseline }, 'merge_base_commit' => { 'sha' => merge } }
+    head = first.merge('commits' => [{ 'sha' => candidate }])
+    client = Object.new
+    client.define_singleton_method(:get) { |url, **| url.end_with?('page=2') ? first : head }
+
+    relation = history.comparison(client, baseline, candidate)
+    assert(relation.values_at('relation', 'merge_base', 'baseline_only_commits', 'candidate_only_commits') == ['diverged', merge, 2, 3])
+    head['merge_base_commit'] = { 'sha' => 'd' * 40 }
+    reject('historical_toolchain_interval_head_mismatch') { history.comparison(client, baseline, candidate) }
+    head['merge_base_commit'] = first['merge_base_commit']
+    head['commits'] = [{ 'sha' => 'e' * 40 }]
+    reject('historical_toolchain_interval_head_mismatch') { history.comparison(client, baseline, candidate) }
+  end
+
+  test('historical Toolchain trees refuse truncation and omitted or changed Git entries') do
+    history = Maintenance::AssessmentToolchainHistory
+    leaf = 'a' * 40
+    entries = [{ 'path' => 'dir/app.kt', 'mode' => '100644', 'type' => 'blob', 'sha' => leaf }]
+    subtree = history.git_tree_sha([['app.kt', '100644', leaf]])
+    entries << { 'path' => 'dir', 'mode' => '040000', 'type' => 'tree', 'sha' => subtree }
+    root = history.git_tree_sha([['dir', '040000', subtree]])
+    url = history::PUBLICATIONS::API + '/git/trees/' + root
+    response = { 'tree' => entries, 'url' => url, 'sha' => root, 'truncated' => false }
+    client = Object.new
+    client.define_singleton_method(:get) { |_| response }
+
+    assert(history.tree(client, root) == { 'dir/app.kt' => ['100644', leaf] })
+    response['truncated'] = true
+    reject('historical_toolchain_tree_incomplete') { history.tree(client, root) }
+    response['truncated'] = false
+    entries.first['mode'] = '100755'
+    reject('historical_toolchain_tree_object_mismatch') { history.tree(client, root) }
+    entries.shift
+    reject('historical_toolchain_tree_object_mismatch') { history.tree(client, root) }
+  end
+
+  test('Toolchain source-impact refuses valid-looking provider metadata for changed Git blob bytes') do
+    require_relative 'lib/assessment_toolchain_source_impact'
+    impact = Maintenance::AssessmentToolchainSourceImpact
+    body = "gradle-toolingApi = \"9.8.0\"\n"
+    sha = Digest::SHA1.hexdigest("blob #{body.bytesize}\0" + body)
+    url = impact::BLOB_ROUTE + sha
+    response = { 'sha' => sha, 'url' => url, 'size' => body.bytesize, 'encoding' => 'base64', 'content' => Base64.strict_encode64(body) }
+    client = Object.new
+    client.define_singleton_method(:get) { |request, **| request == url ? response : raise('Unexpected blob request') }
+
+    assert(impact.blob(client, sha) == body)
+    response['content'] = Base64.strict_encode64(body.sub('9.8.0', '9.8.1'))
+    reject('Toolchain source blob does not match the verified Git tree') { impact.blob(client, sha) }
+  end
+
+  test('selected classpath replay refuses missing or changed retained publisher bytes') do
+    require_relative 'lib/assessment_classpath_replay'
+    Dir.mktmpdir do |dir|
+      body = 'a' * 64
+      sha = Digest::SHA256.hexdigest(body)
+      receipt = { 'url' => 'https://repo.maven.apache.org/example.jar.sha256', 'transport' => 'https',
+        'sha256' => sha, 'bytes' => body.bytesize, 'request_sha256' => Maintenance.digest(nil) }
+      provider = Maintenance::AssessmentClasspathReplay::RetainedBodies.new(File.realpath(dir), [receipt])
+      recorded = provider.receipt(receipt.fetch('url'), digest: Maintenance.digest(receipt))
+      assert(recorded == receipt)
+      reject('classpath_publisher_receipt_missing_or_changed') { provider.receipt(receipt.fetch('url'), digest: 'c' * 64) }
+      file = File.join(dir, sha + '.body')
+      File.binwrite(file, body)
+      assert(provider.body(recorded, 64) == body)
+      File.binwrite(file, 'b' * 64)
+      reject('classpath_publisher_body_changed') { provider.body(recorded, 64) }
+    end
+  end
+
+  test('retained Toolchain reads refuse missing, stale and changed bytes without a provider fallback') do
+    require_relative 'lib/assessment_toolchain_binding'
+    mod = Maintenance::AssessmentToolchainBinding
+    Dir.mktmpdir do |dir|
+      dir = File.realpath(dir)
+      Dir.mkdir(File.join(dir, 'evidence'))
+      url = mod::PUBLICATIONS::API + '/commits/v0.14.1'
+      body = toolchain_commit('a' * 40)
+      sha = Digest::SHA256.hexdigest(body)
+      receipt = { 'url' => url, 'request_sha256' => Maintenance.digest(nil), 'sha256' => sha, 'bytes' => body.bytesize,
+        'transport' => 'https', 'transport_sha256' => 'a' * 64, 'retrieved_at' => NOW.iso8601 }
+      report = { 'provider_evidence' => [receipt] }
+      evidence = []
+      read = -> { mod.read_receipt(report, dir, url, 'https', NOW - 10, NOW + 100, NOW + 10, 86_400, evidence) }
+      reject('toolchain_retained_body_missing_or_changed', &read)
+      file = File.join(dir, 'evidence', sha + '.body')
+      File.binwrite(file, body)
+      assert(read.call == body && evidence.one?)
+      receipt['retrieved_at'] = (NOW - 86_401).iso8601
+      reject('toolchain_retained_receipt_stale', &read)
+      receipt['retrieved_at'] = NOW.iso8601
+      File.binwrite(file, body.tr('a', 'b'))
+      reject('toolchain_retained_body_missing_or_changed', &read)
+      assert(evidence.one?)
+    end
+  end
+
+  test('retained Toolchain archive binds named build-info fields and refuses a different embedded revision') do
+    require_relative 'lib/assessment_toolchain_binding'
+    mod = Maintenance::AssessmentToolchainBinding
+    version = '0.14.1'
+    revision = 'a' * 40
+    class_name = 'org/jetbrains/amper/buildinfo/AmperBuild'
+    constants = [class_name, [7, 1], 'java/lang/Object', [7, 3], 'mavenVersion', 'Ljava/lang/String;', 'ConstantValue',
+      version, [8, 8], 'commitHash', revision, [8, 11]]
+    pool = constants.map do |value|
+      value.is_a?(String) ? [1, value.bytesize].pack('Cn') + value : value.pack('Cn')
+    end.join
+    header = [0xcafebabe, 0, 52, constants.size + 1].pack('Nnnn')
+    fields = [[0x19, 5, 6, 1, 7, 2, 9], [0x19, 10, 6, 1, 7, 2, 12]].map { |field| field.pack('nnnnnNn') }.join
+    bytecode = header + pool + [0x21, 2, 4, 0, 2].pack('n*') + fields + [0, 0].pack('n*')
+    pack_archive = <<~PYTHON
+      import io, sys, tarfile, zipfile
+      jar = io.BytesIO()
+      with zipfile.ZipFile(jar, 'w') as archive:
+          archive.writestr(sys.argv[2] + '.class', sys.stdin.buffer.read())
+      jar.seek(0)
+      with tarfile.open(sys.argv[1], 'w:gz') as archive:
+          entry = tarfile.TarInfo('lib/amper-build-info-jvm.jar')
+          entry.size = len(jar.getvalue())
+          archive.addfile(entry, jar)
+    PYTHON
+    Dir.mktmpdir do |dir|
+      file = File.join(File.realpath(dir), 'controlled.tgz')
+      _, _, status = Open3.capture3('/usr/bin/python3', '-c', pack_archive, file, class_name, stdin_data: bytecode, binmode: true)
+      assert(status.success?)
+      sha = Maintenance.file_sha(file)
+      proof = mod.bind_archive(file, sha, version, revision)
+      assert(proof.values_at('version', 'revision', 'sha256') == [version, revision, sha])
+      reject('toolchain_archive_build_info_version_or_revision_mismatch') { mod.bind_archive(file, sha, version, 'b' * 40) }
+      reject('toolchain_archive_digest_mismatch') { mod.bind_archive(file, 'b' * 64, version, revision) }
+      build = { 'state' => 'source_and_checksum_observed', 'version' => version,
+        'archive_checksum' => { 'state' => 'declared_checksum_corroborated', 'archive_url' => Maintenance::AssessmentToolchainDistribution.base_url(version) + '-dist.tgz',
+          'declared_sha256' => sha, 'revision' => revision } }
+      assert(mod.prove_development_archive(nil, build, local_file: file).fetch('archive') == proof)
+      File.binwrite(file, File.binread(file) + 'changed')
+      assert(mod.prove_development_archive(nil, build, local_file: file)['gaps'] == ['toolchain_archive_digest_mismatch'])
+      File.unlink(file)
+      assert(mod.prove_development_archive(nil, build, local_file: file)['gaps'] == ['toolchain_archive_missing'])
+    end
+  end
+
+  test('Toolchain archive HEAD accounts for only normalized metadata and blocks an oversized body') do
+    version = '0.14.0-dev-4632'
+    url = Maintenance::AssessmentToolchainDistribution.base_url(version) + '-dist.tgz'
+    size = 420_236_651
+    build = { 'state' => 'source_and_checksum_observed', 'version' => version,
+      'archive_checksum' => { 'state' => 'declared_checksum_corroborated', 'archive_url' => url,
+        'declared_sha256' => 'a' * 64, 'revision' => 'b' * 40 } }
+    Dir.mktmpdir do |dir|
+      http = Maintenance::AssessmentHTTP.new(dir)
+      http.define_singleton_method(:curl_request) do |route, *, head: false|
+        raise 'Unexpected archive body request' unless route == url && head
+
+        ['', '200', "Content-Length: #{size}\r\n"]
+      end
+      proof = Maintenance::AssessmentToolchainBinding.prove_development_archive(http, build)
+      assert(proof.values_at('publisher_bytes', 'gaps') == [size, ['toolchain_archive_exceeds_assessment_byte_limit']])
+      response = http.receipts.fetch(0)
+      assert(http.requests == 1 && http.charged_bytes == response['bytes'] &&
+        response['request_sha256'] == Maintenance.digest(Maintenance::AssessmentHTTP::TOOLCHAIN_ARCHIVE_HEAD))
+
+      other = Maintenance::AssessmentHTTP.new(dir)
+      other.define_singleton_method(:curl_request) { |*, **| ['', '200', "Content-Length: #{size}\r\nContent-Length: invalid\r\n"] }
+      reject('toolchain_archive_content_length_unavailable') { other.toolchain_archive_metadata(url) }
+    end
+  end
+
   def self.toolchain_pom(version, revision:, source: Maintenance::AssessmentToolchainPublications::SOURCE)
     "<project><groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-cli</artifactId><version>#{version}</version>" +
       "<scm><url>#{source}</url><tag>#{revision}</tag></scm></project>"
@@ -1906,6 +2540,16 @@ module ReleaseAssessmentTest
       assert(impact['state'] == 'complete' && impact['findings'].first['risk'] == 'possible_consumed_api_removed_or_renamed')
       assert(impact['findings'].first['effect_changes'].include?('async'))
       assert(impact['workarounds'].first['id'] == 'IOS-13' && !impact['retirement_authorized'])
+      metadata = {
+        'Sample.xcworkspace/contents.xcworkspacedata' => 'build_or_dependency_configuration',
+        'Sample.xcworkspace/xcshareddata/WorkspaceSettings.xcsettings' => 'build_or_dependency_configuration',
+        'Makefile' => 'build_or_dependency_configuration',
+        'Sources/Client/Documentation.docc/Tutorials/Example.tutorial' => 'documentation'
+      }
+      interval['files'].concat(metadata.keys.map { |path| { 'filename' => path, 'patch' => "+metadata\n" } })
+      classified = Maintenance::AssessmentImpact.analyze(root, source, 'tca', interval)
+      assert(classified['state'] == 'complete')
+      assert(classified.fetch('changed_files').to_h { |entry| entry.values_at('path', 'kind') }.slice(*metadata.keys) == metadata)
       noise = (0...1100).map { |i| "+class UnusedUpstream#{i}" }.join("\n")
       interval['files'] << { 'filename' => 'Sources/Unused.swift', 'patch' => noise }
       wide = Maintenance::AssessmentImpact.analyze(root, source, 'tca', interval)
@@ -2032,8 +2676,10 @@ module ReleaseAssessmentTest
       root = File.realpath(root)
       system('/usr/bin/git', 'init', '--quiet', root) || raise('git init failed')
       File.write(File.join(root, '.gitignore'), ".maintenance/\nevidence/\n")
-      File.write(File.join(root, 'kotlin'), "kotlin_cli_version=0.14.1\n")
-      File.write(File.join(root, 'maintenance-policy.json'), JSON.generate('automatic_adoption' => false, 'minimum_release_age_days' => 7, 'release_evidence_max_age_hours' => 24))
+      File.write(File.join(root, 'kotlin'), "kotlin_cli_version=0.14.1\nkotlin_cli_sha256=#{'a' * 64}\n")
+      File.write(File.join(root, 'project.yaml'), "modules: [shared-core, tools/swift-export]\n")
+      File.write(File.join(root, 'maintenance-policy.json'), JSON.generate('automatic_adoption' => false, 'minimum_release_age_days' => 7,
+        'release_evidence_max_age_hours' => 24, 'advisory_max_age_hours' => 24))
       # The discovery bot's historical limit excludes both fixture versions.
       # The repo-owned decision must still use its own assessment policy.
       File.write(File.join(root, 'renovate.json'), JSON.generate('packageRules' => [
@@ -2041,12 +2687,58 @@ module ReleaseAssessmentTest
       ]))
       File.write(File.join(root, 'maintenance-interop-workarounds.json'), JSON.generate('entries' => []))
       Dir.mkdir(File.join(root, 'shared-core'))
-      File.write(File.join(root, 'shared-core/module.yaml'), "dependencies:\n  - dev.zacsweers.metro:runtime:1.5.0\n  - org.jetbrains.kotlin:swift-export-embeddable:2.5.0-RC\n")
+      File.write(File.join(root, 'shared-core/module.yaml'), <<~YAML)
+        dependencies:
+          - dev.zacsweers.metro:runtime:1.5.0
+        settings:
+          kotlin:
+            version: 2.5.0-RC
+            plugins:
+              - dependency: dev.zacsweers.metro:compiler:1.5.0
+      YAML
+      FileUtils.mkdir_p(File.join(root, 'tools/swift-export'))
+      File.write(File.join(root, 'tools/swift-export/module.yaml'), <<~YAML)
+        dependencies:
+          - org.jetbrains.kotlin:swift-export-embeddable:2.5.0-RC
+          - org.jetbrains.kotlin:kotlin-native-utils:2.5.0-RC
+          - org.jetbrains.kotlin:kotlin-compiler-embeddable:2.5.0-RC
+        settings:
+          kotlin:
+            version: 2.5.0-RC
+      YAML
       File.write(File.join(root, 'shared-core/FeedApi.kt'), 'class FeedApi')
       Dir.mkdir(File.join(root, 'evidence'))
       build_versions = (1..6).map { |number| "2.6.0-dev-#{number}" }
+      include_coupled_kotlin = false
+      metro_archives = Maintenance::AssessmentMetroArchives
+      metro_group = Maintenance::AssessmentMetroHistory::GROUP
+      archive_body = ->(name) { "PK\x03\x04#{name}".b }
+      compatibility = <<~MARKDOWN
+        | Kotlin version | Metro versions (inclusive) |
+        | --- | --- |
+        | 2.5.0-RC | 1.6.0 - |
+        | 2.5.0 | 1.6.0 - |
+      MARKDOWN
+      compatibility_api = Maintenance::AssessmentMetroHistory::API
+      compatibility_source = Maintenance::AssessmentMetroHistory::SOURCE
+      compatibility_commit = 'c' * 40
+      compatibility_blob = Digest::SHA1.hexdigest("blob #{compatibility.bytesize}\0" + compatibility)
+      compatibility_dir = Maintenance::AssessmentToolchainHistory.git_tree_sha([['compatibility.md', '100644', compatibility_blob]])
+      compatibility_tree = Maintenance::AssessmentToolchainHistory.git_tree_sha([['docs', '040000', compatibility_dir]])
       transport = lambda do |url|
-        if url.end_with?('maven-metadata.xml')
+        if url.start_with?(compatibility_api + '/commits?sha=main&path=docs%2Fcompatibility.md&')
+          JSON.generate([{ 'sha' => compatibility_commit, 'url' => compatibility_api + '/commits/' + compatibility_commit,
+            'html_url' => compatibility_source + '/commit/' + compatibility_commit,
+            'commit' => { 'tree' => { 'sha' => compatibility_tree, 'url' => compatibility_api + '/git/trees/' + compatibility_tree },
+              'committer' => { 'date' => (NOW - 30 * 86_400).iso8601 } } }])
+        elsif url == compatibility_api + '/git/trees/' + compatibility_tree + '?recursive=1'
+          JSON.generate('sha' => compatibility_tree, 'url' => compatibility_api + '/git/trees/' + compatibility_tree, 'truncated' => false,
+            'tree' => [{ 'path' => 'docs', 'mode' => '040000', 'type' => 'tree', 'sha' => compatibility_dir },
+              { 'path' => 'docs/compatibility.md', 'mode' => '100644', 'type' => 'blob', 'sha' => compatibility_blob }])
+        elsif url == compatibility_api + '/contents/docs/compatibility.md?ref=' + compatibility_commit
+          JSON.generate('path' => 'docs/compatibility.md', 'sha' => compatibility_blob, 'type' => 'file', 'encoding' => 'base64',
+            'size' => compatibility.bytesize, 'content' => Base64.strict_encode64(compatibility))
+        elsif url.end_with?('maven-metadata.xml')
           group, artifact, versions = if url.include?('/dev/zacsweers/metro/')
                                        ['dev.zacsweers.metro', url.include?('/compiler/') ? 'compiler' : 'runtime', %w[1.5.0 1.6.0]]
                                      elsif url.include?('/kotlin-cli/')
@@ -2054,7 +2746,7 @@ module ReleaseAssessmentTest
                                      elsif url.start_with?(Maintenance::AssessmentKotlinBuildChannels::ROOT + '/bootstrap/')
                                        ['org.jetbrains.kotlin', 'kotlin-compiler', build_versions]
                                      else
-                                       ['org.jetbrains.kotlin', url.split('/')[-2], ['2.5.0-RC']]
+                                       ['org.jetbrains.kotlin', url.split('/')[-2], include_coupled_kotlin ? %w[2.5.0-RC 2.5.0] : ['2.5.0-RC']]
                                      end
           '<metadata><groupId>' + group + '</groupId><artifactId>' + artifact + '</artifactId><versioning><versions>' + versions.map { |value| '<version>' + value + '</version>' }.join + '</versions></versioning></metadata>'
         elsif url.include?('/tags?')
@@ -2067,9 +2759,30 @@ module ReleaseAssessmentTest
           if repository == 'JetBrains/kotlin'
             %w[2.3.0 2.4.0].each { |value| rows << release(value, tag_name: 'build-' + value, name: "Kotlin #{value}") }
             rows << release('2.7.0-RC', body: '', prerelease: true, published_at: (NOW - 86_400).iso8601)
+            rows << release('2.5.0') if include_coupled_kotlin
           end
           rows.each { |row| row['html_url'] = "https://github.com/#{repository}/releases/tag/#{row['tag_name']}" }
           JSON.generate(rows)
+        elsif url.include?('/dev/zacsweers/metro/') && url.end_with?('.module')
+          artifact, version = url.split('/')[-3, 2]
+          platform = artifact.start_with?('runtime-')
+          component = { 'group' => metro_group, 'module' => platform ? 'runtime' : artifact, 'version' => version,
+            'attributes' => { 'org.gradle.status' => 'release' } }
+          component['url'] = "../../runtime/#{version}/runtime-#{version}.module" if platform
+          name = metro_archives.filename(artifact, version, metro_archives::FILES.fetch(artifact))
+          body = archive_body.call(name)
+          variants = [{ 'name' => artifact, 'files' => [{ 'url' => name, 'size' => body.bytesize, 'sha256' => Digest::SHA256.hexdigest(body) }] }]
+          if artifact == 'runtime'
+            metro_archives::FILES.keys.grep(/\Aruntime-/).each do |target|
+              variants << { 'name' => target, 'available-at' => { 'group' => metro_group, 'module' => target, 'version' => version,
+                'url' => "../../#{target}/#{version}/#{target}-#{version}.module" } }
+            end
+          end
+          JSON.generate('formatVersion' => '1.1', 'component' => component, 'variants' => variants)
+        elsif url.include?('/dev/zacsweers/metro/') && url.end_with?('.jar', '.klib')
+          archive_body.call(File.basename(url))
+        elsif url.include?('/repos/ZacSweers/metro/attestations/')
+          '{"attestations":[]}'
         elsif url.end_with?('.pom')
           version = url.split('/')[-2]
           "<project><groupId>org.jetbrains.kotlin</groupId><artifactId>kotlin-compiler</artifactId><version>#{version}</version>" +
@@ -2086,6 +2799,7 @@ module ReleaseAssessmentTest
       end
       tags = lambda do |repository, seconds:|
         versions = repository == 'ZacSweers/metro' ? %w[1.5.0 1.6.0] : repository.include?('kotlin-toolchain') ? ['0.14.1'] : ['2.5.0-RC']
+        versions << '2.5.0' if repository == 'JetBrains/kotlin' && include_coupled_kotlin
         standard = versions.each_with_index.map { |version, index| (index.zero? ? 'a' : 'b') * 40 + "\trefs/tags/v#{version}\n" }
         if repository == 'JetBrains/kotlin'
           standard.concat(build_versions.map { |value| 'b' * 40 + "\trefs/tags/build-#{value}\n" })
@@ -2103,8 +2817,17 @@ module ReleaseAssessmentTest
       end
       runner = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW)
       result = runner.run
+      assert(result.dig('inventory', 'baseline').values_at('kotlin', 'metro', 'toolchain') == %w[2.5.0-RC 1.5.0 0.14.1])
+      assert(result.dig('inventory', 'sha256') == Maintenance.file_sha(File.join(runner.output, 'inventory.json')))
+      queue_path = File.join(runner.output, 'queue.json')
+      assert(result.dig('review_queue', 'sha256') == Maintenance.file_sha(queue_path))
+      queue = JSON.parse(File.read(queue_path))
+      assert(queue.values_at('run_id', 'source_sha256', 'adoption_authorized') == [result['run_id'], result['source_sha256'], false])
+      assert(queue.fetch('candidate_decisions').any? { |entry| entry['component'] == 'metro' && entry['review_state'] == 'awaiting_maintainer_decision' })
       row = result['assessments'].find { |r| r['component'] == 'metro' }
       assert(called == 1 && row['decision']['recommendation'] == 'adopt')
+      assert(row.dig('stages', 'metro_compatibility').values_at('metro', 'kotlin', 'state') == %w[1.6.0 2.5.0-RC complete])
+      assert(row.dig('stages', 'upstream', 'metro_gate').values_at('state', 'attestation_state') == ['complete', 'open'])
       assert(row['stages']['constraints'] == { 'state' => 'complete', 'source' => 'maintenance-policy.json',
         'sha256' => result['policy_sha256'], 'gaps' => [] })
       assert(row['stages']['impact']['actual_source_matches'].any? { |r| r['path'] == 'shared-core/FeedApi.kt' })
@@ -2112,7 +2835,7 @@ module ReleaseAssessmentTest
       assert(File.file?(File.join(runner.output, row.fetch('patch_file'))) && File.file?(File.join(runner.output, 'summary.md')))
       assert(result['packet_sha256'] == Maintenance.digest(result.reject { |key, _| key == 'packet_sha256' }))
       assert(result['completion']['source_binding']['source_sha256'] == result['source_sha256'])
-      assert(result['completion']['milestones'].last['state'] == 'not_implemented')
+      assert(result['completion']['milestones'].last['state'] == 'incomplete')
       assert(File.read(File.join(runner.output, 'summary.md')).include?('MNT-01'))
       kotlin_channels = ->(packet) { packet.dig('catalogs', 'kotlin', 'tag_inventory', 'blocked_build_group', 'build_channel_coverage') }
       assert(kotlin_channels.call(result)['descriptor_attempts'].map { |attempt| attempt['version_lead'] } == build_versions.last(3).reverse)
@@ -2153,6 +2876,71 @@ module ReleaseAssessmentTest
       assert(called == 4 && young['assessments'].find { |entry| entry['component'] == 'metro' }.dig('decision', 'reason') == 'release_age_blocked')
       reject('Unknown assessment component') { Maintenance::AssessmentCLI.call(root, ['--component', 'unknown']) }
       reject('Usage:') { Maintenance::AssessmentCLI.call(root, ['--component', 'metro', '--component', 'kotlin']) }
+      reject('canonical release version') { Maintenance::AssessmentCLI.call(root, ['--version', '1.6.0']) }
+      component_history = File.join(root, '.maintenance/release-assessment-metro-state.json')
+      component_sha = Maintenance.file_sha(component_history)
+      selected = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW,
+        component: 'metro', version: '1.6.0').run
+      assert(called == 5 && selected.dig('selection', 'mode') == 'exact_version')
+      assert(selected.fetch('assessments').map { |entry| entry.dig('release', 'version') } == ['1.6.0'])
+      assert(Maintenance.file_sha(component_history) == component_sha)
+      status = Maintenance::AssessmentPacket.status(root, selected.fetch('run_id'))
+      assert(status['request_limit'] == 384 && status.dig('candidates', 0, 'stages', 'qualification') == 'complete')
+      missing = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW,
+        component: 'metro', version: '9.9.9').run
+      assert(called == 5 && missing['state'] == 'incomplete' && missing['assessments'].empty?)
+      assert(missing['gaps'].include?('metro:9.9.9:requested_release_not_in_catalog'))
+      too_young = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: qualifier, now: NOW - 9 * 86_400,
+        component: 'metro', version: '1.6.0').run
+      assert(called == 5 && too_young['state'] == 'incomplete')
+      assert(too_young['gaps'].include?('metro:1.6.0:release_age_blocked'))
+
+      probes = []
+      interrupt_once = true
+      observe_request = lambda do |identity|
+        probes << identity
+        if probes.length == 2 && interrupt_once
+          interrupt_once = false
+          raise Interrupt
+        end
+      end
+      controlled = lambda do |url|
+        observe_request.call(url)
+        transport.call(url)
+      end
+      controlled_tags = lambda do |repo, seconds:|
+        observe_request.call(repo)
+        tags.call(repo, seconds: seconds)
+      end
+      resumable = Class.new(Maintenance::ReleaseAssessment) do
+        define_method(:build_http) do |directory, _policy, binding|
+          Maintenance::AssessmentHTTP.new(directory, transport: controlled, tag_transport: controlled_tags,
+            max_requests: 384, checkpoint: File.join(directory, 'provider-budget.json'), checkpoint_binding: binding, resume: !@resume_id.nil?)
+        end
+      end
+      interrupted = resumable.new(root, qualifier: qualifier, now: NOW, component: 'metro', version: '1.6.0')
+      begin
+        interrupted.run
+        raise 'expected interrupt'
+      rescue Interrupt
+        pending = Maintenance::AssessmentPacket.status(root, File.basename(interrupted.output))
+        assert(pending.values_at('resume_phase', 'provider_requests') == ['provider_collection', 2])
+      end
+      run_id = File.basename(interrupted.output)
+      app_source = File.join(root, 'shared-core/FeedApi.kt')
+      before = File.binread(app_source)
+      begin
+        File.binwrite(app_source, before + "\n// Other edit\n")
+        reject('matching interrupted assessment') { resumable.new(root, qualifier: qualifier, resume_id: run_id).run }
+        assert(probes.size == 2)
+      ensure
+        File.binwrite(app_source, before)
+      end
+      resumed = resumable.new(root, qualifier: qualifier, resume_id: run_id).run
+      assert(resumed['run_id'] == run_id && called == 6)
+      assert(probes.count(probes.first) == 1 && probes.count(probes[1]) == 2)
+      assert(resumed['provider_requests'] > pending['provider_requests'] && resumed.dig('bounds', 'official_evidence_api_requests') == 384)
+      reject('matching interrupted assessment') { resumable.new(root, qualifier: qualifier, resume_id: run_id).run }
       broken = Maintenance::ReleaseAssessment.new(root, http: http, qualifier: ->(*_args, **_options) { raise IOError, 'fixture failure' }, now: NOW + 2)
       begin
         broken.run
@@ -2161,7 +2949,374 @@ module ReleaseAssessmentTest
         failure = JSON.parse(File.read(File.join(broken.output, 'report.json')))
         assert(failure['state'] == 'incomplete' && failure['operation_state'] == 'assessment_operation_failed' && !failure['adoption_authorized'])
       end
+      include_coupled_kotlin = true
+      coupled_attempts = []
+      paired = lambda do |_root, source, edits, _store, http:, native_checkpoint:, **_options|
+        coupled_attempts << [Maintenance.digest(edits), http.requests]
+        assert(native_checkpoint.is_a?(Maintenance::AssessmentNativeCheckpoint))
+        shared = edits.find { |edit| edit['path'] == 'shared-core/module.yaml' }
+        assert(shared['content'].include?('version: 2.5.0') && shared['content'].include?('metro:compiler:1.6.0'))
+        assert(edits.map { |edit| edit.fetch('path') }.uniq.size == edits.size)
+        assert(File.read(File.join(source.root, 'shared-core/module.yaml')).include?('2.5.0-RC'))
+        http.get('https://api.github.com/repos/example/native-evidence')
+        raise Interrupt if coupled_attempts.one?
+
+        [{ 'state' => 'complete', 'baseline' => 'passed', 'candidate' => 'passed' },
+          { 'state' => 'complete', 'blocking_findings' => [] }, { 'state' => 'complete' }]
+      end
+      coupled = resumable.new(root, qualifier: paired, now: NOW, candidate_set: 'metro=1.6.0,kotlin=2.5.0')
+      begin
+        coupled.run
+        result = JSON.parse(File.read(File.join(coupled.output, 'report.json')))
+        raise "expected coupled qualification interruption: #{result['gaps'].inspect} #{result['assessments'].map { |r| r['decision'] }.inspect}"
+      rescue Interrupt
+        coupled_id = File.basename(coupled.output)
+        pending = Maintenance::AssessmentPacket.status(root, coupled_id)
+        assert(pending['resume_phase'] == 'qualification_started' && coupled_attempts.one?)
+      end
+      combined = resumable.new(root, qualifier: paired, resume_id: coupled_id).run
+      assert(combined['run_id'] == coupled_id && combined['provider_requests'] == pending['provider_requests'])
+      assert(coupled_attempts.size == 2 && coupled_attempts.map(&:first).uniq.one?)
+      assert(combined.fetch('assessments').one? && combined.fetch('assessments').first['members'] == { 'kotlin' => '2.5.0', 'metro' => '1.6.0' })
+      assert(combined.dig('candidate_plan', 'metro_compatibility').values_at('metro', 'kotlin', 'state') == %w[1.6.0 2.5.0 complete])
+      assert(!combined['assessment_prerequisite_complete'] && !combined['adoption_authorized'])
+      policy = JSON.parse(File.read(File.join(root, 'maintenance-policy.json')))
+      queue = Maintenance::AssessmentPublicationQueue
+      queue_path = File.join(coupled.output, 'evidence', 'publication-queue.json')
+      shared_client = queue.send(:publication_resume_client, root, queue_path, policy, queue.source_binding(root))
+      assert(shared_client.requests == combined['provider_requests'])
+      assert(JSON.parse(shared_client.get('https://api.github.com/repos/example/native-evidence', json: false))['sha'] == 'b' * 40)
+      assert(shared_client.requests == combined['provider_requests'])
     end
+  end
+
+  test('adoption preview binds one review and rejects stale evidence and changed patches before emitting a diff') do
+    Dir.mktmpdir do |root|
+      root = File.realpath(root)
+      system('/usr/bin/git', 'init', '--quiet', root) || raise('git init failed')
+      File.write(File.join(root, '.gitignore'), ".maintenance/\n")
+      policy = File.join(root, 'maintenance-policy.json')
+      File.write(policy, JSON.generate('release_evidence_max_age_hours' => 24, 'advisory_max_age_hours' => 24))
+      edited = File.join(root, 'dependency list.txt')
+      File.write(edited, "old pin\n")
+      source = Maintenance::Source.new(root)
+      run = 'a' * 32
+      native = 'b' * 32
+      directory = File.join(root, '.maintenance', 'release-assessments', run)
+      store = File.join(root, '.maintenance', 'runs-release-assessment')
+      FileUtils.mkdir_p(File.join(directory, 'evidence'))
+      fixture = File.join(directory, 'maven-fixture.json')
+      File.write(fixture, '{}')
+      receipt = File.join(directory, 'evidence', Digest::SHA256.hexdigest('{}') + '.body')
+      File.write(receipt, '{}')
+      patch = [{ 'path' => 'dependency list.txt', 'before_sha256' => Maintenance.file_sha(edited),
+        'content' => "new pin\n", 'after_sha256' => Digest::SHA256.hexdigest("new pin\n") }]
+      patch_path = File.join(directory, 'candidate-patch.json')
+      File.write(patch_path, JSON.generate(patch))
+      source_sha = Maintenance.digest(source.files)
+      git = source.git_identity
+      patch_sha = Maintenance.digest(patch)
+      result = File.join(store, native + '.result.json')
+      FileUtils.mkdir_p(store)
+      File.write(result, '{}')
+      refs = %w[baseline candidate].map do |phase|
+        file = File.join(store, native, 'steps', "#{phase}-maven-fixture", 'evidence.json')
+        FileUtils.mkdir_p(File.dirname(file))
+        File.write(file, '{}')
+        { 'file' => file.delete_prefix(root + '/'), 'sha256' => Maintenance.file_sha(file) }
+      end
+      qualification = { 'state' => 'complete', 'executor_state' => 'checks_passed', 'baseline' => 'passed', 'candidate' => 'passed',
+        'run_id' => native, 'result_sha256' => Maintenance.file_sha(result), 'evidence_refs' => refs,
+        'binding' => { 'source_sha256' => source_sha, 'git' => git, 'patch_sha256' => patch_sha } }
+      row = { 'component' => 'maven', 'coordinate' => 'fixture:leaf', 'assessment_started' => true, 'patch_sha256' => patch_sha,
+        'baseline' => '1.0.0', 'release' => { 'version' => '1.0.1' }, 'decision' => { 'recommendation' => 'incomplete' },
+        'stages' => { 'qualification' => qualification, 'cleanup' => { 'state' => 'complete' }, 'evidence' => { 'state' => 'complete' } } }
+      fixture_sha = Maintenance.file_sha(fixture)
+      packet = { 'schema' => 1, 'kind' => 'local_release_assessment', 'run_id' => run, 'created_at' => NOW.iso8601,
+        'operation_state' => 'assessment_packet_recorded', 'state' => 'incomplete', 'source_sha256' => source_sha, 'git' => git,
+        'policy_sha256' => Maintenance.file_sha(policy), 'assessments' => [row],
+        'maven_fixture' => { 'file' => File.basename(fixture), 'sha256' => fixture_sha },
+        'selection' => { 'mode' => 'controlled_maven' }, 'coverage' => { 'adoption_readiness' => 'controlled_evidence_only' },
+        'provider_evidence' => [{ 'url' => 'https://api.osv.dev/v1/querybatch', 'retrieved_at' => NOW.iso8601,
+          'sha256' => Maintenance.file_sha(receipt), 'transport' => 'controlled_fixture', 'transport_sha256' => fixture_sha }],
+        'adoption_authorized' => false, 'retirement_authorized' => false, 'pr_creation_authorized' => false }
+      packet['packet_sha256'] = Maintenance.digest(packet)
+      report_path = File.join(directory, 'report.json')
+      File.write(report_path, JSON.generate(packet))
+      preview = Maintenance::AssessmentAdoptionPreview
+      approval = { 'schema' => 1, 'kind' => 'release_adoption_preview_decision', 'decision' => 'approve_preview',
+        'mode' => 'controlled_rehearsal', 'reviewer' => 'Test fixture', 'reviewed_at' => NOW.iso8601,
+        'binding' => preview.binding(packet, row) }
+      decision_path = File.join(directory, 'decision.json')
+      File.write(decision_path, JSON.generate(approval))
+      args = [root, report_path, decision_path]
+      pending = preview.preview(root, report_path, rehearsal: true, clock: -> { NOW })
+      assert(pending.values_at('state', 'verification') == %w[approval_required packet_verified] && !pending.key?('diff'))
+      output = preview.preview(*args, rehearsal: true, clock: -> { NOW })
+      assert(output['state'] == 'dry_run_ready' && !output['adoption_authorized'] && !output['pr_creation_authorized'])
+      assert(output['diff'].include?("-old pin\n+new pin\n") && File.read(edited) == "old pin\n")
+      reject('provider_evidence_stale') { preview.preview(*args, rehearsal: true, clock: -> { NOW + 86_401 }) }
+      File.write(decision_path, JSON.generate(approval.merge('binding' => approval['binding'].merge('packet_sha256' => 'c' * 64))))
+      reject('different packet') { preview.preview(*args, rehearsal: true, clock: -> { NOW }) }
+      File.write(decision_path, JSON.generate(approval.merge('mode' => 'maintainer_review')))
+      reject('complete adoption recommendation') { preview.preview(*args, clock: -> { NOW }) }
+      reject('official candidate packet') { preview.preview(*args, live_gate: true, clock: -> { NOW }) }
+
+      apply_path = File.join(directory, 'apply-decision.json')
+      apply_binding = approval.fetch('binding').merge('diff_sha256' => output.fetch('diff_sha256'))
+      apply = approval.merge('kind' => 'release_adoption_apply_decision', 'decision' => 'approve_apply',
+        'mode' => Maintenance::AssessmentLiveApply::REHEARSAL_MODE, 'binding' => apply_binding)
+      build = ->(decision, **options) { Maintenance::AssessmentLiveApply.new(*args, decision, clock: -> { NOW }, **options) }
+      reject('does not approve this apply') { build.call(decision_path, rehearsal: true).run }
+      File.write(apply_path, JSON.generate(apply))
+      reject('does not approve this apply') { build.call(apply_path).run }
+      reject('official candidate packet') { build.call(apply_path, rehearsal: true).run }
+      File.write(apply_path, JSON.generate(apply.merge('binding' => apply_binding.merge('diff_sha256' => '0' * 64))))
+      reject('different packet, patch, diff, or scope') { build.call(apply_path, rehearsal: true).run }
+      assert(!File.exist?(File.join(root, Maintenance::AssessmentLiveApply::STORE)))
+
+      File.write(decision_path, JSON.generate(approval))
+      File.write(patch_path, JSON.generate(patch.map { |edit| edit.merge('content' => 'drift') }))
+      reject('candidate patch changed') { preview.preview(*args, rehearsal: true, clock: -> { NOW }) }
+      row['decision'] = { 'recommendation' => 'defer', 'reason' => 'security_decision_required' }
+      packet['packet_sha256'] = Maintenance.digest(packet.except('packet_sha256'))
+      File.write(report_path, JSON.generate(packet))
+      File.unlink(patch_path)
+      deferred = preview.preview(root, report_path, rehearsal: true, clock: -> { NOW })
+      assert(deferred.values_at('state', 'verification') == %w[deferred seal_checked] && !deferred.key?('diff'))
+      assert(deferred['decision'] == row['decision'])
+      reject('security_decision_required') { preview.preview(*args, rehearsal: true, clock: -> { NOW }) }
+      live = preview.preview(root, report_path, live_gate: true, clock: -> { NOW })
+      assert(live.values_at('state', 'verification') == %w[deferred seal_checked] && !live.key?('diff'))
+      reject('security_decision_required') { preview.preview(*args, live_gate: true, clock: -> { NOW }) }
+      assert(File.read(edited) == "old pin\n" && source.git_identity == git)
+    end
+  end
+
+  test('live source scope requires official transport and the paired mobile adapter') do
+    gate = Maintenance::AssessmentAdoptionPreview
+    report = { 'selection' => { 'mode' => 'rotation', 'live_candidate_rehearsal' => true },
+      'coverage' => { 'catalog_source' => 'official_github_releases_tags_and_selected_maven_metadata',
+        'adoption_readiness' => 'per_candidate_exact_packet_only' },
+      'provider_evidence' => [{ 'transport' => 'https' }, { 'transport' => 'git_ls_remote_tags' }] }
+    qualification = { 'binding' => { 'adapter' => 'release-assessment-mobile' },
+      'evidence_refs' => %w[baseline candidate].map { |phase| { 'file' => "steps/#{phase}-toolchain-mobile/evidence.json" } } }
+    row = { 'stages' => { 'qualification' => qualification } }
+    gate.live_packet_scope!(report, row)
+    reject('official candidate packet') { gate.live_packet_scope!(report.merge('maven_fixture' => {}), row) }
+    reject('official candidate packet') { gate.live_packet_scope!(report.merge('provider_evidence' => [{ 'transport' => 'controlled_fixture' }]), row) }
+    qualification['evidence_refs'].pop
+    reject('paired mobile qualification') { gate.live_packet_scope!(report, row) }
+  end
+
+  test('retained Clocks rollback only restores an exact written prefix') do
+    Dir.mktmpdir do |owned|
+      workspace = File.realpath(owned)
+      checkout = File.join(workspace, 'checkout')
+      evidence = File.join(workspace, 'evidence')
+      Dir.mkdir(evidence)
+      system('/usr/bin/git', 'init', '--quiet', checkout) || raise('git init failed')
+      paths = Maintenance::AssessmentAdoptionPreview::CLOCKS_FILES
+      edits = paths.each_with_index.map do |path, index|
+        file = File.join(checkout, path)
+        FileUtils.mkdir_p(File.dirname(file))
+        File.binwrite(file, "original #{index}\n")
+        File.binwrite(File.join(evidence, "preimage-#{index}"), File.binread(file))
+        { 'path' => path, 'before_sha256' => Maintenance.file_sha(file),
+          'after_sha256' => Digest::SHA256.hexdigest("candidate #{index}\n") }
+      end
+      source = Maintenance::Source.new(checkout)
+      rehearsal = Maintenance::AssessmentClocksRehearsal.new(checkout)
+      sink = Object.new
+      sink.define_singleton_method(:event) { |*_args| }
+      sink.define_singleton_method(:save) { |*_args| }
+      { workspace: workspace, checkout: checkout, baseline: source.files, edits: edits, git: source.git_identity,
+        store: sink, journal: {} }.each { |name, value| rehearsal.instance_variable_set("@#{name}", value) }
+      manifest, lock = paths.map { |path| File.join(checkout, path) }
+      File.binwrite(manifest, "candidate 0\n")
+      File.binwrite(lock, "unexpected lock\n")
+      reject('unexpected checkout change') { rehearsal.send(:restore, evidence, {}) }
+      assert(File.binread(manifest) == "candidate 0\n" && File.binread(lock) == "unexpected lock\n")
+      File.binwrite(lock, "original 1\n")
+      result = {}
+      rehearsal.send(:restore, evidence, result)
+      assert(result['written_files_at_recovery'] == 1 && result['rollback'] == 'verified')
+      assert(Maintenance::Source.new(checkout).files == source.files)
+      assert(paths.each_index.all? { |index| File.binread(File.join(evidence, "restored-#{index}")) == "original #{index}\n" })
+    end
+  end
+
+  test('controlled rollback restores known bytes and preserves unexpected checkout changes') do
+    Dir.mktmpdir do |owned|
+      source_dir, checkout, evidence = %w[assessment checkout evidence].map { |name| File.join(File.realpath(owned), name) }
+      [source_dir, checkout].each do |directory|
+        system('/usr/bin/git', 'init', '--quiet', directory) || raise('git init failed')
+        File.binwrite(File.join(directory, 'module.yaml'), "version: old\n")
+        File.binwrite(File.join(directory, 'other.txt'), "baseline\n")
+      end
+      Dir.mkdir(evidence)
+      source = Maintenance::Source.new(source_dir)
+      edit = { 'path' => 'module.yaml', 'content' => "version: new\n",
+        'before_sha256' => source.files.dig('module.yaml', 'sha256'), 'after_sha256' => Digest::SHA256.hexdigest("version: new\n") }
+      diff = Maintenance::AssessmentAdoptionPreview.render_diff(source, [edit])
+      sandbox_file = File.join(checkout, 'module.yaml')
+      File.binwrite(sandbox_file, edit.fetch('content'))
+      candidate = Maintenance::Source.new(checkout)
+      unrelated = File.join(checkout, 'other.txt')
+      File.binwrite(unrelated, "outside the approved patch\n")
+      journal_sink = Object.new
+      journal_sink.define_singleton_method(:event) { |*_args| }
+      rehearsal = Maintenance::AssessmentRollbackRehearsal.new(source_dir, 'report.json', 'decision.json')
+      { checkout: checkout, workspace: File.realpath(owned), preimage: File.binread(File.join(source_dir, 'module.yaml')),
+        baseline: source.files, candidate: candidate.files, git: candidate.git_identity,
+        edit: edit, store: journal_sink, journal: {} }.each { |name, value| rehearsal.instance_variable_set("@#{name}", value) }
+      refused = {}
+      rehearsal.send(:rollback, diff, evidence, refused)
+      assert(refused['rollback'] == 'refused' && File.binread(sandbox_file) == edit['content'])
+      assert(File.binread(unrelated) == "outside the approved patch\n")
+
+      File.binwrite(unrelated, "baseline\n")
+      restored = {}
+      rehearsal.send(:rollback, diff, evidence, restored)
+      assert(restored['rollback'] == 'verified' && Maintenance::Source.new(checkout).files == source.files)
+      assert(File.binread(sandbox_file) == File.binread(File.join(source_dir, 'module.yaml')))
+    end
+  end
+
+  test('controlled rollback refuses a changed supervisor receipt before stopping a group') do
+    Dir.mktmpdir do |directory|
+      root = File.realpath(directory)
+      system('/usr/bin/git', 'init', '--quiet', root) || raise('git init failed')
+      rehearsal = Maintenance::AssessmentRollbackRehearsal.new(root)
+      store = Maintenance::RunStore.new(File.join(root, 'runs'))
+      id = 'a' * 32
+      journal = store.allocate(id, {}, {})
+      evidence = store.directory(journal, 'evidence', disposable: false)
+      control = File.join(evidence, 'candidate')
+      Dir.mkdir(control)
+      nonce = 'b' * 32
+      owner = { 'host' => Maintenance::ProcessGroup.host, 'uid' => Process.uid, 'pid' => 1 << 30,
+        'pgid' => 1 << 30, 'nonce' => nonce }
+      journal.merge!('candidate_process' => { 'owner' => owner, 'nonce' => nonce }, 'write_phase' => 'candidate_check_running')
+      store.save(journal)
+      store.event(journal, 'candidate_process_owned', 'pgid' => owner['pgid'], 'owner_sha256' => Maintenance.digest(owner))
+      Maintenance::RunStore.atomic(File.join(control, 'started.json'), owner.merge('nonce' => 'c' * 32))
+      rehearsal.instance_variable_set(:@store, store)
+      rehearsal.instance_variable_set(:@journal, journal)
+      reject('process ownership is uncertain') { rehearsal.send(:stop_candidate_process) }
+      assert(journal['write_phase'] == 'candidate_check_running' && !journal.key?('candidate_process_stop'))
+      assert(!File.read(store.path(id, '.events.jsonl')).include?('candidate_stop_planned'))
+    end
+  end
+
+  test('controlled successful apply retains only the Git diff that matches the approved bytes') do
+    Dir.mktmpdir do |directory|
+      root = File.realpath(directory)
+      system('/usr/bin/git', 'init', '--quiet', root) || raise('git init failed')
+      File.open(File.join(root, '.git', 'info', 'exclude'), 'a') { |file| file.puts('/runs/') }
+      target = File.join(root, 'module.yaml')
+      File.binwrite(target, "version: old\n")
+      system('/usr/bin/git', '-C', root, 'add', '--', 'module.yaml') || raise('git add failed')
+      baseline = Maintenance::Source.new(root)
+      edit = { 'path' => 'module.yaml', 'content' => "version: new\n", 'before_sha256' => baseline.files.dig('module.yaml', 'sha256') }
+      approved = Maintenance::AssessmentAdoptionPreview.render_diff(baseline, [edit])
+      approved_sha = Digest::SHA256.hexdigest(approved)
+      File.binwrite(target, edit.fetch('content'))
+      candidate = Maintenance::Source.new(root)
+      rehearsal = Maintenance::AssessmentRollbackRehearsal.new(root)
+      store = Maintenance::RunStore.new(File.join(root, 'runs'))
+      journal = store.allocate('a' * 32, { 'diff_sha256' => approved_sha }, {})
+      evidence = store.directory(journal, 'evidence', disposable: false)
+      { checkout: root, candidate: candidate.files, git: baseline.git_identity, edit: edit, store: store, journal: journal }
+        .each { |name, value| rehearsal.instance_variable_set("@#{name}", value) }
+      # The staged baseline remains fixed. An extra working-tree edit must not appear in the evidence.
+      File.binwrite(target, "version: unexpected\n")
+      reject('Final checkout diff differs') { rehearsal.send(:retain_applied_diff, approved, evidence, {}) }
+      assert(!File.exist?(File.join(evidence, 'applied.diff')))
+      File.binwrite(target, edit.fetch('content'))
+      record = {}
+      rehearsal.send(:retain_applied_diff, approved, evidence, record)
+      assert(record['applied_diff_sha256'] == approved_sha && record['git_after_apply'] == baseline.git_identity)
+      assert(File.binread(File.join(root, record.fetch('applied_diff_file'))) == approved.b)
+    end
+  end
+
+  test('controlled Maven transport resumes verified fixture bytes and fails closed on a mismatched checksum') do
+    Dir.mktmpdir do |root|
+      directory = File.realpath(root)
+      java_home = File.join(directory, 'jdk')
+      FileUtils.mkdir_p(File.join(java_home, 'bin'))
+      %w[java javac].each { |name| File.symlink(File.realpath(RbConfig.ruby), File.join(java_home, 'bin', name)) }
+      registry = Maintenance::AssessmentMaven::REGISTRY + '/fixture/leaf'
+      jar_url = registry + '/1.0.1/leaf-1.0.1.jar'
+      meta = '<metadata><groupId>fixture</groupId><artifactId>leaf</artifactId><versioning><versions>' +
+        '<version>1.0.0</version><version>1.0.1</version><version>1.0.2</version></versions></versioning></metadata>'
+      responses = { registry + '/maven-metadata.xml' => meta, jar_url + '.sha256' => '0' * 64, jar_url => 'changed candidate bytes' }
+      input = { 'schema' => 1, 'coordinate' => 'fixture:leaf', 'java_home' => java_home, 'probe' => 'class MavenProbe {}',
+        'published_at' => { '1.0.1' => (NOW - 14 * 86_400).iso8601, '1.0.2' => (NOW - 86_400).iso8601 },
+        'responses' => responses.map { |url, bytes| { 'url' => url, 'body_base64' => Base64.strict_encode64(bytes) } } }
+      spec = File.join(directory, 'input.json')
+      File.write(spec, JSON.generate(input))
+      maven = Maintenance::AssessmentMaven.capture(spec, directory)
+      sha = maven.reference.fetch('sha256')
+      budget = File.join(directory, 'provider-budget.json')
+      options = { transport: maven.method(:response), fixture_sha256: sha, checkpoint: budget, checkpoint_binding: { 'fixture_sha256' => sha } }
+      http = Maintenance::AssessmentHTTP.new(directory, **options)
+      catalog = maven.discover(http, '1.0.0', now: NOW, cutoff: NOW - 7 * 86_400)
+      assert(catalog.fetch('releases').map { |row| row.values_at('version', 'age_eligible') } == [['1.0.1', true], ['1.0.2', false]])
+      resumed = Maintenance::AssessmentHTTP.new(directory, **options, resume: true)
+      assert(maven.discover(resumed, '1.0.0', now: NOW, cutoff: NOW - 7 * 86_400) == catalog)
+      assert(resumed.requests == 1 && resumed.receipts.first.values_at('transport', 'transport_sha256') == ['controlled_fixture', sha])
+      reject('SHA-256 mismatch') { maven.checked_artifact(resumed, jar_url) }
+      reject('controlled_fixture_route_missing') { resumed.get(registry + '/absent', json: false) }
+      reject('does not support Git acquisitions') { resumed.tag_refs('fixture/leaf') }
+    end
+  end
+
+  test('Swift lock drift leaves the interrupted report and budget intact') do
+    Dir.mktmpdir do |root|
+      root = File.realpath(root)
+      system('/usr/bin/git', 'init', '--quiet', root) || raise('git init failed')
+      File.write(File.join(root, '.gitignore'), ".maintenance/\n")
+      policy = File.join(root, 'maintenance-policy.json')
+      File.write(policy, JSON.generate('automatic_adoption' => false))
+      source = Maintenance::Source.new(root)
+      id = 'a' * 32
+      directory = File.join(root, '.maintenance', 'release-assessments', id)
+      FileUtils.mkdir_p(File.join(directory, 'evidence'))
+      budget = File.join(directory, 'evidence', 'provider-budget.json')
+      File.write(budget, 'original budget')
+      File.write(File.join(directory, 'swift-solver-lock.json'), JSON.generate('content' => 'changed lock'))
+      packet = { 'schema' => 1, 'kind' => 'local_release_assessment', 'run_id' => id, 'created_at' => NOW.iso8601,
+        'operation_state' => 'assessment_operation_failed', 'resume_phase' => 'qualification_started',
+        'source_sha256' => Maintenance.digest(source.files), 'git' => source.git_identity, 'policy_sha256' => Maintenance.file_sha(policy),
+        'history_input' => { 'file' => '.maintenance/history.json' }, 'selection' => { 'component' => 'clocks', 'version' => '1.1.999999' },
+        'swift_solver_lock' => { 'sha256' => Digest::SHA256.hexdigest('original lock') },
+        'adoption_authorized' => false, 'retirement_authorized' => false, 'pr_creation_authorized' => false }
+      packet['packet_sha256'] = Maintenance.digest(packet)
+      report = File.join(directory, 'report.json')
+      original = JSON.generate(packet)
+      File.write(report, original)
+      run = Maintenance::ReleaseAssessment.new(root, resume_id: id)
+      reject('changed') { run.run }
+      assert(File.read(report) == original && File.read(budget) == 'original budget')
+    end
+  end
+
+  test('assessment summary renders separate publication and maintainer queues') do
+    publications = { 'finished_publications' => 3, 'pending_publications' => 2, 'byte_deferred_publications' => 1 }
+    security = { 'state' => 'incomplete', 'advisories' => {
+      'baseline' => { 'compiler_library_ownership' => { 'publication_queue' => publications } } } }
+    assessment = { 'component' => 'kotlin', 'release' => { 'version' => '2.5.0' }, 'assessment_started' => true,
+      'stages' => { 'security' => security } }
+    report = { 'state' => 'incomplete', 'catalogs' => {}, 'assessments' => [assessment], 'review_queue' => { 'file' => 'queue.json' } }
+    report['completion'] = Maintenance::AssessmentCompletion.build(report, components: %w[kotlin])
+    report['packet_sha256'] = Maintenance.digest(report)
+    queue = { 'source_groups' => { 'kotlin' => {}, 'gradle' => {} }, 'candidate_decisions' => [], 'opportunities' => [] }
+
+    summary = Maintenance::ReleaseAssessment.allocate.render_summary(report, review_queue: queue)
+    assert(summary.include?('Library publications: 3 processed, 2 pending'))
+    assert(summary.include?('2 dependency groups'))
   end
 
   test('packet verification rejects stale, modified and source-drifted evidence without authorizing adoption') do
@@ -2179,12 +3334,20 @@ module ReleaseAssessmentTest
         'source_sha256' => Maintenance.digest(source.files), 'git' => source.git_identity, 'policy_sha256' => Maintenance.file_sha(File.join(root, 'maintenance-policy.json')),
         'adoption_authorized' => false, 'retirement_authorized' => false, 'pr_creation_authorized' => false, 'assessments' => [],
         'provider_evidence' => [{ 'url' => 'https://api.github.com/repos/example/owner', 'retrieved_at' => NOW.iso8601, 'sha256' => sha }] }
+      packet['run_id'] = 'a' * 32
+      queue_path = File.join(directory, 'queue.json')
+      queue = JSON.generate(packet.slice('run_id', 'source_sha256', 'adoption_authorized'))
+      File.write(queue_path, queue)
+      packet['review_queue'] = { 'file' => 'queue.json', 'sha256' => Maintenance.file_sha(queue_path) }
       packet['packet_sha256'] = Maintenance.digest(packet)
       path = File.join(directory, 'report.json'); File.write(path, JSON.generate(packet))
       verified = Maintenance::AssessmentPacket.verify(root, path, now: NOW)
       assert(verified['state'] == 'packet_verified' && verified['assessment_state'] == 'incomplete' && !verified['adoption_authorized'])
       stale = Maintenance::AssessmentPacket.verify(root, path, now: NOW + 86_401)
       assert(stale['state'] == 'incomplete' && stale['reasons'] == ['provider_evidence_stale'])
+      File.write(queue_path, '{}')
+      reject('changed') { Maintenance::AssessmentPacket.verify(root, path, now: NOW) }
+      File.write(queue_path, queue)
       File.write(body_path, 'changed')
       reject('changed') { Maintenance::AssessmentPacket.verify(root, path, now: NOW) }
       File.write(body_path, body)
@@ -2249,6 +3412,49 @@ module ReleaseAssessmentTest
     summaries['baseline']['state'] = 'incomplete'
     delta = Maintenance::AssessmentSecurity.finding_delta(summaries)
     assert(delta['state'] == 'incomplete' && delta['resolved_ids'].empty? && delta['introduced_ids'].empty?)
+  end
+
+  test('a newly selected library enters candidate advisory and checksum verification from the graph') do
+    security = Maintenance::AssessmentSecurity
+    graph = { 'format' => 'toolchain-pretty-graph-v1', 'graphs' => [{ 'nodes' => [] }] }
+    component = { 'group' => 'example', 'name' => 'graph-added', 'version' => '1.0' }
+    identity = { 'sha256' => 'c' * 64, 'bytes' => 17 }
+    captures = %w[baseline candidate].to_h do |phase|
+      delegated = BuildInputsTest.delegated
+      archives = []
+      if phase == 'candidate'
+        config = delegated['configurations'].last
+        variant = { 'name' => 'runtime', 'attributes' => {} }
+        selected = component.merge('kind' => 'maven')
+        config['nodes'] << { 'component' => selected, 'variants' => [variant] }
+        config['artifacts'] << { 'component' => selected, 'variant' => variant,
+          'name' => 'graph-added-1.0.jar', 'identity' => identity.merge('kind' => 'file') }
+        archives << { 'scope' => 'cache', 'path' => 'toolchain/.m2.cache/example/graph-added/1.0/graph-added-1.0.jar',
+          'identity' => identity, 'metadata' => [], 'gaps' => [] }
+      end
+      owners = { 'state' => 'collected', 'compiler_version' => '2.4.10', 'complete_target_graph' => false,
+        'delegated_graphs' => [{ 'data' => delegated }], 'selected_plugin_artifacts' => { '{cache}/selected.jar' => { 'sha256' => 'b' * 64, 'bytes' => 5 } },
+        'invocations' => Maintenance::BuildInputs.invocations(BuildInputsTest.traces) }
+      [phase, security.queries(graph, { 'archives' => archives, 'owner_inputs' => owners })]
+    end
+    query = Maintenance::AssessmentCompilerLibraries.query(component)
+    assert(!captures.fetch('baseline').fetch('queries').include?(query))
+    assert(captures.dig('candidate', 'origins', Maintenance.digest(query)).include?('selected_archive_byte_binding'))
+    assert(captures.dig('candidate', 'archive_claims').one? { |claim| claim['component'] == component && claim['build_selected'] })
+    Dir.mktmpdir do |directory|
+      checksum = security.archive_jar_url(component) + '.sha256'
+      http = Maintenance::AssessmentHTTP.new(directory, transport: lambda do |url, payload = nil|
+        next JSON.generate('results' => payload.fetch('queries').map { {} }) if url.end_with?('querybatch')
+        raise "unexpected provider request #{url}" unless url == checksum
+
+        identity.fetch('sha256')
+      end)
+      results = security.collect_pair(http, captures)
+      assert(results.dig('candidate', 'byte_references', 'references').any? do |ref|
+        ref['component'] == component && ref['state'] == 'published_checksum_matches'
+      end)
+      assert(results.dig('baseline', 'byte_references', 'references').none? { |ref| ref['component'] == component })
+    end
   end
 
   test('both advisory phases and shared records precede checksum budget exhaustion') do
@@ -3610,12 +4816,12 @@ module ReleaseAssessmentTest
     end
   end
 
-  test('completion reporting separates complete evidence from unimplemented adoption and preserves decisions') do
+  test('completion reporting separates complete evidence from live adoption and preserves decisions') do
     report = completion_report
     report['assessments'][0]['stages']['security']['blocking_findings'] = [{ 'id' => 'GHSA-observed' }]
     before = JSON.generate(report); result = completion(report)
     assert(result['milestones'].map { |m| m['id'] } == %w[MNT-01 MNT-02 MNT-03 MNT-04])
-    assert(result['milestones'].map { |m| m['state'] } == %w[complete complete complete not_implemented])
+    assert(result['milestones'].map { |m| m['state'] } == %w[complete complete complete incomplete])
     assert(result['state'] == 'incomplete' && result['supporting_stages'].all? { |s| s['state'] == 'complete' })
     assert(result['source_binding']['source_sha256'] == report['source_sha256'])
     assert(result['candidates'][0]['blocking_finding_count'] == 1 && result['candidates'][0]['decision'] == report['assessments'][0]['decision'])
@@ -3669,13 +4875,14 @@ module ReleaseAssessmentTest
   test('completion reporting is sealed in checkpoint packets and rendered in bounded summaries') do
     Dir.mktmpdir do |output|
       runner = Maintenance::ReleaseAssessment.allocate; runner.instance_variable_set(:@output, output)
-      http = Struct.new(:receipts, :requests, :failures).new([], 0, [])
+      http = Struct.new(:receipts, :requests, :failures, :charged_bytes).new([], 0, [], 0)
       report = completion_report
       runner.checkpoint(report, http)
       assert(report['completion'] == completion(report))
       assert(report['packet_sha256'] == Maintenance.digest(report.reject { |key, _| key == 'packet_sha256' }))
       text = File.read(File.join(output, 'summary.md'))
-      assert(text.include?('MNT-04') && text.include?('not_implemented') && text.include?('../../../docs/maintenance/maintenance-completion.md'))
+      assert(text.include?('MNT-04') && text.include?('Live application and PR creation remain open') &&
+        text.include?('../../../docs/maintenance/maintenance-completion.md'))
       sha = report['packet_sha256']; report['completion']['milestones'][3]['state'] = 'complete'
       assert(sha != Maintenance.digest(report.reject { |key, _| key == 'packet_sha256' }))
       report['state'] = 'running'; report['assessments'] = []; report['catalogs'] = {}
@@ -3880,6 +5087,225 @@ module ReleaseAssessmentTest
     assert(evidence['classified_tags_sha256'].match?(/\A[0-9a-f]{64}\z/) && evidence['witness_groups_sha256'].match?(/\A[0-9a-f]{64}\z/))
     assert(inventory['historical_versions'] + inventory['newer_versions'] + inventory['unrecognized_tags'] + inventory['blocked_build_group']['count'] == inventory['tag_count'])
     assert(inventory['tag_count'] == 2002 && JSON.generate(value).bytesize < 20 * 1024 && evidence['inventory_sha256'] == Digest::SHA256.hexdigest(raw))
+  end
+
+  test('Swift mobile packet requires both platforms and the exact phase lock and checkout') do
+    Dir.mktmpdir do |directory|
+      lock = Maintenance::AssessmentSwiftResolver::LOCK
+      before = Digest::SHA256.hexdigest('original lock')
+      after = Digest::SHA256.hexdigest('generated lock')
+      source = Struct.new(:files).new({ lock => { 'sha256' => before } })
+      patch = [{ 'path' => lock, 'content' => 'generated lock', 'before_sha256' => before, 'after_sha256' => after }]
+      Maintenance::RunStore.atomic(File.join(directory, 'candidate-patch.json'), patch)
+      selected = { 'identity' => 'swift-clocks', 'baseline' => '1.1.1', 'version' => '1.1.999999', 'revision' => 'b' * 40 }
+      binding = { 'component' => 'clocks', 'selection' => selected, 'patch_sha256' => Maintenance.digest(patch) }
+      row = { 'component' => 'clocks', 'baseline' => '1.1.1', 'release' => { 'version' => '1.1.999999' },
+        'patch_sha256' => binding.fetch('patch_sha256'), 'stages' => {
+          'upstream' => { 'baseline_commit' => 'a' * 40, 'candidate_commit' => 'b' * 40 } } }
+      commands = %w[android-test android-build-debug swift-lock-resolution ios-test ios-build-debug].map do |name|
+        { 'check' => name, 'exit' => 0, 'classification' => 'passed' }
+      end
+      path = File.join(directory, 'swift-locked-input.json')
+      receipt = { 'phase' => 'candidate', 'identity' => 'swift-clocks', 'version' => '1.1.999999',
+        'checkout_revision' => 'b' * 40, 'lock_sha256' => after, 'checks' => %w[swift-lock-resolution ios-test ios-build-debug] }
+      evidence = { 'phase' => 'candidate', 'commands' => commands }
+      verify = lambda do
+        Maintenance::RunStore.atomic(path, receipt)
+        evidence['swift-locked-input'] = { 'file' => File.basename(path), 'sha256' => Maintenance.file_sha(path) }
+        Maintenance::AssessmentPacket.verify_swift_mobile_check!(binding, row, source, directory, evidence, directory)
+      end
+      verify.call
+      receipt['checkout_revision'] = 'a' * 40
+      reject('paired check receipt changed', &verify)
+      receipt['checkout_revision'] = 'b' * 40
+      commands.shift
+      reject('paired check receipt changed', &verify)
+    end
+  end
+
+  test('controlled Clocks security refuses expired captures and altered or stale response bytes') do
+    Dir.mktmpdir do |temporary|
+      directory = File.realpath(temporary)
+      security = Maintenance::AssessmentSwiftSecurity
+      captured = Time.utc(2026, 12, 26, 12)
+      now = captured + 60
+      policy = { 'advisory_max_age_hours' => 24, 'release_evidence_max_age_hours' => 24 }
+      rotation = Struct.new(:reference).new({ 'sha256' => 'a' * 64 })
+      responses = ['b' * 40, 'c' * 40].flat_map do |revision|
+        [
+          { 'url' => security::SOURCE_API + revision, 'body' => JSON.generate('sha' => revision) },
+          { 'url' => security::ADVISORY_API + 'querybatch', 'request' => { 'queries' => [{ 'commit' => revision }] }, 'body' => '{"results":[{}]}' }
+        ].map { |route| route.merge('captured_at' => captured.iso8601) }
+      end
+      fixture = File.join(directory, 'fixture.json')
+      Maintenance::RunStore.atomic(fixture, { 'schema' => 1, 'responses' => responses })
+      input = security.capture(fixture, directory, rotation: rotation, policy: policy, now: now)
+      reject('capture is stale') do
+        security.new(directory, input.reference, rotation: rotation, policy: policy, now: now + 86_400)
+      end
+
+      evidence = File.join(directory, 'evidence')
+      Dir.mkdir(evidence)
+      responses.first(2).each do |route|
+        body = route.fetch('body')
+        sha = Digest::SHA256.hexdigest(body)
+        path = File.join(evidence, sha + '.body')
+        receipt = { 'url' => route.fetch('url'), 'request_sha256' => Maintenance.digest(route['request']), 'sha256' => sha,
+          'bytes' => body.bytesize, 'retrieved_at' => captured.iso8601, 'transport' => 'controlled_fixture', 'transport_sha256' => input.transport_sha256 }
+        File.binwrite(path, body)
+        input.verify_receipt!(receipt)
+        reject('response is stale') { input.verify_receipt!(receipt.merge('retrieved_at' => (now - 90_000).iso8601)) }
+        File.binwrite(path, body + ' ')
+        reject('evidence missing, symlinked or changed') { input.verify_receipt!(receipt) }
+      end
+    end
+  end
+
+  test('full Swift lock qualification binds the unchanged pins to Xcode and security evidence') do
+    Dir.mktmpdir do |directory|
+      resolver = Maintenance::AssessmentSwiftResolver
+      pins = [['swift-clocks', '1.1.999999', 'b' * 40], ['swift-collections', '1.4.1', 'c' * 40]].map do |identity, version, revision|
+        { 'identity' => identity, 'kind' => 'remoteSourceControl', 'location' => "https://github.com/owner/#{identity}",
+          'state' => { 'version' => version, 'revision' => revision } }
+      end
+      bytes = JSON.generate('pins' => pins)
+      before = Digest::SHA256.hexdigest('original lock')
+      after = Digest::SHA256.hexdigest(bytes)
+      source = Struct.new(:files).new({ resolver::LOCK => { 'sha256' => before } })
+      patch = [{ 'path' => resolver::LOCK, 'content' => bytes, 'before_sha256' => before, 'after_sha256' => after }]
+      Maintenance::RunStore.atomic(File.join(directory, 'candidate-patch.json'), patch)
+      selected = { 'identity' => 'swift-clocks', 'baseline' => '1.1.1', 'version' => '1.1.999999', 'revision' => 'b' * 40 }
+      binding = { 'component' => 'clocks', 'selection' => selected, 'patch_sha256' => Maintenance.digest(patch) }
+      lock_pins = resolver.locked_source_pins(bytes)
+      security = { 'pins' => lock_pins.dup }
+      row = { 'component' => 'clocks', 'baseline' => '1.1.1', 'release' => { 'version' => '1.1.999999' },
+        'patch_sha256' => binding.fetch('patch_sha256'), 'stages' => { 'upstream' => { 'baseline_commit' => 'a' * 40, 'candidate_commit' => 'b' * 40 },
+          'security' => { 'fixture_advisories' => { 'candidate' => security } } } }
+      commands = %w[android-test android-build-debug swift-lock-resolution ios-test ios-build-debug].map do |name|
+        { 'check' => name, 'exit' => 0, 'classification' => 'passed' }
+      end
+      step = File.join(directory, 'candidate-toolchain-mobile')
+      Dir.mkdir(step)
+      path = File.join(step, 'swift-locked-input.json')
+      receipt = { 'phase' => 'candidate', 'identity' => 'swift-clocks', 'version' => '1.1.999999', 'checkout_revision' => 'b' * 40,
+        'lock_sha256' => after, 'checks' => %w[swift-lock-resolution ios-test ios-build-debug], 'pins' => lock_pins.dup }
+      verify = lambda do
+        Maintenance::RunStore.atomic(path, receipt)
+        evidence = { 'phase' => 'candidate', 'commands' => commands,
+          'swift-locked-input' => { 'file' => File.basename(path), 'sha256' => Maintenance.file_sha(path) } }
+        Maintenance::AssessmentPacket.verify_swift_mobile_check!(binding, row, source, directory, evidence, step, full_lock: true)
+      end
+      verify.call
+      receipt['pins'].delete('swift-collections')
+      reject('coverage differ') { verify.call }
+      receipt['pins'] = lock_pins
+      security['pins'].delete('swift-collections')
+      reject('coverage differ') { verify.call }
+    end
+  end
+
+  test('controlled Swift provider failure retries the same route once across process state') do
+    Dir.mktmpdir do |temporary|
+      directory = File.realpath(temporary)
+      security = Maintenance::AssessmentSwiftSecurity
+      now = Time.now.utc
+      policy = { 'advisory_max_age_hours' => 24, 'release_evidence_max_age_hours' => 24 }
+      rotation = Struct.new(:reference).new({ 'sha256' => 'a' * 64 })
+      sources, queries = ['b' * 40, 'c' * 40].map do |revision|
+        [
+          { 'url' => security::SOURCE_API + revision, 'body' => JSON.generate('sha' => revision) },
+          { 'url' => security::ADVISORY_API + 'querybatch', 'request' => { 'queries' => [{ 'commit' => revision }] }, 'body' => '{"results":[{}]}' }
+        ]
+      end.transpose
+      input = File.join(directory, 'fixture.json')
+      failure = queries.last.slice('url', 'request').merge('status' => 503)
+      routes = (sources + queries).map { |route| route.merge('captured_at' => now.iso8601) }
+      Maintenance::RunStore.atomic(input, { 'schema' => 2, 'responses' => routes, 'fail_once' => failure })
+      evidence = File.join(directory, 'evidence')
+      Dir.mkdir(evidence)
+      provider = security.capture(input, directory, rotation: rotation, policy: policy, now: now)
+      http = nil
+      transport = ->(url, request = nil) { provider.response(url, request, failures: http.failures) }
+      args = { transport: transport, fixture_sha256: provider.transport_sha256, max_requests: 384,
+        checkpoint: File.join(evidence, 'provider-budget.json'), checkpoint_binding: { 'run_id' => 'same-run' } }
+      http = Maintenance::AssessmentHTTP.new(evidence, **args)
+      first = http.get(sources.first.fetch('url'))
+      url, request = failure.values_at('url', 'request')
+      reject('provider_http_503') { http.packet(url, request) }
+      deadline = http.deadline_at.iso8601(6)
+      assert(http.requests == 2 && http.receipts.size == 1 && http.failures.size == 1)
+
+      provider = security.new(directory, provider.reference, rotation: rotation, policy: policy)
+      http = Maintenance::AssessmentHTTP.new(evidence, **args, resume: true)
+      assert(http.get(sources.first.fetch('url')) == first && http.requests == 2)
+      assert(JSON.parse(http.packet(url, request).fetch('body')) == { 'results' => [{}] })
+      assert(http.requests == 3 && http.receipts.size == 2 && http.failures.size == 1 && http.deadline_at.iso8601(6) == deadline)
+      http.packet(url, request)
+      assert(http.requests == 3)
+    end
+  end
+
+  test('paired Swift providers use observed checkout commits and share the unchanged source receipt') do
+    provider = Maintenance::AssessmentSwiftProvider
+    shared = { 'repository' => 'https://github.com/example/shared', 'version' => '1.0.0', 'revision' => 'a' * 40 }
+    before = { 'repository' => 'https://github.com/example/clocks', 'version' => '1.1.1', 'revision' => 'b' * 40 }
+    after = before.merge('version' => '1.1.999999', 'revision' => 'c' * 40)
+    make_selection = lambda do |phase, clocks|
+      expected = { 'sha256' => Digest::SHA256.hexdigest(phase), 'pins' => { 'swift-clocks' => clocks, 'shared' => shared } }
+      inspected = expected.fetch('pins').transform_values { |pin| pin.merge('tree' => 'd' * 40, 'manifest_sha256' => 'e' * 64) }
+      observations = provider::CHECKS.to_h { |check| [check, { 'lock_sha256' => expected['sha256'], 'pins' => inspected.dup, 'gaps' => [] }] }
+      witness = { 'schema' => 1, 'phase' => phase, 'lock_sha256' => expected['sha256'], 'observations' => observations }
+      [expected, witness]
+    end
+    locks = { 'baseline' => before, 'candidate' => after }.to_h { |phase, pin| [phase, make_selection.call(phase, pin)] }
+    selections = locks.to_h { |phase, (expected, witness)| [phase, provider.selection(phase, witness, expected)] }
+    urls = []
+    http = Struct.new(:urls) do
+      def packet(url, _request)
+        urls << url
+        body = JSON.generate('sha' => File.basename(url), 'tree' => { 'sha' => 'd' * 40 })
+        { 'body' => body, 'response_sha256' => Digest::SHA256.hexdigest(body) }
+      end
+    end.new(urls)
+    proof = provider.collect_sources(http, selections)
+    assert(proof.values.all? { |phase| phase['state'] == 'complete' } && urls.size == 3 && urls.uniq.size == 3)
+    assert(proof.dig('baseline', 'pins', 'shared') == proof.dig('candidate', 'pins', 'shared'))
+
+    expected, witness = locks.fetch('candidate')
+    witness.dig('observations', 'ios-build-debug', 'pins').delete('shared')
+    missing = provider.selection('candidate', witness, expected)
+    assert(missing['state'] == 'incomplete' && missing.fetch('rejected_pins').keys == ['shared'])
+    assert(provider.query_inputs(missing.fetch('pins')).fetch('queries') == [{ 'commit' => after.fetch('revision') }])
+  end
+
+  test('paired Swift source capacity counts only distinct uncollected commits') do
+    provider = Maintenance::AssessmentSwiftProvider
+    http_type = Maintenance::AssessmentHTTP
+    shared = { 'repository' => 'https://github.com/example/shared', 'revision' => 'a' * 40, 'tree' => 'b' * 40 }
+    changed = shared.merge('revision' => 'c' * 40)
+    phases = { 'baseline' => { 'pins' => { 'shared' => shared }, 'gaps' => [] },
+      'candidate' => { 'pins' => { 'shared' => shared, 'changed' => changed }, 'gaps' => [] } }
+    one_body = provider::SOURCE_MAX_BYTES
+    transport = ->(url, *) { JSON.generate('sha' => File.basename(url), 'tree' => { 'sha' => shared['tree'] }) }
+    Dir.mktmpdir do |directory|
+      limited = http_type.new(directory, transport: transport, max_requests: 1)
+      reject('provider_request_budget') { provider.reserve_sources(limited, phases) }
+      assert(limited.requests.zero?)
+      bounded = http_type.new(directory, transport: transport, max_total_bytes: one_body)
+      reject('provider_total_byte_budget') { provider.reserve_sources(bounded, phases) }
+      assert(bounded.requests.zero?)
+
+      initial = { transport: transport, max_requests: 2, checkpoint: File.join(directory, 'budget.json'),
+        checkpoint_binding: { 'run_id' => 'paired-swift-source' } }
+      http = http_type.new(directory, **initial)
+      assert(provider.reserve_sources(http, phases) == { 'state' => 'reserved', 'selected_urls' => 2, 'requests' => 2, 'bytes' => 2 * one_body })
+      http.packet(provider.source_url(shared), nil, max_bytes: one_body)
+      resumed = http_type.new(directory, **initial, resume: true)
+      assert(resumed.deadline_at.iso8601(6) == http.deadline_at.iso8601(6))
+      assert(provider.reserve_sources(resumed, phases) == { 'state' => 'reserved', 'selected_urls' => 2, 'requests' => 1, 'bytes' => one_body })
+      proof = provider.collect_sources(resumed, phases, max_bytes: one_body)
+      assert(proof.values.all? { |phase| phase['state'] == 'complete' } && resumed.requests == 2)
+    end
   end
 
   def self.run

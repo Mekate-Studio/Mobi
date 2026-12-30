@@ -13,7 +13,7 @@ module Maintenance
     TASK = ':swift-export:compileJvm'
     module_function
 
-    def selection(graphs, owners, traces)
+    def selection(graphs, owners, traces, registry: nil)
       module_graphs = graphs.fetch('graphs').select { |row| row['module'] == MODULE }
       return if module_graphs.empty?
 
@@ -50,7 +50,7 @@ module Maintenance
         .group_by { |coordinate| coordinate.values_at('group', 'name') }
       bindings = arguments.group_by { |argument| argument.fetch('path') }.map do |path, positions|
         row = { 'path' => path, 'argument_positions' => positions.map { |position| position.values_at('argument_index', 'element_index') } }
-        lead = AssessmentCompilerLibraries.lead(path)
+        lead = AssessmentCompilerLibraries.lead(path, registry)
         component = lead.fetch('component')
         row['component'] = component
         versions = coordinates.fetch(component.values_at('group', 'name'), []).map { |coordinate| coordinate.fetch('selected') }.uniq
@@ -95,7 +95,7 @@ module Maintenance
       compiler
     end
 
-    def bind(selection, libraries, phase:, publisher_jars:)
+    def bind(selection, libraries, phase:, publisher_jars:, registry: nil)
       result = { 'state' => 'incomplete', 'gaps' => [GAP], 'bindings' => [] }
       return result.merge('reason' => selection.fetch('reason')) unless selection['state'] == 'selected'
       return result.merge('reason' => 'swift_exporter_classpath_capture_unbound') unless selection['capture_sha256'] == libraries['capture_sha256']
@@ -103,7 +103,7 @@ module Maintenance
       rows = selection.fetch('bindings').map do |row|
         next row if row['state'] == 'incomplete'
 
-        reference = publication(row, libraries, phase, publisher_jars)
+        reference = publication(row, libraries, phase, publisher_jars, registry)
         if reference
           row.merge('state' => 'matched', 'publisher_authority' => reference.fetch('authority'),
             'publisher_receipt_sha256' => reference.fetch('receipt_sha256'), 'reference_sha256' => Maintenance.digest(reference))
@@ -118,7 +118,7 @@ module Maintenance
         'matched_by_authority' => matches.map { |row| row.fetch('publisher_authority') }.tally.sort.to_h, 'bindings' => rows)
     end
 
-    def publication(row, libraries, phase, publisher_jars)
+    def publication(row, libraries, phase, publisher_jars, registry = nil)
       url = row.dig('lead', 'url')
       references = libraries.fetch('references', []).select { |reference| reference['url'] == url }
       return unless references.one?
@@ -137,12 +137,13 @@ module Maintenance
         reference if publisher_jars[url] == reference
       when 'published_artifact_range_replay'
         range = AssessmentCompilerLibraries::KOTLIN_COMPILER_JARS[phase]
-        return unless range && url == AssessmentCompilerLibraries.kotlin_compiler_jar_url(range.fetch('version')) &&
+        return unless range && url == AssessmentCompilerLibraries.kotlin_compiler_jar_url(range.fetch('version'), registry) &&
           reference.dig('identity', 'bytes') == range.fetch('bytes') && reference['range_proof_phase'] == phase &&
           AssessmentPacket::SHA.match?(reference['range_proof_packet_sha256'].to_s) &&
           AssessmentPacket::SHA.match?(reference['range_proof_sha256'].to_s) &&
-          libraries.dig('publication_queue', 'retained_compiler_range_proof') == reference['range_proof_sha256'] &&
-          libraries.dig('publication_queue', 'retained_compiler_range_publications') == 2
+          (libraries['paired_publisher_range_sha256'] == reference['range_proof_sha256'] ||
+           libraries.dig('publication_queue', 'retained_compiler_range_proof') == reference['range_proof_sha256'] &&
+           libraries.dig('publication_queue', 'retained_compiler_range_publications') == 2)
 
         reference
       end

@@ -38,6 +38,12 @@ if [[ "${MOBI_COLD_VALIDATION:-0}" == 1 ]]; then
 elif [[ -n "${MOBI_XCODE_PACKAGES_DIR:-}" ]]; then
   # Assessment test/build jobs share downloads, while retaining separate builds.
   cmd+=(-clonedSourcePackagesDirPath "${MOBI_XCODE_PACKAGES_DIR}")
+  if [[ -n "${MOBI_XCODE_LOCAL_PACKAGE_CACHE:-}" ]]; then
+    cmd+=(-packageCachePath "${MOBI_XCODE_LOCAL_PACKAGE_CACHE}" -scmProvider system)
+  fi
+  if [[ "${MOBI_ASSESS_SWIFT_LOCK:-0}" == 1 || -n "${MOBI_XCODE_LOCAL_PACKAGE_CACHE:-}" ]]; then
+    cmd+=(-onlyUsePackageVersionsFromResolvedFile -skipPackageUpdates)
+  fi
 fi
 
 # Xcode otherwise replaces the selected JDK with its own JAVA_HOME build setting.

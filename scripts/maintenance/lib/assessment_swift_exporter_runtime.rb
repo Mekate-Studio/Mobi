@@ -129,7 +129,7 @@ module Maintenance
       row.merge('state' => 'incomplete', 'reason' => error.is_a?(Failure) ? error.message : 'swift_exporter_runtime_input_fingerprint_missing')
     end
 
-    def publisher_targets(inputs)
+    def publisher_targets(inputs, registry: nil)
       grouped = %w[baseline candidate].flat_map do |phase|
         input = inputs.fetch(phase)
         runtime = input.fetch('swift_exporter_runtime_selection')
@@ -142,7 +142,7 @@ module Maintenance
         runtime.fetch('bindings').filter_map do |row|
           next unless row['state'] == 'fingerprinted' && !compile_paths.include?(row.fetch('path'))
 
-          lead = AssessmentCompilerLibraries.lead(row.fetch('path'))
+          lead = AssessmentCompilerLibraries.lead(row.fetch('path'), registry)
           unless lead.values_at('extension', 'member', 'component', 'classifier') == ['jar', nil, *row.values_at('component', 'classifier')]
             raise Failure, 'swift_exporter_runtime_publisher_lead_changed'
           end
@@ -200,7 +200,7 @@ module Maintenance
       target.merge('state' => 'incomplete', 'reason' => error.message)
     end
 
-    def bind(selection, compile_proof, publishers: {})
+    def bind(selection, compile_proof, publishers: {}, registry: nil)
       return selection.merge('gaps' => [GAP]) unless selection['state'] == 'selected'
 
       local = selection.fetch('local_jar', {})
@@ -215,7 +215,7 @@ module Maintenance
         if matches.one? && matches.first.values_at('component', 'identity') == row.values_at('component', 'identity') && !row.key?('classifier')
           row.merge(matches.first.slice('publisher_authority', 'publisher_receipt_sha256', 'reference_sha256'), 'state' => 'matched')
         else
-          bind_publisher(row, publishers.fetch('references', {}))
+          bind_publisher(row, publishers.fetch('references', {}), registry)
         end
       end
       provider_gaps = (rows.filter_map { |row| row['reason'] } + [publishers['reason']]).compact.select { |reason| reason.start_with?('provider_') }
@@ -229,8 +229,8 @@ module Maintenance
         'launch_count' => selection.fetch('launches').size)
     end
 
-    def bind_publisher(row, references)
-      lead = AssessmentCompilerLibraries.lead(row.fetch('path'))
+    def bind_publisher(row, references, registry = nil)
+      lead = AssessmentCompilerLibraries.lead(row.fetch('path'), registry)
       reference = references[lead.fetch('url')]
       if reference && reference.values_at('state', 'url', 'component', 'classifier', 'identity', 'publisher_authority') ==
           ['matched', lead.fetch('url'), *row.values_at('component', 'classifier'), row.fetch('identity').slice('sha256', 'bytes'), 'published_artifact_bytes'] &&
