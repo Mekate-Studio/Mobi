@@ -157,7 +157,8 @@ module Maintenance
         require_match!(prior.except(*PROVIDER_FIELDS) == report &&
           prior.values_at('provider_evidence', 'provider_requests', 'provider_charged_bytes', 'provider_failures') ==
             updated.values_at('receipts', 'requests', 'charged_bytes', 'failures') &&
-          prior.fetch('completion') == AssessmentCompletion.build(prior, components: AssessmentCompletion::COMPONENTS),
+          prior.fetch('completion') == AssessmentCompletion.build(prior, components: AssessmentCompletion::COMPONENTS,
+            schema: prior.dig('completion', 'schema')),
           'Selected archive decision packet changed')
         prior
       else

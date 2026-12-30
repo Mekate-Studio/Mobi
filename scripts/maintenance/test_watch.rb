@@ -22,14 +22,19 @@ module WatchTest
     { 'tag_name' => 'v' + version, 'published_at' => (NOW - age * 86_400).iso8601, 'draft' => false, 'prerelease' => false }
   end
   class Fetcher
-    attr_accessor :data, :error, :bad_hash, :failures
+    attr_accessor :data, :error, :bad_hash, :failures, :responses
     attr_reader :calls
-    def initialize(data); @data = data; @calls = []; @failures = {}; end
+    def initialize(data)
+      @data = data
+      @calls = []
+      @failures = {}
+      @responses = {}
+    end
     def get(url, token: nil)
       @calls << [url, token]
       error = @failures[url] || @error
       raise Maintenance::Failure, error if error
-      body = JSON.generate(@data)
+      body = JSON.generate(@responses.fetch(url, @data))
       { 'url' => url, 'retrieved_at' => Time.now.utc.iso8601, 'body' => body, 'sha256' => @bad_hash ? '0' * 64 : Digest::SHA256.hexdigest(body) }
     end
   end
@@ -358,16 +363,41 @@ module WatchTest
     end
   end
 
-  test('Actions history selects only this workflow branch and excludes the current run') do
+  test('Actions history skips missing and expired snapshots and preserves branch and run scope') do
     base = { 'id' => 20, 'run_number' => 2, 'run_attempt' => 1, 'head_branch' => 'main', 'status' => 'completed', 'path' => '.github/workflows/dependency-compatibility.yml', 'event' => 'schedule' }
-    fetcher = Fetcher.new('workflow_runs' => [base, base.merge('id' => 30, 'run_number' => 3), base.merge('id' => 40, 'run_number' => 4, 'head_branch' => 'other')])
-    result = Maintenance::WatchHistory.lookup(repository: 'owner/repo', branch: 'main', current_run: '30', token: 'fixture', fetcher: fetcher)
-    assert(result == { 'state' => 'found', 'run_id' => '20' })
-    assert(fetcher.calls.first.last == 'fixture')
+    expired = base.merge('id' => 21, 'run_number' => 3)
+    cancelled = base.merge('id' => 22, 'run_number' => 4, 'conclusion' => 'cancelled')
+    current = base.merge('id' => 30, 'run_number' => 5)
+    unrelated = base.merge('id' => 40, 'run_number' => 6, 'head_branch' => 'other')
+    fetcher = Fetcher.new('workflow_runs' => [base, unrelated, current, expired, cancelled])
+    endpoint = ->(id) { "https://api.github.com/repos/owner/repo/actions/runs/#{id}/artifacts?name=compatibility-watch-state&per_page=2" }
+    snapshot = { 'name' => 'compatibility-watch-state', 'expired' => false }
+    empty = { 'total_count' => 0, 'artifacts' => [] }
+    fetcher.responses = {
+      endpoint.call(22) => empty,
+      endpoint.call(21) => { 'total_count' => 1, 'artifacts' => [snapshot.merge('expired' => true)] },
+      endpoint.call(20) => { 'total_count' => 1, 'artifacts' => [snapshot] }
+    }
+    lookup = -> { Maintenance::WatchHistory.lookup(repository: 'owner/repo', branch: 'main', current_run: '30', token: 'fixture', fetcher: fetcher) }
+    assert(lookup.call == { 'state' => 'found', 'run_id' => '20' })
+    assert(fetcher.calls.drop(1).map(&:first) == [22, 21, 20].map(&endpoint))
+    assert(fetcher.calls.all? { |_, token| token == 'fixture' })
+
+    fetcher.responses[endpoint.call(20)] = empty
+    assert(lookup.call == { 'state' => 'incomplete', 'run_id' => '' })
+    fetcher.calls.clear
+    fetcher.responses[endpoint.call(22)] = { 'total_count' => 2, 'artifacts' => [snapshot, snapshot] }
+    assert(lookup.call == { 'state' => 'incomplete', 'run_id' => '' })
+    assert(fetcher.calls.drop(1).map(&:first) == [endpoint.call(22)])
+    fetcher.failures[endpoint.call(22)] = 'provider_http_503'
+    assert(lookup.call == { 'state' => 'incomplete', 'run_id' => '' })
+
+    fetcher.data = { 'workflow_runs' => [current, unrelated] }
+    assert(lookup.call == { 'state' => 'initial', 'run_id' => '' })
     fetcher.data = { 'workflow_runs' => [base.reject { |key, _| key == 'status' }] }
-    assert(Maintenance::WatchHistory.lookup(repository: 'owner/repo', branch: 'main', current_run: '30', token: nil, fetcher: fetcher)['state'] == 'incomplete')
+    assert(lookup.call['state'] == 'incomplete')
     fetcher.error = 'provider_http_403'
-    assert(Maintenance::WatchHistory.lookup(repository: 'owner/repo', branch: 'main', current_run: '30', token: nil, fetcher: fetcher)['state'] == 'incomplete')
+    assert(lookup.call['state'] == 'incomplete')
   end
 
   test('HTTPS transport bounds requests and keeps credentials off argv and inherited environment') do

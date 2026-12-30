@@ -38,9 +38,9 @@ coverage or a meaningful completion percentage.
    evidence](evidence/2026-12-12-kotlin-published-release-scope.md).
 2. MNT-02/03: complete selected-input/byte provenance and paired security/provider
    coverage through cohesive, bounded implementation increments.
-3. MNT-04: implement and prove exact-packet human approval, drift-safe application
-   and one validated adoption PR. Scoped Toolchain machinery is not a generic
-   handoff, and no existing approval transfers.
+3. MNT-04: [TCA PR #255](https://github.com/Mekate-Studio/Mobi/pull/255) exercised
+   exact-packet approval and live application. Record that scoped handoff in
+   the completion index and retain separate approvals for future candidates.
 4. Continue remaining app-maintenance items 3–8 below using that operational
    workflow where release assessment is needed. Keep device/delivery acceptance
    and human decisions separate.

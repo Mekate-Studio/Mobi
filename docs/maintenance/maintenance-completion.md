@@ -2,8 +2,7 @@
 
 This is the finite completion contract for the currently declared release-assessment
 scope. The [backlog](backlog.md) retains the implementation history and later app
-work. Four milestones remain; they are completion areas, not a PR count or effort
-percentage. Input-match counts measure one subset only.
+work. Four milestones define completion. Input-match counts measure one subset.
 
 The scope is the existing six families: Toolchain, Kotlin/exporter, Metro, TCA,
 Clocks and Concurrency Extras, with stable and all published prerelease versions.
@@ -493,6 +492,9 @@ diff, which shipped in [PR #255](https://github.com/Mekate-Studio/Mobi/pull/255)
 After the hosted Ruby bootstrap fix in [PR #256](https://github.com/Mekate-Studio/Mobi/pull/256),
 both native debug builds passed on the same
 [post-merge commit](https://github.com/Mekate-Studio/Mobi/actions/runs/52825184250).
+New completion indexes record this scoped handoff as workflow evidence. The
+recorded index version governs historical verification. Future candidate
+approvals still bind to their own packets and diffs.
 
 The generic Clocks apply path uses the retained 1.0.6 to 1.1.1 packet for
 separate exact approval of both changes. It runs the native pair under the
