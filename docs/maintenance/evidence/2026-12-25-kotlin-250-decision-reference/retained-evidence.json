@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "purpose": "Historical reference only; no renewed authorization",
+  "assessment_run": "1508b24b0f3bed4f2b4668d75b1e6e5e",
+  "files": {
+    "risk_decision": {
+      "retained_relative_path": "kotlin-2.5.0-gradle-decision/kotlin-2.5.0-final-risk-decision.md",
+      "sha256": "5f043fb152e0bbc3af101777435e8e8c7d79749264ffb1bdd0be9b35f5f4f371"
+    },
+    "assessment": {
+      "retained_relative_path": "release-assessments/1508b24b0f3bed4f2b4668d75b1e6e5e/report.json",
+      "sha256": "47ce3d09d9c1b02d2f32a859c4756aa5adc697bb9847dab3798803e7bf324fd3"
+    },
+    "refinement_backlog": {
+      "retained_relative_path": "kotlin-2.5.0-final-diff/refinement-backlog.md",
+      "sha256": "a76a7f44162e63419253c72ff62d6085c51f14f30425e4857a7d011928980cea"
+    },
+    "replacement_audit": {
+      "retained_relative_path": "kotlin-2.5.0-final-diff/renovate-replacement-audit.md",
+      "sha256": "27b60f13561943192ac496c0bf42afc08a5b878c59ed2a4a6bc9df6a177615d3"
+    },
+    "approval": {
+      "retained_relative_path": "kotlin-2.5.0-final-diff/approval.json",
+      "sha256": "d467f1c7a925f6ebbb89a417d42e96b4d20e508c33a7946e43fb5c573db7d6db"
+    },
+    "approval_revalidation": {
+      "retained_relative_path": "kotlin-2.5.0-final-diff/approval-revalidation.json",
+      "sha256": "1bd55c33462ffdd466476f0b2e24fa0d2ff62ef1bce7f209b7a0e88854080045"
+    }
+  }
+}

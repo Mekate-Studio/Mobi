@@ -12,10 +12,17 @@ provider scope. One bounded candidate is qualified per run; other version
 outcomes remain visible. Expanding scope requires an explicit implementation and
 qualification change, not a silent completeness claim.
 
+Use active app, build, CI, and delivery consumers to decide which dependencies
+need qualification. Inventory can include other declarations, such as the
+Dockerfile base image. Revisit its qualification if a consumer is identified.
+The retained Renovate comparison is historical inventory evidence. Completion
+depends on the assessment and approval milestones below. Retiring the hosted
+bot or removing its repository tooling requires a separate maintainer decision.
+
 A focused `assess-releases --component NAME` run collects only the named
 family's catalog and assessment. It uses the same provider limits and cannot
-close the all-family prerequisite. The scheduled rotation still covers every
-declared family.
+close the all-family prerequisite. The scheduled rotation covers the six
+assessment families.
 
 Each new `assess-releases` packet includes an informational `completion` index,
 sealed by the existing packet digest and rendered in `summary.md`. It records the
@@ -34,6 +41,18 @@ the supporting official sample and required YouTrack issues. Missing, truncated
 or ambiguous evidence for publications in scope remains blocking. A parent
 issue or release cannot establish retirement.
 
+For Toolchain release notes, the required interval starts immediately
+after the installed baseline and ends at the selected candidate, inclusive.
+Every published release within those bounds needs exact publisher notes.
+The catalog keeps notes gaps visible for other versions. The installed
+baseline still requires publication and source identity, and other upstream
+eligibility and evidence rules remain in force.
+
+Toolchain's numbered Maven-only development builds stay visible in the
+catalog. A prerelease candidate requires a canonical publisher record
+that declares its channel and binds to an advertised tag. Missing,
+ambiguous and conflicting publication evidence remains blocking.
+
 Acceptance: source-bound catalog and interval/authority results satisfy the
 existing required stage, with positive and refusal controls for missing, moved,
 ambiguous, stale and overflowing evidence. Demonstrate a fresh end-to-end
@@ -43,11 +62,130 @@ Next cohesive increment: resolve catalog/publication identity blockers in the
 retained official evidence model, then run the full automation. Do not fetch or
 interpret candidate evidence manually while the prerequisite is open.
 
+The [official six-catalog rotation](evidence/2026-12-28-official-six-catalog-rotation.md)
+acquires fresh release pages, scoped Git refs and applicable Maven listings
+for the declared pins and previously reviewed controls. All six adopted pins
+bound. The Toolchain development build remained Maven-only. Offline resume
+reused the captured ledger and preserved the reported gap. The mode
+stops before candidate qualification.
+
+The [authorized live Metro rehearsal](evidence/2026-12-28-live-metro-161-rotation.md)
+qualified Metro 1.6.1 against 1.5.0 through the default six-catalog
+rotation. The packet connects the official source interval and publisher
+archives to the exact five-file diff, passing Android and iOS phases and
+resume from the baseline receipt. The MNT-01 index is complete for this
+candidate. Source-impact, selected-input and security gaps remain visible.
+
 The [Kotlin dev compiler artifact check](evidence/2026-12-11-kotlin-dev-compiler-artifact.md)
 matched and replayed all three companion byte proofs for one sampled
 checkout. The focused Kotlin run completed published coverage and upstream
 checks for the selected update. Standalone Kotlin build tags remain diagnostic.
-Toolchain still needs canonical publications and archive/source binding.
+The [adopted Toolchain 0.14.1 replay](evidence/2026-12-26-toolchain-0141-publication-binding.md)
+binds its canonical publication, resolved tag and retained distribution bytes.
+The [controlled Toolchain catalog rehearsal](evidence/2026-12-27-toolchain-catalog-interval.md)
+binds stable and prerelease fixtures to source intervals from the adopted
+baseline and resumes with the same provider ledger. It records why the
+Maven-only lead cannot qualify. The
+[live Toolchain replay](evidence/2026-12-27-toolchain-historical-interval.md)
+binds the three exact historical publications and source intervals, including
+the divergent endpoints. Its [delegated Gradle and AGP source trace](evidence/2026-12-27-toolchain-delegated-source-impact.md)
+binds selected upstream blobs to Mobi's build, test and bundle entry points
+in the original provider budget. The [historical upstream rotation](evidence/2026-12-27-toolchain-default-upstream-rotation.md)
+replays both official stable intervals alongside controlled prerelease
+acceptance and refusal in the six-family workflow. The
+[fresh Toolchain catalog run](evidence/2026-12-27-toolchain-live-catalog.md)
+completed both bounded listings and the tag advertisement in the default
+collector. It recorded the remaining gaps in stable release notes, one
+unrecognized tag and the Maven-only prerelease channel.
+The [Toolchain stable notes replay](evidence/2026-12-27-toolchain-stable-notes.md)
+binds the six historical stable release records to their official tag
+commits. The release-note gaps remain open, and GitHub returned 404 for
+two of the five source comparisons. The unrecognized tag is accounted for
+as a non-versioned source ref. Refusal and resume were verified in the
+same six-catalog run.
+The [Toolchain Git ancestry replay](evidence/2026-12-27-toolchain-git-ancestry.md)
+uses bounded official parent records to close both 404 comparison gaps.
+The two pairs have unrelated histories, and the sealed endpoint tree deltas
+match an independent native Git check. The six publisher-notes gaps remain
+blocking.
+The [Toolchain publisher notes replay](evidence/2026-12-27-toolchain-publisher-notes.md)
+binds the official February 2024 announcement to 0.2.0. The bounded search
+leaves 0.1.0 through 0.1.4 unmatched. The corrected article parser replayed
+the captured bytes without spending additional requests or changing the
+original ledger.
+The [Amper launch-era search](evidence/2026-12-27-toolchain-launch-era-notes.md)
+verified the 0.2.0 control and followed JetBrains' December update to the
+original November announcement. The publisher articles provide launch and
+update context, and exact notes for 0.1.0 through 0.1.4 remain unavailable in
+the checked sources. The launch-era packet records the five evidence gaps.
+The [Toolchain interval notes controls](evidence/2026-12-28-toolchain-interval-notes.md)
+exercise the approved selection rule. Amper 0.1.3 → 0.2.0 was refused for
+the intermediate missing 0.1.4 notes. The adjacent adopted 0.14.0 → 0.14.1
+pair passed its notes and source interval checks. All five early notes gaps
+remain visible and still block assessments that cross them.
+The [historical development build replay](evidence/2026-12-27-toolchain-historical-development-build.md)
+corroborates the build-info source claim and publisher checksum for one
+Maven-only version within the original catalog ledger. Canonical release
+eligibility and source-to-archive binding remain open.
+The [Toolchain prerelease eligibility rehearsal](evidence/2026-12-28-toolchain-prerelease-eligibility.md)
+refuses the exact Maven-only 0.14.0-dev-4632 selection, passes a controlled
+publisher-backed 0.14.1-RC1, and verifies the adjacent historical stable pair
+using the same catalog and ledger. The catalog preserves numbered development
+builds and unresolved Maven-only entries.
+The [historical archive budget check](evidence/2026-12-27-toolchain-historical-archive-budget.md)
+confirms that the exact publisher archive exceeds the entire provider
+byte budget and records the refusal before body acquisition.
+The [historical Metro replay](evidence/2026-12-27-metro-historical-interval.md)
+binds both releases, their source interval, compiler and runtime publications,
+and release-pinned Kotlin compatibility tables. It verifies refusal and resume
+in the same ledger. The release table covers Kotlin 2.5.0-Beta2. Exact publisher
+guidance for the declared Metro 1.5.0 and final Kotlin 2.5.0 pair remains open
+in this evidence.
+The [Metro exact Kotlin pair replay](evidence/2026-12-28-metro-exact-kotlin-pair.md)
+checks the dated publisher documentation and exact release-commit CI. The
+final Kotlin 2.5.0 guidance in the checked tables begins at Metro 1.6.0.
+The requested Metro 1.5.0 publisher claim remains open. Beta2-only evidence
+is refused for final Kotlin, and the retained Mobi app checks retain their
+original qualification scope.
+The [Metro candidate planning control](evidence/2026-12-28-metro-candidate-planning.md)
+uses the exact publisher Kotlin row and inclusive Metro range before patch
+preparation. It refuses Metro 1.5.0 for final Kotlin 2.5.0 and refuses
+Beta2-only evidence for final Kotlin. The 1.6.0 boundary passes the range
+check and still requires paired qualification.
+The [six-catalog Metro planning rehearsal](evidence/2026-12-28-metro-six-catalog-planning.md)
+records the Metro 1.5.0 refusal before patch preparation, then verifies
+both upstream members of a controlled compatible tuple. Interruption
+after compatibility capture resumes with the same provider ledger.
+Live candidate qualification remains part of MNT-01 acceptance.
+The [Metro archive replay](evidence/2026-12-27-metro-archives-adopted-pair.md)
+binds ten publisher archives to the two historical releases and matches the
+adopted compiler and runtime bytes to the passing retained Android and iOS
+simulator checks with Kotlin 2.5.0.
+The [Metro attestation continuation](evidence/2026-12-27-metro-publisher-attestations.md)
+checked both compiler JARs before the runtime archives and proved provider
+resume and refusal under the original archive budget. GitHub returned 404
+for every digest, so commit-to-binary attestation remains open.
+The [default Metro rehearsal](evidence/2026-12-27-metro-default-attestation.md)
+exercised the same archive and attestation stage through the six-catalog
+rotation. A signed fixture verified offline, and a 404 remained open under
+both policies. Required attestation blocked the candidate before patch
+preparation, and provider resume preserved the same budget.
+The [historical Clocks rotation](evidence/2026-12-27-clocks-default-historical-interval.md)
+binds both official releases and their complete source interval to the exact
+retained Xcode locks and package-manifest profiles. It proves refusal and resume
+with the controlled catalogs and official Clocks requests in one bounded ledger.
+The [historical Clocks paired qualification](evidence/2026-12-28-clocks-historical-native.md)
+carries the same official interval through the exact two-file patch, Android
+and iOS qualification, and resume after the baseline receipt in one packet.
+Current advisory assessment and fresh candidate acceptance remain open.
+The [historical Concurrency Extras rotation](evidence/2026-12-27-concurrency-extras-default-historical-interval.md)
+reuses that verifier, matches both Xcode workspace states to their locks,
+and proves the selected manifest can change while its Swift tools version
+stays the same. It preserves the same refusal and resume boundaries.
+The [historical TCA rotation](evidence/2026-12-27-tca-default-historical-interval.md)
+extends the verifier to the coupled reporting change. It checks the three
+source intervals, both Xcode workspaces, the Swift and Xcode declarations
+and the selected product routing, with refusal and resume in the same ledger.
 See the [published release scope evidence](evidence/2026-12-12-kotlin-published-release-scope.md).
 
 ## MNT-02
@@ -64,6 +202,19 @@ bindings and mismatch, unsupported-layout and missing-input controls. Unknown
 requirements remain explicit. A fingerprinted directory is not a published file;
 cache contents cannot be assumed selected or irrelevant.
 
+The [Metro bootstrap replay](evidence/2026-12-28-metro-toolchain-bootstrap-replay.md)
+matched all 149 open Toolchain bootstrap archive identities per phase from the
+reviewed 0.14.1 attribution and raised byte coverage to 243 of 277 per phase.
+The replay resumed in the original provider ledger with zero added requests.
+The [selected archive replay](evidence/2026-12-28-metro-selected-archives-advisories.md)
+matched the last 34 selected archive identities per phase at the byte level.
+The [fresh publisher replay](evidence/2026-12-28-metro-security-refresh.md)
+refreshed the stale receipts. The [Metro classpath replay](evidence/2026-12-28-metro-classpath-closure.md)
+closed explicit and implicit classpath ownership for that pair's captured
+invocations. The [Metro embedded-content replay](evidence/2026-12-28-metro-embedded-ownership.md)
+reproduced the six member comparisons per phase and reconciled the aggregate
+conflict to the two selected AGP containers and their verified inner claims.
+
 The simulator app assessment discovers SDK stubs from the actual linker record
 and verifies the selected bytes against a bounded pre-link SDK inventory. New
 stub paths within the supported SDK layout need no library-specific rule.
@@ -76,6 +227,15 @@ automatically when it has a supported identity, format and publisher. Report any
 unsupported evidence or exhausted limit as incomplete in the same local result.
 Bring a consolidated assessment or adoption proposal to review when the local
 evidence supports it.
+
+The [adopted Android transform rehearsal](evidence/2026-12-27-android-transform-coverage.md)
+proves execution, local immutable workspace reuse and missing telemetry on
+a controlled Gradle 9.8.1 fixture. It rechecks the retained MapLibre Debug
+capture against the adopted Android sources. The fresh Debug run remains
+incomplete in that packet at the bounded local repository request limit. The
+[verified Maven-cache rehearsal](evidence/2026-12-27-android-maven-cache-reuse.md)
+completed fresh Android Debug and the selected MapLibre ARM64 transform using
+30 loopback probes with zero response bytes charged.
 
 The delegated assessment observes named and detached resolutions during the
 generated Android builds. It records declared validation reads separately from
@@ -100,6 +260,13 @@ Unresolved entries remain visible in the paired security report.
 The index routes known provenance requirements here. New unclassified security
 gaps remain visible as `unmapped_gaps` and block this milestone until deliberately
 classified and addressed. It grants no broader coverage than the original packet.
+
+The [Kotlin 2.5.0-RC to 2.5.0 replay](evidence/2026-12-26-kotlin-selected-classpaths.md)
+independently rederived selected classpath closure for both phases of the
+captured local qualification. It verified every explicit input, the implicit
+compiler inputs and selected plugins, and refused missing or changed evidence.
+This closes the selected classpath gap for that retained pair. Other capture
+scopes and wider MNT-02 provenance requirements remain tracked separately.
 
 The selected Emoji2 repackaged JAR matched its exact published AAR member
 against both retained Kotlin captures using one fresh request. The wider
@@ -190,6 +357,23 @@ Fresh, paired archive fallback matches from a normal assessment can be reused
 automatically after the packet, transport receipt and retained body pass replay.
 The publication queue also reuses fresh whole responses from sealed packets
 when their bytes and any selected AAR members match the current captures.
+The [paired Metro replay](evidence/2026-12-28-metro-paired-security-replay.md)
+measured the reduction from 400 phase-specific publication groups to 202 in
+one queue and verified 149 matching retained publications offline.
+The [Metro advisory follow-up](evidence/2026-12-28-metro-selected-archives-advisories.md)
+verified all 123 additional shared queries at the retained source capture.
+Those responses were stale at the Metro capture and require refresh before
+they can enter the finding comparison.
+The [fresh Metro follow-up](evidence/2026-12-28-metro-security-refresh.md)
+refreshed the 27 publisher receipts and 123 queries in a fresh ledger. Both
+captured query sets completed with 99 shared advisory IDs. The
+[owner-based Metro replay](evidence/2026-12-28-metro-owner-advisories.md)
+regenerated both sets from the verified classpath and embedded claims, reused
+all fresh OSV responses, and reproduced the finding delta after resume.
+The [historical assess-releases run](evidence/2026-12-28-metro-assess-releases.md)
+recorded both ownership proofs and the advisory delta in one assessment
+packet. It resumed after the native checkpoint and after a charged OSV
+failure, preserving the ledger deadline and charges.
 Additional bounded archive passes derive candidates from both captured selected
 graphs and reuse recorded missing checksum responses. For the supported ANTLR
 relocation, qualification retains the exact container and comparison libraries
@@ -198,9 +382,30 @@ Passing advisory queries alone does not close it. Complete evidence can still
 produce findings requiring explicit human risk decisions; zero findings is not a
 workflow implementation requirement.
 
-Next cohesive increment: combine selected ownership coverage and provider
-completion into a source-bound paired result, showing actual request/time/storage
-cost. Do not silently raise limits or discard unresolved inputs to claim success.
+The [paired Kotlin advisory replay](evidence/2026-12-26-kotlin-advisory-replay.md)
+reconstructs both query sets from the captured selections, checks their exact
+provider responses, and reproduces the historical finding delta. Controlled
+resume exercises the same 384-request ceiling and refuses the next request.
+Fresh provider coverage remains an acceptance condition for future packets.
+
+The [Swift provider check](evidence/2026-12-27-swift-provider-check.md)
+matched official GitHub source identities and fresh OSV results for all 16
+pins in the adopted Swift lock. The controlled Clocks pair recovered from a
+charged provider failure, passed both native phases, and verified its packet
+at 43 of 384 requests. The live check covers the adopted lock. Full live
+security coverage for a future candidate remains an acceptance condition.
+
+The normal paired assessment now matches Swift provider evidence to the
+phase-owned checkouts observed by Xcode. Its query builder replayed all 16
+adopted Swift commits against the retained OSV batch. The controlled pair
+proved a provider pause after native qualification, refusal of an edited
+checkout witness, and reuse of both phases on resume in one ledger.
+
+The [combined Kotlin and Swift replay](evidence/2026-12-27-kotlin-swift-combined-rehearsal.md)
+verified 277 selected archives and all 16 Swift pins per phase. It
+reproduced the advisory delta and reused the completed native pair after
+interruption. The verified packet charged 278 of 384 requests and
+171,681,232 bytes within the 256 MiB budget.
 
 A local Kotlin 2.5.0-RC to 2.5.0 run completed native qualification and both
 advisory phases, with 264 verified compiler publication inputs and 915 advisory
@@ -263,10 +468,72 @@ insufficient. See the [compiler sample replay](evidence/2026-12-16-selected-evid
 
 ## MNT-04
 
-**Approval-to-adoption handoff.** The generic assessment-to-approved-patch handoff
-is not implemented. Existing scoped Toolchain risk/adoption machinery does not
-establish this general capability and must not be reused across source/packet
-boundaries. Assessment commands currently authorize no adoption or PR creation.
+**Approval-to-adoption handoff.** The
+[controlled apply command](release-assessment.md#apply-a-controlled-packet)
+requires a separate decision bound to the packet, source, policy, scope, patch
+and rendered diff. It uses the owned checkout and recovery journal shared with
+the Clocks rehearsal. Live application, final validation and PR creation
+remain maintainer steps.
+
+The [live eligibility check](release-assessment.md#check-live-apply-eligibility)
+uses maintainer preview to bind a complete official candidate, paired
+qualification and the reviewed diff. The controlled proof simulates the live
+source classification while exercising the ordinary packet verification and
+preview decision. The normal command refuses the controlled packet. Retained
+Clocks and deferred Metro both stop before patch handling.
+
+The [official apply command](release-assessment.md#apply-an-approved-official-patch)
+requires both the exact preview decision and a separate apply decision. It
+binds both to the reverified patch and uses the paired native receipts to
+verify the copied baseline and candidate. The rehearsal uses a decision
+restricted to disposable writes and restores the baseline after verifying the
+exact resulting diff. The official TCA 1.26.2 to 1.27.1 packet exercised this
+handoff. Its separately approved live apply retained the exact three-file
+diff, which shipped in [PR #255](https://github.com/Mekate-Studio/Mobi/pull/255).
+After the hosted Ruby bootstrap fix in [PR #256](https://github.com/Mekate-Studio/Mobi/pull/256),
+both native debug builds passed on the same
+[post-merge commit](https://github.com/Mekate-Studio/Mobi/actions/runs/52825184250).
+
+The generic Clocks apply path uses the retained 1.0.6 to 1.1.1 packet for
+separate exact approval of both changes. It runs the native pair under the
+original assessment identity and verifies both source snapshots before
+retaining the diff and the local draft PR summary. The shared rollback
+journal records each write and verifies both baseline files before cleanup.
+
+The [controlled dry run](evidence/2026-12-26-approval-preview.md) exercises the
+exact-packet preview and its refusal paths. The verified diff and draft PR
+summary are available before any live adoption work. A separate [controlled
+apply and rollback](evidence/2026-12-26-adoption-rollback.md) applied the same
+diff in a disposable checkout, passed the paired JVM checks, and restored
+the original bytes after a forced failure. The [abrupt termination rehearsal](evidence/2026-12-26-adoption-crash-recovery.md)
+recovered from the journal after the write and before the candidate JVM check.
+The [interrupted JVM rehearsal](evidence/2026-12-26-adoption-mid-jvm-recovery.md)
+stopped the owned process group before restoring the original bytes, preserved
+an unrelated process, and refused recovery when the ownership receipt conflicted.
+The [successful apply rehearsal](evidence/2026-12-26-adoption-apply.md) completed
+paired qualification and retained the final Git diff matching the approved
+fixture diff.
+
+The shared [preview command](release-assessment.md#preview-an-exact-packet)
+reports a sealed deferral before patch handling. The Metro 1.5.0 to 1.6.1
+packet stayed deferred with `security_decision_required` and the controlled
+apply command stopped before workspace allocation. The same preview reported
+`approval_required` for the controlled Maven fixture and refused approval
+from an earlier packet for the same diff. After exact rehearsal approval,
+the fixture passed both JVM checks, retained the reviewed diff byte-for-byte
+and removed its write workspace.
+
+The retained [Clocks two-file patch](evidence/2026-12-28-clocks-historical-native.md)
+exercises exact-packet approval for a Swift manifest and Xcode lockfile.
+Simulated provider expiry and a changed lockfile both blocked before writing.
+The applied source snapshots matched the sealed Android and iOS phase receipts.
+An interruption after the manifest write exercised recovery of the partial
+transaction. Recovery refused an unexpected lockfile edit and, after it was
+removed, verified both baseline files byte-for-byte before cleanup.
+The same approved patch also passed a fresh Android and iOS test and Debug
+build in both phases on the iOS 27.3 simulator runtime. Xcode resolved all
+16 pins in each lock from verified local mirrors, and the historical
+assessment ledger was unchanged.
 
 Acceptance: implement a concrete review packet and recorded human decision bound
 to source, candidate patch, policy, scope and evidence identities/freshness;

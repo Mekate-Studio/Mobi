@@ -9,6 +9,10 @@ its selected defaults are described in [ADR 0009](../adr/0009-generated-swift-ex
 
 ## Recorded status after PR #97 — 2026-11-09
 
+The [Kotlin 2.5.0 RC-to-stable review](evidence/2026-12-25-kotlin-250-opportunity-replay.md#active-swift-export-workarounds)
+records a release-specific disposition for every active entry using the selected
+upstream sources and retained paired app results. All nine remain active.
+
 The registry records **9 active requirements, 2 qualified removals and 6 historical
 experiments**. These are reviewed dispositions, supported by the linked PRs,
 not results of a fresh toolchain or upstream-source qualification. An active

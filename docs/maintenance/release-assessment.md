@@ -20,13 +20,72 @@ The existing summary shows their states and blocker-group counts; JSON retains
 source identity, exact candidate scope, evidence paths, full gaps, supporting
 stage states and recorded decisions. Known gaps are routed explicitly, unknowns
 stay blocking, and absent candidate/phase/stage evidence is never treated as
-complete. The generic adoption handoff is explicitly `not_implemented`.
+complete. MNT-04 reports the controlled apply scope when available and keeps
+live application and PR creation open.
 
 This is a view of existing evidence, not a new assessment or approval gate. It
 adds no providers, jobs, schedule, completion percentage or authorization. The
 existing assessment recommendation and prerequisite state are unchanged. The
 matrix is included before sealing the new packet digest; retained older packets
 are not rewritten or made fresh by a reporting replay.
+
+Before sealing a qualified candidate, the assessment evaluates recognized
+exclusion candidates against its paired evidence. The packet and summary
+record a disposition for each finding. A supported disposition describes the
+named local Android Debug scope and still requires maintainer approval.
+Missing or mismatched evidence stays open, and every blocking finding remains
+in the security stage.
+
+When a sealed packet has missing paired archive proofs, run
+`assess-releases --selected-archive-replay INPUT_JSON` to recheck them in the
+normal CLI. The input names the sealed `assessment` report and a `receipts`
+array of up to four sealed assessment or supplemental receipt reports.
+The replay checks publisher routes, selected identities and the original
+receipt timestamps for both phases. It uses a fresh bounded ledger for the
+retained checks and leaves the parent packet and ledger intact. Use
+`resume-release-assessment RUN_ID` after interruption and
+`verify-release-assessment REPORT_JSON` to reproduce the disposition. The
+replay retains the original native results and keeps the decision deferred.
+For a captured pair sharing Kotlin 2.5.0, set `"verify_classpaths": true` in
+the same input to replay the explicit and implicit compiler inputs and the
+Swift exporter launch classpath. Runtime-only JARs need fresh whole-artifact
+receipts for their exact classified or unclassified publisher URLs. The queue
+checks each shared publication once for both phases. Missing or changed bytes
+leave the classpath open in the replay packet.
+With that check enabled, `"verify_embedded": true` also rechecks the
+captured containers and their selected members. The paired comparison
+shares fresh publisher responses and refreshes missing or stale responses
+through the same bounded ledger. Packet verification replays from disk.
+Set `"advisories_from"` to a sealed embedded-ownership replay for the exact
+same assessment, alongside `"verify_classpaths": true`, to regenerate the
+paired advisory plan. This reuses the embedded proof, checks fresh responses
+by their exact query positions, and shares one OSV refresh queue for both
+phases. Only missing or stale queries and finding records are refreshed.
+After selected archives, classpaths, embedded members and target graphs all
+verify, the advisory replay keeps earlier archive and exporter failures as
+diagnostics. Active gaps from other checks still block the security stage.
+The exposure review keeps the full advisory list visible. For a qualified
+Swift dependency patch, unchanged Maven findings can proceed to maintainer
+review when both phases agree on selected bytes, configuration, compiler
+inputs, jobs, host and Android Debug APKs. New or changed advisories and
+changed or unproven exposure still block. Unknown severity requires triage.
+On a retained replay, `apply-release-adoption --check-live` reports the
+security review disposition. Live eligibility still requires an official
+candidate packet and the existing exact-packet approval handoff.
+For an exact official Swift assessment, add `--swift-evidence-from REPORT_JSON`
+alongside the normal component, version and Swift resolver input. The report
+must be a verified advisory replay for the exact app inputs, declaration
+edits and resolved pins. The assessment resolves the lock and runs both
+native phases. It binds the exact generated lock bytes to the new packet.
+An Xcode-generated change limited to the lock's `originHash` can reuse the
+publisher receipts. The assessment
+reuses matching publisher responses and rechecks selected archive identities
+within the new run's bounded ledger. Resume uses that same ledger and source
+references.
+If an older assessment rejected that change before mobile qualification, add
+`--swift-evidence-retry-from REPORT_JSON` in a second disposable checkout.
+The retry preserves the refused packet and carries its run ID, charges and
+deadline into the ordinary assessment.
 
 ## Run and inspect
 
@@ -73,16 +132,1036 @@ and [GitHub's media types](https://docs.github.com/en/rest/using-the-rest-api/ge
   .maintenance/release-assessments/<run-id>/report.json
 ```
 
-To qualify one component through the same full pipeline, use—for example—
-`./scripts/dev/dependency_updates.sh assess-releases --component kotlin`.
-Supported names are `kotlin`, `toolchain`, `metro`, `tca`, `clocks` and
-`concurrency_extras`. This selects a component, not a version: official catalog
-collection, newest eligible lead selection, age gates, one-candidate limit,
-request/byte/time limits and baseline/candidate qualification remain in force.
-Other components stay visible with explicit deferrals. Focused runs bind the
-component into their scope and use `release-assessment-<component>-state.json`
-under `.maintenance/`; they neither consume nor advance default rotation history.
-No flag changes the scheduled invocation or authorizes adoption.
+To inspect the baseline without provider requests or a native build, run
+`./scripts/dev/dependency_updates.sh assess-releases --inventory-only`.
+Normal assessments save the same inventory in the ignored run directory and
+bind it into the packet. It reads the declared Kotlin compiler with its exporter
+companions, Toolchain, the Metro compiler/runtime pair, checked-in lockfiles,
+the delegated Gradle pin and the CI JDK selector. It also reads the active
+dependency-manager declarations, including exact Swift manifest requirements.
+The selected native graph, including AGP, still needs native qualification.
+Candidate catalog selection still uses the scheduled rotation. Native qualification
+supplies the observed baseline and candidate graphs.
+
+Run `assess-releases --official-catalogs-only` for fresh catalog coverage
+through the default six-family coordinator. Supply the configured read-only
+GitHub credential through `MOBI_WATCH_GITHUB_TOKEN` for acquisition. The
+selection covers the six declared pins and the previously reviewed Kotlin and
+Toolchain controls recorded in the packet. It reads bounded official release
+pages, the applicable Maven listings and exact Git refs and commits for
+scoped publications. The mode stops at catalog capture, before any candidate
+assessment. After that checkpoint, `resume-release-assessment RUN_ID` and
+`verify-release-assessment REPORT_JSON` replay the same receipts offline in
+the original 384-request, 256 MiB ledger. Use the same Maven endpoint
+configuration for acquisition, resume and verification.
+[Official six-catalog rotation evidence](evidence/2026-12-28-official-six-catalog-rotation.md)
+
+For an authorized live rehearsal, use
+`assess-releases --live-candidate-rehearsal` in a disposable checkout. The
+default rotation chooses at most one candidate with its normal age and
+compatibility rules. A completed upstream stage is required before patch
+preparation. The baseline receipt allows native resume to run only the
+candidate phase. The assessment uses the original 384-request, 256 MiB
+ledger through qualification and provider checks.
+
+`assess-releases --continue-live-candidate REPORT_JSON` continues a verified
+pre-patch Metro catalog refusal after a correction limited to the assessment
+code. Use a second disposable checkout with identical app inputs and policy.
+The continuation records the code changes, keeps the exact selected
+publication, and carries the original run ID, receipts, charges and deadline
+forward. The original report remains sealed.
+[Live Metro rehearsal evidence](evidence/2026-12-28-live-metro-161-rotation.md)
+
+For the recorded TCA 1.26.2 to 1.27.1 solver refusal, use
+`assess-releases --continue-live-candidate REPORT_JSON --swift-resolver-input FILE`.
+The continuation retains the exact candidate, original deadline and provider
+charges. Use task-owned Swift mirrors of the baseline lock and the existing
+MapLibre archive input. Fetches of the pinned TCA and Case Paths tags are charged
+before acquisition. The resolver updates exact requirements in both the Swift
+manifest and the Xcode project, then retains the Xcode-generated lock for native
+qualification. Changed upstream workspace settings and Makefiles stay in the
+build impact assessment with native checks. DocC tutorials are tracked as
+documentation.
+
+Use `assess-releases --metro-pair-from REPORT_JSON` in a disposable checkout
+to rerun the qualified Metro 1.5.0 → 1.6.1 pair. The source packet binds the
+exact baseline, publication, source interval and patch. The rerun starts a
+fresh 384-request, 256 MiB ledger and prepares the same patch for a fresh
+Android/iOS pair. Both phases feed one publication queue. The queue checks
+retained checksums and archives against the new phase identities before reuse.
+Identical fresh provider requests can reuse their original responses,
+including the recorded Metro attestation 404s through their original
+freshness window. Use the same Maven endpoint configuration as the retained
+assessment.
+[Metro paired security rehearsal](evidence/2026-12-28-metro-paired-security-replay.md)
+
+For the sealed Metro pair, use `replay-release-assessment --toolchain-bootstrap
+REPORT_JSON TOOLCHAIN_ATTRIBUTION_JSON` in a disposable checkout. Supply the
+retained Toolchain 0.14.1 attribution bound by the repository's dependency
+receipt. The command verifies the exact selected archive bytes in both native
+captures and checkpoints each phase under the original assessment run ID.
+Run the same command to resume. The original report and ledger are read-only,
+and the replay makes zero provider requests. It reports the additional advisory
+query count for follow-up.
+[Metro Toolchain bootstrap replay](evidence/2026-12-28-metro-toolchain-bootstrap-replay.md)
+
+Use `replay-release-assessment --metro-security-evidence REPORT_JSON
+TOOLCHAIN_ATTRIBUTION_JSON BOOTSTRAP_CHECKPOINT_JSON RETAINED_KOTLIN_REPORT_JSON`
+to continue that replay. The retained Kotlin 2.5.0-RC → 2.5.0 packet supplies
+publisher and OSV receipts. The command matches the still-open selected
+archives in both Metro phases before verifying the additional advisory query
+set. Run the same command after interruption to revalidate the checkpointed
+archive receipts and complete the shared advisory verification. The replay
+uses the original ledger and reports retained evidence that falls outside the
+Metro capture's freshness window.
+[Metro selected archives and advisory replay](evidence/2026-12-28-metro-selected-archives-advisories.md)
+
+Use `replay-release-assessment --refresh-metro-security REPLAY_CHECKPOINT_JSON
+TOOLCHAIN_ATTRIBUTION_JSON BOOTSTRAP_CHECKPOINT_JSON` to open a fresh bounded
+ledger for the exact Metro pair. The command revalidates the sealed native
+captures and the selected publication plan, checkpoints publisher evidence,
+and queries OSV once for the added shared set. Pass `--resume RUN_ID` with the
+same inputs after interruption. `--verify-metro-security-refresh` takes those
+inputs followed by `RUN_ID` and verifies the recorded result offline. The
+finding delta covers the verified captured query sets.
+[Fresh Metro publisher and advisory evidence](evidence/2026-12-28-metro-security-refresh.md)
+
+Use `replay-release-assessment --metro-classpaths REPORT_JSON
+TOOLCHAIN_ATTRIBUTION_JSON RETAINED_KOTLIN_REPORT_JSON REFRESH_REPORT_JSON`
+to replay the sealed Metro classpaths. Supply the original paired Metro
+assessment, its reviewed Toolchain attribution, the retained Kotlin
+2.5.0-RC → 2.5.0 publisher packet, and the fresh Metro security report.
+The command rederives both Metro phases from their captured invocation
+arguments and local inputs, and checks the Kotlin 2.5.0 publisher bytes against
+each phase's selected files. Repeating the same command resumes the phase
+checkpoint in the existing refresh ledger. The replay makes no provider
+requests.
+[Metro classpath closure replay](evidence/2026-12-28-metro-classpath-closure.md)
+
+Use `replay-release-assessment --metro-embedded-content REPORT_JSON
+TOOLCHAIN_ATTRIBUTION_JSON RETAINED_KOTLIN_REPORT_JSON REFRESH_REPORT_JSON
+CLASSPATH_CHECKPOINT_JSON` to verify the retained Metro embedded members in
+the captured JARs. The replay checks each container's digest and class
+inventory, reruns the publisher member comparisons, and joins those results
+to the resolved outer archive and classpath evidence. Run the same command
+to resume from a phase checkpoint under the existing refresh ledger.
+[Metro embedded-content ownership replay](evidence/2026-12-28-metro-embedded-ownership.md)
+
+Use `replay-release-assessment --metro-owner-advisories REPORT_JSON
+TOOLCHAIN_ATTRIBUTION_JSON RETAINED_KOTLIN_REPORT_JSON REFRESH_REPORT_JSON
+CLASSPATH_CHECKPOINT_JSON EMBEDDED_CHECKPOINT_JSON` to regenerate the pair's
+advisory queries from the verified owners. The command keeps each retained
+response tied to its exact OSV request and query position. It verifies reused
+responses and requests only new or stale queries and advisory records. Run
+the same command to resume the query checkpoint and ledger in the disposable
+checkout.
+[Metro owner-based advisory replay](evidence/2026-12-28-metro-owner-advisories.md)
+
+Use `assess-releases --metro-ownership-from MANIFEST_JSON` in a disposable
+checkout to record the historical Metro 1.5.0 → 1.6.1 pair and its
+owner-based advisory comparison together. The manifest takes the same six
+files as the owner-based replay, under `metro_report`,
+`toolchain_attribution`, `kotlin_report`, `refresh_report`,
+`classpath_checkpoint`, and `embedded_checkpoint`. An optional
+`recheck_query` revalidates one exact query from the regenerated OSV set.
+
+The command verifies and checkpoints the retained Android and iOS checks
+before collecting security evidence. It binds the checks to the exact app
+inputs and candidate patch and records reused queries and new provider
+attempts separately. Run `release-assessment-status RUN_ID` to see the last
+checkpoint, `resume-release-assessment RUN_ID` to continue within the
+original 384-request and 256 MiB budget, and
+`verify-release-assessment REPORT_JSON` to reproduce the finished result
+offline. The historical qualification and publisher evidence keep their
+original capture dates. The packet preserves outstanding assessment gates
+and grants no adoption approval.
+[Metro ownership and advisories in assess-releases](evidence/2026-12-28-metro-assess-releases.md)
+
+Set `"service_provider_replay": true` in the same manifest to include a
+compiler-service source-impact replay. It verifies the tag-bound source
+descriptors and the publisher JAR's service and class bytes, then joins
+recorded factory attempts to specific Kotlin/Native invocations using the
+child PID, arguments, and execution window. Each phase checkpoints in the
+assessment report. Resume revalidates the completed phase before advancing.
+The scope records the selected JAR and Mobi source files for each joined
+invocation. Direct JVM class origin, successful factory return, and
+commit-to-binary attestation require further evidence.
+[Metro compiler service impact replay](evidence/2026-12-28-metro-compiler-service-impact.md)
+
+With service-provider replay enabled, set `"jvm_class_origin_replay": true`
+to replay the captured `shared-core` Android main Kotlin compile for each
+Metro version. The replay uses the captured Android SDK and Java identities,
+the original Mobi Kotlin source hashes, and the compiler arguments with
+inputs relocated to the assessment. It correlates the factory's HotSpot
+class-load record with a factory attempt in the same JFR-recorded JVM. Each
+phase records the defining JAR and file digest before saving its checkpoint.
+It reuses retained publisher bytes and charges missing exact inputs to the
+assessment ledger. The SDK comes from `ANDROID_HOME`, `ANDROID_SDK_ROOT`,
+or the standard macOS SDK directory.
+[Metro compiler factory JVM class origin](evidence/2026-12-28-metro-jvm-class-origin.md)
+
+For the iOS simulator compile, enable service-provider replay and supply
+`ios_jvm_class_origin_replay` in place of `jvm_class_origin_replay`. Give it
+a `distribution` path to the retained Kotlin/Native 2.5.0 macOS ARM64 archive
+and optionally a `maven_seed` path to the retained Maven-layout artifacts.
+The assessment checks the archive against the pinned publisher digest and
+verifies the compiler JAR and selected bundled KLibs against the captured
+Mobi phase. It replays the captured `shared-core` simulator library compile,
+joins the factory call and class-load origin in the same JVM, and checkpoints
+each phase for offline verification. The local archive stays outside
+provider transfer accounting.
+[Metro iOS simulator JVM class origin](evidence/2026-12-28-metro-ios-jvm-class-origin.md)
+
+With the iOS simulator class-origin replay enabled, set `"protobuf_replay":
+true` to include the historical Metro metadata comparison. The assessment
+checks the tag-bound `metro_metadata.proto` against the generated Wire fields,
+enum values, and adapter bytes inside both publisher compiler JARs. It then
+replays the captured `shared-core`, feature, and `shared-di` simulator
+compiles in dependency order. The packet binds the rebuilt KLibs and records
+the protobuf adapters called while writing and consuming Metro metadata.
+Each phase checkpoints with the original provider deadline and counters.
+[Metro protobuf metadata replay](evidence/2026-12-28-metro-protobuf-replay.md)
+
+For the same historical Metro pair, enable `service_provider_replay` and
+give `build_selection_replay` the paths `prior_report` and
+`gradle_distribution`. Use the verified protobuf packet and the repo-pinned
+Gradle 9.8.1 binary distribution. This reuses the paired native qualification
+and verifies the prior class-origin and protobuf work. The replay compares
+unsupported source endpoints with the published compiler and runtime
+archives, preserves the distinction between resolved coordinates and
+observed compiler inputs, and checks delegated Android launch commands
+against the captured Gradle installation. Identical bytes embedded in
+Gradle are recorded under its distribution. The result is scoped to the
+resolved publications and captured build inputs and launches.
+Each phase checkpoints under the original provider deadline and counters.
+See the [Metro changed-file selection replay](evidence/2026-12-28-metro-build-selection.md).
+
+With `build_selection_replay` enabled, add `factory_return_replay` for the
+same Metro pair. Supply `distribution` and `maven_seed` for the retained
+Kotlin/Native inputs, `sdk` for the retained Android SDK, `resource_jar`
+for the captured app R JAR, and `android_seeds` for a JSON index mapping
+archive SHA-256 digests to retained local files. The assessor checks the
+selected archive identities before use, rebuilds the captured compiler
+invocations with their dependency order, and records the factory's normal
+return and defining publisher JAR in the same JVM. It preserves any
+historical timing ambiguities and replays each eligible invocation separately.
+Provider commit-to-binary attestation remains an independent evidence gate.
+See the [Metro decision brief](evidence/2026-12-28-metro-decision-brief.md)
+for the exact pair's blocking findings, exposure and mitigation costs.
+
+For the same historical Metro pair, `delegated_gradle_replay` reuses the
+verified factory-return packet and runs the Android Debug job in disposable
+source copies. Supply `prior_report`, `maven_report` for the retained Android
+cache seed, `toolchain_distribution` and `gradle_distribution` for the pinned
+archives, and `android_sdk`. The host replay uses a loopback-only process
+sandbox for Gradle IPC and resolves dependencies from verified local bytes.
+It captures effective settings and accessor operations from both delegated
+Gradle builds. A separate local fixture uses a real version-catalog accessor
+and verifies the same observer records its generation. On interruption before
+the phase checkpoint, a successful but unpublished Gradle attempt is kept as
+evidence. Resume verifies the attempt's stopped daemons and starts the phase
+with an empty owner-only Gradle home. A phase with missing registry or process
+evidence requires review before reuse. These observations inform the scoped
+security decision and keep publisher attestation open.
+
+Set `bouncy_castle_replay` to `true` with `delegated_gradle_replay` and use
+the verified delegated Gradle packet as `prior_report`. The new replay
+observes the Kotlin Toolchain and delegated Android Debug JVMs, joins the
+defining Bouncy Castle archives to the retained phase identities, and reports
+class and method observations for the two Critical paths. A local digest
+control proves the observer sees an ordinary provider call from 1.79. The
+observations apply to the captured Android Debug JVMs. Standalone Lint and
+the other native entry points retain their own evidence boundaries.
+
+Set `netty_replay` to `true` with `delegated_gradle_replay` and use the
+verified delegated Gradle packet as `prior_report`. The replay records the
+verified Toolchain JARs that define the classes watched for all 15 retained
+Netty advisories. It reports class loads and method entries by JVM for each
+Android Debug phase. A positive control decodes a normal HTTP response in
+memory using the pinned Netty client codec. The build uses verified local
+Maven files in the loopback-only process sandbox. Its observations cover
+that build configuration. Remote repository traffic, standalone Lint and
+other entry points need their own evidence.
+
+For the same Metro pair, set `maven_https_replay` to the verified Netty
+packet path and enable `service_provider_replay`. The assessor reuses paired
+native checks and starts with an empty artifact cache for one already-pinned
+Maven JAR per phase. It runs the retained Toolchain resolver with the JDK's
+default trust context, verifies the bytes against the retained publisher
+checksum and both selected inputs, and records the actual HTTP client, trust
+manager, hostname check and response decoder. The two HTTPS GETs share the
+assessment's provider ledger. The assessor resolves the pinned hostname
+before it enters the port-443 sandbox and retains the address-file digest
+with the JVM evidence. TLS still validates the original hostname. A missing
+phase receipt or recording blocks resume until the original evidence is
+restored.
+
+For an offline rehearsal of default selection in a disposable checkout, run
+`assess-releases --rotation-fixture FILE`. Supply a schema-1 JSON fixture with
+tag advertisements keyed by repository in `tags`, request/response pairs in
+`responses`, and the controlled Metro runtime Maven fixture in `maven`.
+The acquisition budget includes every fixture HTTP response and Git tag
+advertisement. Resume uses the sealed input and original ledger. The fixture
+has its own history and can qualify one synthetic Metro leaf JVM consumer.
+See the [controlled rotation evidence](evidence/2026-12-26-default-rotation-rehearsal.md).
+
+To let that rotation select the historical Kotlin 2.5.0-RC to 2.5.0 pair,
+combine `--rotation-fixture FILE` with `--kotlin-pair-from REPORT_JSON`
+and optionally `--kotlin-publications-from REPORT_JSON`. Use a disposable
+checkout with the exact RC declarations and a catalog-only fixture without
+the `maven` input. All six controlled catalogs must be collected and the
+normal order must select the retained pair. The packet separates fixture
+receipts from official evidence acquired for the historical pair and its
+observed inputs. Paired Android and iOS qualification and all provider
+acquisitions use the original run deadline and provider ledger on resume.
+
+For the historical Toolchain upstream rehearsal, use
+`assess-releases --rotation-fixture FILE` with a schema-1 fixture containing
+`tags`, `responses`, and `toolchain_upstream`. For this fixture shape,
+`toolchain_upstream` replaces `maven` and supplies the absolute `file`
+and `packet_sha256` of the retained official Toolchain interval packet.
+Use a disposable checkout with the pinned 0.13.0 wrapper files. The
+default rotation collects all six catalogs and checks Toolchain
+publication and source intervals with the same provider ledger. It
+preserves the official packet's acquisition dates and rejects overrides
+of its exact response routes. The [historical upstream rotation](evidence/2026-12-27-toolchain-default-upstream-rotation.md)
+records the supported inputs and refusal controls.
+
+Use `assess-releases --component NAME` to qualify the newest eligible release in
+one component. The component names are `kotlin`, `toolchain`, `metro`, `tca`,
+`clocks` and `concurrency_extras`. Append `--version VERSION` to select one exact
+release from that component's official catalog. The requested release still
+has to pass age, metadata and qualification checks. A missing or ineligible
+version produces an incomplete result for that request. Exact selection
+uses history separate from component and scheduled rotation.
+
+For `tca`, `clocks` or `concurrency_extras`, `--swift-resolver-input FILE`
+lets a rotation or component assessment generate the lock with Xcode before
+app qualification. The schema-1 input maps locked package identities to
+absolute local Git mirror paths in `mirrors`. Its `archive` record supplies
+the absolute `path` and `sha256` for the pinned MapLibre binary archive.
+The resolver uses file-only Git, checks the archive against the pinned
+package manifest, and checkpoints baseline and candidate resolution within
+the same assessment. It retains the solver lock and reuses a completed
+baseline receipt on resume. See the [in-run resolution rehearsal](evidence/2026-12-26-swift-automatic-resolution.md).
+
+Use `assess-releases --swift-mobile-from REPORT_JSON` to qualify the exact
+patch and generated lock from a verified controlled Swift resolution packet.
+The new assessment binds the retained packet, uses its sealed catalog and
+local package inputs, and runs the normal paired Android and iOS checks.
+Resume can reuse the completed baseline in the same run and ledger. Each iOS
+phase records the lock digest and selected checkout revision before and after
+the app checks. Official release security remains outside this rehearsal.
+Use `--swift-mobile-build-maven URL` to select a supported Maven Central
+mirror for building the pinned inputs. The sealed catalog keeps its
+original routes, and resume retains the build endpoint.
+
+For the controlled Clocks rehearsal, append `--swift-security-fixture FILE`
+to bind source responses, two commit-scoped OSV batches, and synthetic
+advisory records to the same ledger. Use a schema 2 JSON object to cover
+every pin in both locks. Its `responses` entries carry `url`, `body`,
+`captured_at`, and `request` for a batch. The previously retained schema 1
+fixture remains readable for its single-package proof.
+
+Verification compares each commit and tree with its retained mirror,
+requires a query result for each locked commit, and checks Xcode's entire
+checkout set after resolution, tests, and the debug build. The MapLibre
+distribution's pinned manifest also binds the retained binary archive
+checksum. Shared source responses are reused across phases. Stale captures
+and changed response bytes are refused. The comparison remains controlled
+evidence. Live release security and approval remain outside the rehearsal.
+
+Run `check-adopted-swift-providers SWIFT_RESOLVER_INPUT_JSON` from a
+checkout of the adopted revision to check the committed Swift app lock.
+Supply the retained resolver input that names its mirrors and binary
+archive. The command matches each pinned commit and tree to GitHub's Git
+database, queries OSV by exact commit, and stores the original responses
+and ledger under `.maintenance/adopted-swift-providers/`. It refuses an
+edited app lock and looks up only the commits already in the committed
+lock. Use `check-adopted-swift-providers --verify PACKET_JSON` to verify
+the retained responses and freshness offline. See the [GitHub commit API](https://docs.github.com/en/rest/git/commits#get-a-commit)
+and [OSV batch API](https://google.github.io/osv.dev/post-v1-querybatch/).
+
+A schema 2 controlled Swift fixture can include `fail_once` with an exact
+batch `url`, `request`, and `status` of `503`. The run pauses with a
+charged provider failure and keeps its packet open for
+`resume-release-assessment RUN_ID`. Resume reuses valid receipts and
+tries the failed batch under the original ledger and deadline. This mode
+uses the synthetic catalog and advisory responses throughout.
+
+During a normal paired mobile assessment, the iOS tests and debug build
+each record the lock digest and the revisions, trees, and package manifest
+digests of their phase-owned Xcode checkouts. The assessment binds Swift
+source responses and the existing OSV query batch to the checkouts that
+agree across both checks. Shared source responses are reused within the
+assessment ledger. Source lookups use the capacity remaining after the
+existing archive checks. The report names missing, mismatched, or
+unverifiable pins by phase. A transient Swift
+provider failure can resume from the completed native result. New full-lock
+Clocks rehearsals exercise the same checkout binding and resume behavior
+with the sealed fixture, including a failure after native qualification.
+
+An exact Swift assessment also accepts a pre-generated Xcode lock via
+`--swift-lock FILE`. Both paths check the new lock against the official
+candidate commit and current direct requirements, prepare both files, and
+retain the lock bytes and digest for resume. The comparison and checks
+operate on the paired manifest and lock. A missing or mismatched lock leaves
+qualification incomplete.
+Resume verifies the retained lock before touching the interrupted packet or
+budget. When native qualification returns a result, packet verification also
+binds its attempt checkpoint to that result. See the [controlled Swift
+resolution and resume evidence](evidence/2026-12-25-swift-resolution-resume.md).
+
+For a controlled offline Fastlane assessment, use
+`assess-releases --component fastlane --version VERSION --bundler-input FILE`.
+The JSON input uses `schema: 1` and absolute paths for `lock_file`,
+`gem_cache`, and `ruby`. Supply the Bundler-generated lock alongside a
+local cache of the locked gem archives, including the pinned Bundler gem.
+The Ruby executable must match `.ruby-version` and support OpenSSL. The
+run retains and verifies the exact lock, runtime identity and archive hashes.
+Each phase installs locally with a frozen lock, checks the bundle and
+loads Fastlane. The offline packet records official release provenance
+and security as outstanding evidence. It does not enter the scheduled
+rotation.
+
+For one independently updatable Maven declaration, run
+`assess-releases --maven-fixture FILE` with controlled inputs. The JSON file
+uses `schema: 1`, the Maven `coordinate`, an absolute `java_home`, a
+`published_at` map from version to fixture timestamp, and a Java `probe` with
+a `MavenProbe.main` method that receives the selected version. Its
+`responses` array binds each exact `url` and optional JSON `request` to
+`body_base64`. Include fixture Maven metadata, POMs, JARs and their SHA-256
+sidecars, plus exact OSV query responses and any returned advisory records.
+Every acquisition uses the sealed local fixture. Unknown requests fail closed.
+Qualification pairs the exact declaration edit with the verified JAR bytes and
+the fixture probe. The packet records the missing official and app-wide
+evidence. See the [controlled result](evidence/2026-12-26-maven-fixture-assessment.md).
+
+For a controlled GitHub Actions rehearsal in a disposable checkout, use
+`assess-releases --actions-fixture FILE`. A schema-1 fixture names one
+declared action and supplies `baseline` and `candidate` records in `phases`.
+Each record contains `ref`, `commit_base64` and `metadata_base64` for the
+reference, raw Git commit object content and its single-file `action.yml`
+fixture. The candidate reference is the full commit SHA of a direct child
+of the fixture baseline. The assessment checks the exact workflow patch,
+action inputs and the repo's changed-path contract in both phases. Catalog
+responses use the sealed fixture and shared ledger. See the
+[controlled Actions result](evidence/2026-12-26-github-actions-fixture-assessment.md).
+
+`assess-releases --queue-only` produces an offline JSON review queue.
+Add `--markdown` for the summary. Completed runs bind `queue.json` to their
+report. Each optional entry in `maintenance-opportunities.json` records a
+proposal, benefit, cost, source hashes and qualification checks. Its required
+tuple and current sources determine whether the entry needs recheck. To
+advance a follow-up, update that record with reviewed source evidence and
+qualify the isolated change against the app. Approval applies to the exact
+qualified diff. A queue entry itself grants no approval.
+
+`prepare-dependency-update SPEC_JSON` renders proposed edits to stdout
+without running providers or changing the checkout. Supply `schema: 1`,
+the `source_sha256` from inventory, a `manager` and `group` from its
+occurrences, and a `targets` object keyed by dependency name with the
+proposed `version`. Swift targets also need the proposed `revision`.
+Digest-pinned Docker changes require the replacement `digest`. For Swift
+and Bundler, include a `lock` object with the solver output as `content`,
+its `sha256`, and the committed lock's `before_sha256`. Keep specs, patch
+output and locks under ignored local evidence. The command checks exact
+inputs and emits preparation evidence. See the [Renovate shadow](evidence/2026-12-25-renovate-shadow.md)
+for the scope of the controlled proof.
+
+```bash
+./scripts/dev/dependency_updates.sh release-assessment-status RUN_ID
+./scripts/dev/dependency_updates.sh resume-release-assessment RUN_ID
+```
+
+Status reads the last sealed checkpoint in the default local report directory.
+Resume uses the original run ID, deadline, request count and byte charges. It
+binds the source, Git identity, policy, Maven endpoint, history and exact
+candidate. Provider requests are reserved before transport, including an
+in-flight request interrupted before its response. Fresh verified bodies can
+be reused. Stale or changed bodies must fit in the remaining budget.
+
+Run `assess-releases --kotlin-pair-from REPORT_JSON` in an isolated checkout
+selecting Kotlin `2.5.0-RC` to qualify the retained `2.5.0` candidate again.
+The command checks the two upstream publications and advertised commits,
+the paired Maven listings, and the exact retained patch. It can reuse the
+immutable source interval when both commits match. It leaves other Kotlin
+publications outside assessment scope. Use the same resume command and run
+ID for interrupted qualification. The rehearsal grants no adoption authority.
+
+The focused historical run sets a 90-minute elapsed deadline at creation,
+with a 25-minute limit for each native check and a 10-minute reserve for
+final evidence collection. It retains the same 384-request and response-byte
+limits on resume. A passing baseline leaves an evidence receipt bound to
+the exact source, patch, execution policy, tools, Xcode build and simulator
+runtime. After an interrupted native attempt or a candidate check timeout,
+one retry can use that receipt to start at the candidate. Changed evidence
+blocks reuse. Both phases still run maintenance contracts on their own source
+snapshots during the initial pair.
+
+Add `--kotlin-publications-from REPORT_JSON` to name a verified prior packet
+for the same Kotlin pair and patch. The new assessment reuses eligible fresh
+publication receipts after checking their bodies against the observed inputs.
+It rehashes fresh compiler range proofs when the named packet has them.
+Otherwise it fetches both selected compiler JARs within its own ledger.
+When both native phases select the same Gradle-side Kotlin 2.2.10 compiler
+JAR, the assessment checks its publisher before the routine queue. If the
+SHA-256 sidecar returns 404, it checks the full JAR in ranges and binds the
+proof to both phases. The routine queue still prefers whole publisher bytes
+for the Swift exporter classpath and reserves headroom for other selected
+archive checks.
+The named packet supplies evidence only. Its timestamps and decisions are
+preserved. The new packet retains its own 384-request and 256 MiB ceilings.
+
+If native qualification has started, resume checks the exact executor plan,
+tools and policy. A completed pair can resume evidence collection without
+rebuilding. An interrupted pair is retried once with fresh workspaces after
+the previous attempt is shown to be quiescent and its disposable resources
+are removed. The parent run retains both attempt identities and its original
+384-request provider limit. Baseline failure remains inconclusive. A candidate
+failure after a passing baseline belongs to the combined diff. The separate
+publication queue continues to apply its own request and time bounds.
+
+## Continue paired security follow-ups
+
+Official paired Swift qualification that selects the same supported Kotlin
+compiler and exporter in both phases checks capacity for their full publication
+proofs before the routine advisory and archive queues. It acquires each
+publication once. Completed priority proofs are checked from their retained bytes
+on resume. An interruption can charge a request that did not produce a durable
+proof. A retry stays in the same request, byte and deadline limits.
+
+Use `assess-releases --followup-replay MANIFEST_JSON` in a disposable assessment
+checkout to continue a sealed pair from retained local evidence. The manifest
+names the original `report` and the matching `archive_proof`, `classpath_proof`,
+`embedded_proof`, `advisory_proof` and `gradle_proof`. Keep the manifest and raw
+evidence in ignored local storage. The replay automatically plans publisher
+capacity, rebinds the captured archive and advisory evidence, and verifies the
+retained delegated Gradle observations when the catalog or precompiled accessor
+finding is present. The host scope proof requires both delegates in each phase
+and the positive catalog observation. Normal official Swift qualification also
+records the two delegated observer jobs during Android Debug so that the
+advisory findings can be joined to the current native capture. The resulting
+scope evidence leaves the policy's blocking findings intact.
+
+Use `release-assessment-status RUN_ID` and `resume-release-assessment RUN_ID` on
+the replay's checkpoint. The resulting `report.json` contains one recommendation
+and the blockers that kept the exact candidate from eligibility. The original
+run ID, patch and provider ledger stay bound. This mode checks retained evidence
+offline. It cannot grant an exception, extend an expired provider window, or
+make a historical packet eligible for live apply.
+
+## Preview an exact packet
+
+Run `preview-release-adoption REPORT_JSON` to inspect the review gate without
+an approval file. A sealed deferral returns `deferred` with the recommendation
+and reason and exits 2. This only checks the packet seal and stops before
+patch validation or diff rendering. Use `verify-release-assessment` in the
+packet's owning checkout to verify all retained evidence. A packet that passes
+the applicable preview checks returns `approval_required` without a diff.
+Use the `--rehearsal` mode for the controlled Maven fixture.
+
+`preview-release-adoption REPORT_JSON DECISION_JSON` renders the verified
+candidate diff and draft PR title and body to stdout. It checks the diff
+against private copies of the preimages and revalidates the packet and decision
+before returning. A maintainer preview requires a complete adoption
+recommendation, passing paired qualification and completed cleanup. A deferral
+blocks preview and controlled apply before rendering a diff or allocating a
+write workspace. The command grants no adoption, retirement or PR creation approval.
+
+The local decision file uses `schema: 1`, `kind: release_adoption_preview_decision`,
+`decision: approve_preview`, `mode: maintainer_review`, a `reviewer` label
+and an ISO 8601 `reviewed_at`. Its `binding` copies the report's `run_id`,
+`packet_sha256`, `source_sha256`, `git`, and `policy_sha256`, plus the
+selected row's `patch_sha256`. Within `binding.scope`, record the row's
+`component`, `baseline` and `release.version` as `candidate`. Include
+`coordinate` or `members` when the selected row contains them. Keep the
+decision and preview under ignored local evidence. The reviewer label records
+the decision's attribution for review. Approval to perform any live action
+remains a separate maintainer decision.
+
+Use `preview-release-adoption --rehearsal REPORT_JSON DECISION_JSON` with
+`mode: controlled_rehearsal` for the controlled Maven packet. This tests the
+same reference, freshness and patch checks while retaining the assessment's
+incomplete state and provider limits. See the [controlled approval handoff
+proof](evidence/2026-12-26-approval-preview.md).
+
+### Check live apply eligibility
+
+Run `apply-release-adoption --check-live REPORT_JSON` to check a single
+official candidate packet or coupled set. The gate uses maintainer preview
+and requires a complete stable adoption recommendation, fresh provider
+evidence, and passing Android and iOS qualification from both phases. It
+binds the paired executor result and check receipts to the assessment patch.
+A deferred packet preserves its recorded reason. Historical rehearsals and
+controlled fixtures cannot satisfy live eligibility.
+
+Pass the existing maintainer preview decision as the second argument to
+review the exact diff. A verified review returns `live_apply_eligible` and
+`apply_binding`, which includes the diff SHA-256. The result still requires
+a separate exact apply decision. This command is read-only and grants no
+adoption, PR creation or retirement authority.
+
+### Apply an approved official patch
+
+The maintainer records a separate decision with schema `1`, kind
+`release_adoption_apply_decision`, decision `approve_apply`, mode `live_apply`,
+the reviewer, the ISO 8601 review time and the full `apply_binding` from the
+live eligibility result as its `binding`. Keep both decision files in ignored
+local evidence.
+
+```sh
+./scripts/dev/dependency_updates.sh apply-release-adoption --live REPORT_JSON PREVIEW_DECISION_JSON APPLY_APPROVAL_JSON
+```
+
+The command rechecks official packet eligibility, both decisions and the
+bound Git and file identities before writes. It copies the assessed baseline
+into an owned checkout, verifies both sides against the existing paired app
+receipts, and compares the resulting diff byte for byte with the approved
+diff. This reuses the sealed Android and iOS checks. On success it retains the
+checkout and verified diff in the ignored transaction directory for maintainer
+review. Writes to candidate files are confined to the transaction checkout.
+PR creation and merge require separate decisions. Use the retained exact diff
+for the handoff if the assessed baseline includes local changes.
+
+Use `--rehearse-live` in place of `--live` with a separate decision in mode
+`live_apply_rehearsal` to exercise the same verification and writes, then
+restore the baseline and remove the disposable checkout. A rehearsal decision
+cannot authorize a live apply. The rehearsal accepts `--interrupt-after-write`
+immediately after `--rehearse-live` to stop after the first edit.
+
+Recover an interrupted write with
+`recover-adoption-rollback --live RUN_ID [REPORT_JSON]`. Pass the report when
+invoking recovery from a different checkout. Recovery checks the owned
+workspace and the exact prefix of edits written before restoring the original
+bytes. It refuses to overwrite an unexpected checkout change.
+
+### Apply a controlled packet
+
+A successful `assess-releases --maven-fixture` records a `controlled_apply`
+scope in the same packet. The scope covers the exact declaration edit, fixture
+catalog and checksummed artifacts, paired leaf JVM checks, and fixture
+advisory comparison. The top-level assessment retains its live evidence gaps.
+The assessment output and `release-assessment-status RUN_ID` show this scope.
+
+Run `preview-release-adoption --apply-rehearsal REPORT_JSON` to obtain the
+packet binding. Review the diff with the existing preview decision schema
+using `mode: controlled_apply_rehearsal`. The dry run returns an
+`apply_binding` that also includes the rendered diff SHA-256. Use that
+binding in a separate decision file with `schema: 1`,
+`kind: release_adoption_apply_decision`, `decision: approve_apply`,
+`mode: controlled_apply_rehearsal`, the reviewer and the ISO 8601 review time.
+
+Run `apply-release-adoption --rehearsal REPORT_JSON APPLY_APPROVAL_JSON`.
+The command refuses deferral, incomplete or stale evidence, and mismatched
+approval before allocating a write workspace. It reruns both checks and
+verifies the checked-out files and approved diff before retaining
+`evidence/applied.diff` and `evidence/draft-pr.json` in the ignored run
+directory. Successful runs remove the write workspace. Run
+`recover-adoption-rollback --apply-rehearsal RUN_ID` after an interrupted
+write. Maven leaf JVM and the retained Clocks Android/iOS checks are supported.
+Live application and PR creation require separate authorization.
+
+For the retained Clocks 1.0.6 to 1.1.1 packet, add `--retained-clocks` after
+`--apply-rehearsal` for preview and after `--rehearsal` for apply. The generic
+command binds the same separate approval to the historical manifest and Xcode
+lockfile. It uses the retained host and Swift resolver inputs to run Android
+and iOS tests and Debug builds on independent copies of both snapshots.
+The native executor checkpoints under the original packet identity. The
+transaction verifies the resulting phase receipts against the actual baseline
+and applied source before recording the diff and draft. A repeat with the
+same packet and check inputs can reuse a verified pair. Live advisory
+reassessment stays outside the historical Clocks scope.
+
+If the original local Git mirrors are unavailable, add
+`--swift-resolver-input FILE` after `--retained-clocks` for preview and apply.
+The replacement may change mirror locations while preserving the original
+package identities and archive. The command checks those mirrors against both
+locks before starting native work. The preview includes the replacement input
+SHA-256 in the binding for the separate apply approval.
+
+### Earlier rehearsal entry points
+
+Run `rehearse-adoption-apply REPORT_JSON DECISION_JSON` with the controlled
+Maven packet and the `controlled_rehearsal` preview decision to exercise the
+earlier successful path. The command
+applies the exact diff in an owned detached checkout and reruns the baseline
+and candidate JVM checks. It revalidates the packet and decision, checks the
+complete candidate source and Git identities, and compares the diff Git
+reports for the edited file with the approved diff byte-for-byte. A successful
+run retains `evidence/applied.diff` under its ignored rehearsal directory,
+removes the disposable workspace, and reports `apply_verified`. It grants no
+adoption or PR authority. See the [successful apply proof](evidence/2026-12-26-adoption-apply.md).
+
+Use `rehearse-adoption-rollback REPORT_JSON DECISION_JSON` with that same
+controlled Maven packet and rehearsal decision. The command allocates its
+own detached checkout, rechecks the packet before applying the exact diff
+and reruns the two sealed JVM checks. It then forces a failure, reverses
+the diff, checks the restored bytes and removes the verified workspace.
+The result, event history and check receipts stay under ignored
+`.maintenance/adoption-rollback-rehearsals/`. A rollback refusal retains the
+workspace for inspection. See the [apply and rollback proof](evidence/2026-12-26-adoption-rollback.md).
+
+`preview-release-adoption --retained-clocks REPORT_JSON [DECISION_JSON]`
+rehearses the historical Clocks 1.0.6 to 1.1.1 manifest and Xcode lockfile.
+Use decision mode `retained_clocks_rehearsal`. The command verifies the
+retained report in its owning checkout and binds the decision to both file
+edits. `rehearse-adoption-apply --retained-clocks REPORT_JSON DECISION_JSON`
+uses a disposable checkout, verifies the retained Android and iOS phase
+receipts against the actual source snapshots, and retains the exact diff.
+The paired evidence comes from the original native builds and tests.
+
+Run `rehearse-adoption-rollback --retained-clocks --interrupt-after-write
+REPORT_JSON DECISION_JSON` to stop after the manifest write. Run
+`recover-adoption-rollback --retained-clocks RUN_ID` from the rehearsal
+checkout. Recovery checks the journal and full source snapshot, restores
+the known written files in reverse order, and verifies both original files
+before cleanup. Unexpected bytes stop recovery for review. The retained
+Clocks packet's security decision and live adoption remain outside the rehearsal.
+
+Add `--interrupt-after-write` immediately after `rehearse-adoption-rollback`
+to test abrupt termination with the controlled Maven fixture. The command
+records the approved diff, baseline bytes and expected checkout identities
+before applying the diff in its detached checkout. After verifying the candidate
+bytes, it sends itself SIGKILL before the candidate JVM check starts.
+
+Run `recover-adoption-rollback RUN_ID` from the rehearsal's owning checkout.
+Use the run ID under `.maintenance/adoption-rollback-rehearsals/`. A fresh
+process validates the journal and restores the verified preimage. After checking
+the complete source and Git identities, it removes the disposable workspace.
+Further invocations return the saved receipt. If interruption occurs during
+candidate qualification, the command verifies ownership using the journal, the
+supervisor receipt and the local process table. It stops the verified process
+group and confirms that the group is empty before restoring any bytes. The
+fixture supervisor also has a bounded fallback when it loses the coordinator.
+Recovery refuses unexpected checkout edits or uncertain process ownership and
+leaves the workspace for inspection. See the [post-write proof](evidence/2026-12-26-adoption-crash-recovery.md)
+and the [interrupted JVM proof](evidence/2026-12-26-adoption-mid-jvm-recovery.md).
+
+## Coupled candidate sets
+
+Use `assess-releases --plan-candidate-set kotlin=VERSION,metro=VERSION` to see
+the proposed pins and compatibility evidence without contacting providers.
+The plan reads the Kotlin compiler and three exporter companion pins, the
+Metro compiler/runtime pair, their shared module declarations, and the
+delegated Gradle and CI JDK settings. AGP comes from a selected native graph.
+A shared compiler path is a reason to qualify simultaneous changes together.
+
+To assess the set, use `assess-releases --candidate-set kotlin=VERSION,metro=VERSION`.
+Both exact versions must satisfy the existing official catalog and age checks.
+The assessor records a separate upstream interval and source impact per member,
+then composes one patch and runs one unchanged baseline against the combined
+candidate. Assess a member individually with `--component` when you need
+independent attribution. A set that changes Toolchain currently stops at the
+delegated Gradle pin review. The launcher binds the Toolchain wrapper and
+checksum and requires evidence for a new Gradle/AGP/JDK combination.
+
+## Historical rehearsal
+
+`replay-release-assessment REPORT_JSON` verifies a retained Kotlin packet,
+candidate patch, native evidence and recorded advisory comparison without
+provider requests. It reports the original request count and limit and retains
+the baseline and candidate attribution. Historical replay establishes packet
+integrity and reproducibility of the recorded comparison. Fresh host evidence
+and adoption approval require their respective workflows.
+
+Run `replay-release-assessment --selected-classpaths REPORT_JSON COMPILER_RANGE_RESULT_JSON`
+to rederive classpath closure for the retained Kotlin 2.5.0-RC to 2.5.0 pair.
+The second input is the `result.json` from the exact retained compiler JAR
+range proof, beside its chunk bodies. The assessment policy must match the
+historical packet. The replay verifies compiler arguments and selected input
+identities, replays the library and plugin bindings, checks the SDK and
+archive members, and recomputes the implicit and Swift exporter classpath
+proofs for both phases. It returns an incomplete result for missing or changed
+evidence. The result retains the original request count and 384-request
+limit and uses zero new requests. See the [paired replay evidence](evidence/2026-12-26-kotlin-selected-classpaths.md).
+
+Run `replay-release-assessment --advisories REPORT_JSON COMPILER_RANGE_RESULT_JSON TOOLCHAIN_ATTRIBUTION_JSON`
+to replay the same pair's advisory evidence. Use the Toolchain distribution
+attribution JSON bound by the packet and the tracked Toolchain dependency
+receipt. The command rederives both query sets from the sealed native inputs,
+verifies each response against its transport and phase receipts, and recomputes
+the finding delta and blocking severity counts. It refuses missing or changed
+responses and receipts that were stale within the original capture. The output
+reports current receipt age separately and renews no evidence. The offline
+replay uses zero additional requests. See the [advisory replay and controlled
+retry evidence](evidence/2026-12-26-kotlin-advisory-replay.md).
+
+Run `replay-toolchain-publication REPORT_JSON PINNED_RELEASE_JSON ARCHIVE_TGZ`
+for the checkout's adopted stable Toolchain version. The retained report
+supplies the official release catalog, Git tag advertisement and commit
+response receipts from one run. The pinned release file may be the exact raw
+response or the retained `url` and `body` capture. Both local wrappers must pin
+the same archive SHA-256. The replay verifies the archive bytes and the version
+and revision in its embedded build-info class without executing the archive.
+
+Exit 0 records a historical binding and exit 2 records an evidence refusal.
+The replay preserves the original 384-request ceiling and spent count and
+makes zero provider requests. It refuses missing or changed inputs and
+provider receipts outside the original capture window. It reports current
+freshness separately and renews no receipt. The local archive has a separate
+512 MiB inspection cap. Keep the output and raw inputs in ignored evidence.
+See the [Toolchain 0.14.1 replay](evidence/2026-12-26-toolchain-0141-publication-binding.md).
+
+Run `assess-releases --toolchain-catalog-fixture FILE` in a disposable checkout
+to rehearse Toolchain publication and source intervals from its adopted pin.
+Use a schema-1 fixture with `tags` for `JetBrains/kotlin-toolchain` and
+`responses` with `url` and `body_base64`. Include the exact pinned release
+body, adopted tag and commit, and controlled release, Maven and comparison
+responses. The checker processes at most eight version rows. Its packet
+records a binding or an explicit gap for each. Maven SCM metadata alone
+leaves the publication and interval unresolved.
+
+Use `release-assessment-status RUN_ID` and `resume-release-assessment RUN_ID`
+after an interruption. Every route uses the sealed fixture and the original
+384-request and 256 MiB ledger. `verify-release-assessment REPORT_JSON`
+recomputes the catalog and intervals from the captured receipts. A verified
+packet can have an incomplete assessment when the fixture contains refusal
+cases. This mode runs publication and interval checks only. See the
+[controlled Toolchain rehearsal](evidence/2026-12-27-toolchain-catalog-interval.md).
+
+Use `assess-releases --toolchain-catalog-only` for fresh Toolchain
+inventory in the default collector. Supply the configured GitHub credential
+through `MOBI_WATCH_GITHUB_TOKEN`. It reads release pages, tags and Maven
+metadata, and checks the exact adopted release and resolved commit.
+The mode ends after the catalog and adopted-pin checks. The packet accounts for stable
+and prerelease listings separately and records Maven-only publication gaps.
+Use the usual status, resume and verification commands against the same
+packet and ledger. See the [fresh catalog evidence](evidence/2026-12-27-toolchain-live-catalog.md).
+
+Add `--historical-build VERSION` to inspect one exact development build
+older than the adopted Toolchain. The build must occur exactly once in the
+official Maven listing and have no corresponding GitHub release record.
+The same ledger covers the official build-info, its resolved commit, both
+versioned wrappers and the publisher archive checksum sidecar. The report
+records the source claim and checksum declarations. See the
+[0.14.0-dev-4632 replay](evidence/2026-12-27-toolchain-historical-development-build.md).
+
+Add `--verify-archive` after `--historical-build VERSION` to check the
+distribution archive. Add `--archive-file FILE` for an authorized local
+copy. The local inspector requires the publisher checksum and checks the
+embedded version and commit. The publisher path first records a bounded
+HEAD receipt and checks the advertised size against the provider budget.
+The [historical archive budget check](evidence/2026-12-27-toolchain-historical-archive-budget.md)
+records the refusal and resume behavior for `0.14.0-dev-4632`.
+
+Run `assess-releases --toolchain-history` in a disposable checkout to replay
+the pinned Toolchain 0.13.0 → 0.14.1 transition, including 0.14.0. Supply the
+configured read-only GitHub credential through `MOBI_WATCH_GITHUB_TOKEN`.
+The command reads three exact publications and their tags, commits and trees.
+It verifies both ends of each comparison and records divergence when the
+older release is on a different branch. The changed paths come from verified
+Git tree objects. This covers the complete endpoint file identity delta even
+when the GitHub comparison response has a capped changed-file list.
+[GitHub comparison API](https://docs.github.com/en/rest/commits/commits#compare-two-commits)
+
+Status, resume and verification use the same commands as other assessments.
+They retain the 384-request and 256 MiB budget. Packet verification replays
+the captured responses offline. The scope covers the three historical release
+records and their source intervals only. See the
+[live Toolchain replay](evidence/2026-12-27-toolchain-historical-interval.md).
+
+For the historical stable-note gaps, the default rotation accepts the
+`toolchain_stable_history` fixture input containing the retained release
+page and tag advertisement. The six controlled catalogs share one ledger
+with the exact official historical requests. The replay checks versioned
+publisher notes at each verified tag, records an explicit gap when they
+are absent, and separately accounts for the non-versioned source ref.
+[Toolchain stable notes replay](evidence/2026-12-27-toolchain-stable-notes.md)
+
+Set `git_ancestry_fallback` to true inside this historical fixture input
+to replay the two exact comparison gaps. On a compare HTTP 404 the CLI
+collects bounded official parent records from the verified endpoint commits.
+It proves graph closure before classifying ancestry and seals the endpoint
+tree delta. Missing notes stay blocking.
+[Toolchain Git ancestry replay](evidence/2026-12-27-toolchain-git-ancestry.md)
+
+Set `publisher_notes_search` to `2` inside the same historical fixture
+input to search the bounded JetBrains blog and documentation sources with
+the current article parser. Exact-version matches bind to the corresponding
+release ID and tag commit. Other notes gaps stay blocking. To replay a
+completed publisher search with the current parser and the original
+provider ledger, run:
+
+```bash
+./scripts/dev/dependency_updates.sh replay-release-assessment --toolchain-publisher-notes REPORT_JSON
+```
+
+[Toolchain publisher notes replay](evidence/2026-12-27-toolchain-publisher-notes.md)
+
+Set `launch_publisher_notes_search` to `2` alongside
+`publisher_notes_search: 2` to search the early Amper tag documents and
+publisher indexes, calibrate against the 0.2.0 announcement, and follow the
+original November announcement link from the December update. For an
+existing launch-era packet that sealed the December article, the continuation
+and its offline verifier use the original provider budget.
+
+```bash
+./scripts/dev/dependency_updates.sh replay-release-assessment --toolchain-launch-announcement REPORT_JSON
+./scripts/dev/dependency_updates.sh replay-release-assessment --verify-toolchain-launch-announcement REPORT_JSON
+```
+
+[Amper launch-era search](evidence/2026-12-27-toolchain-launch-era-notes.md)
+
+Normal Toolchain assessments require publisher notes for versions newer
+than the installed baseline through the selected candidate. The catalog
+preserves notes gaps outside that upgrade interval for review. A missing
+in-range note blocks patch preparation and native qualification. Use
+`interval_notes_controls: true` as the historical input option to replay
+the refusal and adjacent-pass controls in the default rotation.
+[Toolchain interval notes evidence](evidence/2026-12-28-toolchain-interval-notes.md)
+
+Normal Toolchain catalogs keep numbered Maven-only development versions and
+unresolved Maven prerelease entries visible. Selecting a known Maven-only
+development version reports its refusal before candidate patch preparation.
+A publisher-backed prerelease needs a canonical publication with the
+prerelease flag, exact advertised tag and verified source interval. The
+historical rotation can exercise these controls with
+`toolchain_upstream.prerelease_controls: true`.
+[Toolchain prerelease eligibility evidence](evidence/2026-12-28-toolchain-prerelease-eligibility.md)
+
+Run `assess-releases --metro-history` in a disposable checkout to replay
+Metro 1.4.5 → 1.5.0 using the configured read-only GitHub credential. It
+binds both releases, their exact tag refs, commits and tree delta, the compiler
+and runtime POMs in Maven Central, and the compatibility tables from the
+release commits. Status, resume and verification use the same commands and
+budget as other assessments. The scope is upstream historical evidence.
+[Metro replay and refusal evidence](evidence/2026-12-27-metro-historical-interval.md)
+
+For the exact adopted Metro 1.5.0 and final Kotlin 2.5.0 publisher
+compatibility check, run:
+
+```bash
+./scripts/dev/dependency_updates.sh assess-releases --metro-history --exact-kotlin-pair
+```
+
+The check binds the tagged compatibility table, dated publisher documents up
+to Mobi's adoption, and exact release-commit CI evidence. The Beta2 row
+remains a refusal control for final Kotlin. Unmatched publisher evidence
+leaves the claim open. The ordinary status, resume and verification commands
+use the same ledger.
+[Exact Metro and Kotlin compatibility evidence](evidence/2026-12-28-metro-exact-kotlin-pair.md)
+
+Normal assessments that change Kotlin or Metro check the effective target
+pair against the publisher's exact Kotlin row and inclusive Metro range
+before preparing the patch. Offline candidate-set planning shows that the
+publisher evidence is still required. Run the bounded historical controls
+with:
+
+```bash
+./scripts/dev/dependency_updates.sh assess-releases --metro-history --candidate-planning
+```
+
+[Metro candidate planning controls](evidence/2026-12-28-metro-candidate-planning.md)
+
+For the upstream-only six-catalog rehearsal, use
+`assess-releases --rotation-fixture FILE` with `metro_planning_upstream`
+set to `true` in the schema-1 fixture. The owning checkout must declare
+Kotlin 2.5.0-RC and Metro 1.5.0. The mode uses the configured read-only GitHub
+credential for the pinned compatibility table. Fixture routes supply the six
+catalogs and both members' upstream control responses. It records the
+historical refusal and the controlled coupled plan before collecting member
+evidence. The normal status, resume and verification commands use the same
+packet. This mode stops upstream of patch preparation.
+[Six-catalog evidence](evidence/2026-12-28-metro-six-catalog-planning.md)
+
+Add `--mobi-from REPORT_JSON` to the historical Metro command to verify the
+compiler JAR, common and JVM runtime JARs, and both Apple ARM64 KLIBs for
+each endpoint against Maven Central module metadata. Supply a verified
+historical Mobi Kotlin 2.5.0-RC → 2.5.0 packet with paired native checks.
+The verifier checks its adopted manifest hashes and matches the compiler
+and runtime bytes selected in the candidate Android and simulator checks.
+Keep the named retained packet and its owning checkout available for resume
+and offline verification.
+[Metro archives and adopted pair evidence](evidence/2026-12-27-metro-archives-adopted-pair.md)
+
+To check publisher attestations, run the continuation from a disposable
+checkout using the sealed historical archive report.
+
+```bash
+./scripts/dev/dependency_updates.sh replay-release-assessment --metro-attestations REPORT_JSON
+./scripts/dev/dependency_updates.sh replay-release-assessment --verify-metro-attestations REPORT_JSON
+```
+
+The first command requires the configured read-only GitHub credential.
+Repeat it to resume a provider interruption within the archive packet's
+original deadline and budget. If GitHub returns bundles, use the installed
+GitHub CLI and provision an independently trusted local Sigstore root with
+`--trusted-root FILE` when starting the continuation. Offline replay verifies
+the output against the sealed continuation. An incomplete result uses exit
+status 2, including when a provider cannot supply attestations.
+[Metro attestation continuation](evidence/2026-12-27-metro-publisher-attestations.md)
+
+When the default workflow selects Metro and binds the release interval, it
+checks the compiler and runtime archives and records publisher attestation
+per archive. Set the boolean `metro_publisher_attestation_required` in
+`maintenance-policy.json` to require verified attestations for the candidate
+archives. The default is optional. Unavailable evidence stays open, and the
+required policy blocks patch preparation. To verify returned bundles offline,
+provide a trusted Sigstore root through `MOBI_METRO_TRUSTED_ROOT`; the
+assessment seals its digest for resume and verification.
+[Default Metro controlled rehearsal](evidence/2026-12-27-metro-default-attestation.md)
+
+The historical Swift rotation uses `assess-releases --rotation-fixture FILE`
+with one sealed historical input. The `clocks_upstream` input covers
+Clocks 1.0.6 → 1.1.1. The `concurrency_extras_upstream` input covers
+Concurrency Extras 1.3.2 → 1.4.3 and adds the retained Xcode workspace
+states and offline SwiftPM manifest-selection traces. The `tca_upstream`
+input adds TCA 1.26.0 → 1.26.2, the legacy XCTest Dynamic Overlay
+1.10.0 → 1.13.1 update and the new Issue Reporting 2.1.2 lock entry.
+It checks both direct TCA declarations and the reporting dependencies and
+product owners selected by SwiftPM. The historical lanes use the shared
+verifier to bind the retained locks and manifests to official release
+records, tag refs, Git trees and source comparisons. The official requests
+use the configured read-only GitHub credential within the same ledger as the
+controlled catalogs. The usual status, resume and verification commands
+preserve that packet and budget.
+[Clocks historical replay](evidence/2026-12-27-clocks-default-historical-interval.md) ·
+[Concurrency Extras historical replay](evidence/2026-12-27-concurrency-extras-default-historical-interval.md) ·
+[TCA historical replay](evidence/2026-12-27-tca-default-historical-interval.md)
+
+To qualify the historical Clocks pair, add `"clocks_paired_qualification": true`
+to the JSON rotation fixture and supply the retained local package mirrors
+and pinned binary archive with `--swift-resolver-input FILE`. Use a disposable
+checkout with the original 1.0.6 manifest and lock preimages. The planner
+matches its two-file patch against the historical adoption bytes before it runs
+the paired Android and iOS checks. Xcode resolves the exact lock in each phase
+and records all 16 checked-out revisions. The native checkpoint reuses the
+verified baseline when the candidate phase resumes. This historical mode
+leaves current advisory assessment and adoption approval separate.
+[Historical Clocks paired qualification](evidence/2026-12-28-clocks-historical-native.md)
+
+Run the delegated Gradle and AGP source-impact replay against that sealed
+historical report.
+
+```bash
+./scripts/dev/dependency_updates.sh replay-release-assessment --toolchain-source-impact REPORT_JSON
+./scripts/dev/dependency_updates.sh replay-release-assessment --verify-toolchain-source-impact REPORT_JSON
+```
+
+The first command acquires only the selected Git blobs while the original
+assessment deadline and budget permit. It uses `MOBI_WATCH_GITHUB_TOKEN` for
+the exact blob requests. Its continuation lives beside the original report
+and carries forward that run's request count, byte charges and deadline. It
+reuses captured blobs when resumed and keeps the original report sealed.
+The second command recomputes the trace offline and refuses missing or
+changed blobs. See the [delegated source-impact replay](evidence/2026-12-27-toolchain-delegated-source-impact.md).
+
+To rerun source matching for a retained Kotlin interval against the checkout
+that selects its candidate tuple, use:
+
+```bash
+./scripts/dev/dependency_updates.sh replay-release-assessment --source-impact \
+  .maintenance/release-assessments/<run-id>/report.json
+```
+
+This mode checks the recorded upstream references and emits the source matches
+and the complete active workaround checklist. Review the matches against actual
+call sites before assigning a disposition. See the
+[Kotlin 2.5.0 opportunity replay](evidence/2026-12-25-kotlin-250-opportunity-replay.md)
+for an example that uses retained native evidence and official sources.
+
+## Publication queue recovery
 
 Interrupted publication work can be continued locally with:
 
@@ -541,7 +1620,9 @@ coverage and the derived receipt digest; stored coverage flags are rederived.
 Interpretation caps are 32 MiB of input/output text, 4,096 delegated scopes,
 8,192 artifact references, 768 archives, 512 plugins and 2,048 invocations.
 Overflow credits no partial bindings and makes no additional provider requests.
-The complete selected classpath flag remains false. The private observer supports
+The resolver-only flag remains false. The separate compiler classpath proof
+can establish closure for captured phases from the additional inputs above.
+The private observer supports
 the delegated Gradle 9.8.0 and 9.8.1 combinations with AGP 9.3.1. The assessment validates
 effective Jetifier option coverage and planned, identity and action events with
 the same reader as the compatibility report. A bounded disabled result covers
@@ -798,6 +1879,77 @@ and the native merge's declared output must match those bytes. The assessment
 also checks the input against the same build's selected runtime AAR.
 Missing or contradictory evidence remains an explicit gap. This check is scoped
 to one selected ABI and requires zero additional provider requests.
+
+The [adopted transform rehearsal](evidence/2026-12-27-android-transform-coverage.md)
+runs a controlled AAR transform with the pinned Gradle 9.8.1 distribution.
+It checks the Gradle work result, transform identity and an independent
+action witness. A warm `UP-TO-DATE` result must identify the cold run's exact
+origin and reuse the verified workspace bytes. Missing or contradictory
+events leave coverage incomplete.
+
+Recompute its packet from the ignored evidence directory with the repo CLI.
+The retained report is included when the packet uses its Android Debug evidence.
+
+```bash
+./scripts/dev/dependency_updates.sh rehearse-android-transforms --verify EVIDENCE_DIR RETAINED_REPORT_JSON
+```
+
+The [verified Maven-cache rehearsal](evidence/2026-12-27-android-maven-cache-reuse.md)
+completed fresh Android Debug and bound the MapLibre ARM64 transform on the
+adopted tuple. Stage the verified seed and generated local checksum sidecars
+with the cache directory owned by the disposable run.
+
+```bash
+python3 scripts/maintenance/seed_toolchain_maven_cache.py RETAINED_MANIFEST DONOR_DIR DISPOSABLE_CACHE
+./scripts/dev/dependency_updates.sh rehearse-android-maven-reuse --verify EVIDENCE_DIR
+```
+
+The seed command checks each artifact and metadata file against its retained
+size and SHA-256 before publishing the disposable cache directory. It derives
+the Toolchain SHA-512 sidecars from those checked bytes. The packet verifier
+rechecks the seed, attempt counters and fresh APK and transform identities
+without provider access. The private evidence includes the verifier inputs and
+the loopback mirror's single cumulative ledger.
+
+The historical Kotlin 2.5.0-RC to 2.5.0 assessment can reuse that Maven cache
+with Toolchain 0.14.1.
+
+```bash
+./scripts/dev/dependency_updates.sh assess-releases \
+  --kotlin-pair-from RETAINED_KOTLIN_REPORT_JSON \
+  --kotlin-publications-from RETAINED_PUBLICATION_REPORT_JSON \
+  --maven-cache-from VERIFIED_ANDROID_MAVEN_REPORT_JSON
+./scripts/dev/dependency_updates.sh resume-release-assessment RUN_ID
+```
+
+Keep the seed report, manifest, receipt and cache together in their recorded
+directory layout until qualification finishes. The assessment checks the
+retained artifact and checksum bytes on start and again before resume. Each
+phase records the seed it staged in its own CLI and delegated build caches.
+Resume can reuse a finished baseline's receipt after it verifies the donor
+again. The assessment's 384-request and 256 MiB limits cover provider evidence.
+Selected publication checks and advisory responses still follow their own
+freshness rules. Cache entries only support local dependency resolution.
+The [historical Maven cache replay](evidence/2026-12-27-kotlin-maven-cache-resume.md)
+records the paired checks, resume refusal and remaining security evidence.
+
+For a repeat of that exact Kotlin pair, pass the preceding packet to
+`--kotlin-publications-from`. The current assessment can reuse fresh,
+digest-checked Kotlin and Gradle compiler ranges, Android SDK and Maven
+publisher responses, and exact OSV and Swift commit responses from the
+named packet or its retained response sources. The recorded acquisition
+times govern freshness. The current native captures, selected bytes and advisory
+queries still determine which responses it can use. Missing, stale or
+changed responses leave the current run responsible for acquisition under
+its original provider limits.
+
+For the Toolchain 0.14.1 bootstrap members, stage the reviewed attribution
+at `.maintenance/toolchain-owner-evidence/<distribution-sha256>/attribution.json`.
+The digest in the repo's [Toolchain dependency receipt](evidence/2026-11-21-toolchain-0141-dependencies.json)
+binds those bytes. The assessor matches the attributed member identities
+against the archives selected in each new native phase.
+The [provider budget replay](evidence/2026-12-27-kotlin-provider-budget-replay.md)
+records a complete historical run with the reviewed attribution staged.
 
 For the exact ICU4J 79.1 JAR, the queue still checks the SHA-256 sidecar first.
 When the usual fallback conditions apply and both phases agree on the captured
