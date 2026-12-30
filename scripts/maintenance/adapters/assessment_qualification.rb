@@ -11,12 +11,17 @@ require_relative '../lib/assessment_provider_trace'
 require_relative '../lib/assessment_kotlin_tuple'
 require_relative '../lib/assessment_toolchain_distribution'
 require_relative '../lib/assessment_bootstrap_ownership'
+require_relative '../lib/assessment_native_checkpoint'
+require_relative '../lib/assessment_swift_provider'
+require_relative '../lib/assessment_gradle_accessor_scope'
+require_relative '../lib/release_assessment'
+require_relative 'kotlin_resources'
 
 module Maintenance
   module AssessmentPatch
     module_function
 
-    def prepare(source, name, baseline, release, interval, http: nil)
+    def prepare(source, name, baseline, release, interval, http: nil, swift_lock: nil)
       version = AssessmentCatalog.version(release.fetch('version'))
       edits = []
       case name
@@ -40,14 +45,8 @@ module Maintenance
         identity = ReleaseWatch::SWIFT_PACKAGES.fetch(name)
         sha = interval.fetch('candidate_commit')
         raise Failure, 'candidate_commit_unavailable' unless sha&.match?(/\A[0-9a-f]{40}\z/)
-        source.files.keys.grep(%r{(?:^|/)Package\.resolved\z}).each do |path|
-          data = JSON.parse(File.read(File.join(source.root, path)))
-          pins = data.fetch('pins').select { |pin| pin['identity'] == identity }
-          next if pins.empty?
-          raise Failure, 'swift_pin_mismatch' unless pins.size == 1 && pins.first.dig('state', 'version') == baseline && pins.first['location'].to_s.sub(/\.git$/, '') == 'https://github.com/pointfreeco/' + identity
-          pins.first['state'] = { 'revision' => sha, 'version' => version }
-          edits << edit(source, path, JSON.pretty_generate(data) + "\n")
-        end
+        require_relative '../lib/dependency_patch'
+        edits = DependencyPatch.assessed_swift(source, identity, baseline, version, sha, swift_lock)
       else
         # A Toolchain/compiler tuple needs an owner-specific preparation adapter.
         # Never loosen exporter/version guards or forge a wrapper checksum here.
@@ -65,15 +64,26 @@ module Maintenance
 
   class AssessmentQualification
     attr_reader :plan, :code_files
+    PHASE_TIMEOUT_SECONDS = 1500
 
-    def initialize(root, source:, edits:, provider_targets: nil)
+    def initialize(root, source:, edits:, provider_targets: nil, checkpoint_baseline: false, controlled_swift_seed: nil, maven_cache_seed: nil)
       self.class.disk_preflight!(root)
       java = ENV['JAVA_HOME']; sdk = ENV['ANDROID_HOME'] || ENV['ANDROID_SDK_ROOT']
       raise Failure, 'qualification_requires_explicit_java_and_android_sdk' unless java && sdk && File.executable?(File.join(java, 'bin/java')) && File.directory?(File.join(sdk, 'platforms'))
       developer, status = Open3.capture2('/usr/bin/xcode-select', '-p')
       raise Failure, 'qualification_requires_xcode' unless status.success?
+      build_maven = controlled_swift_seed&.fetch('build_maven_endpoint', nil) || ENV['KOTLIN_DEFAULT_MAVEN_CENTRAL_URL']
       host = { 'schema' => 1, 'ruby' => File.realpath(RbConfig.ruby), 'profile' => 'mobile', 'target_policy' => 'apple-silicon',
-        'java_home' => File.realpath(java), 'android_sdk' => File.realpath(sdk), 'developer_dir' => File.realpath(developer.strip), 'macro_validation' => 'NO', 'maven_central_url' => self.class.maven_endpoint(ENV['KOTLIN_DEFAULT_MAVEN_CENTRAL_URL']) }
+        'java_home' => File.realpath(java), 'android_sdk' => File.realpath(sdk), 'developer_dir' => File.realpath(developer.strip), 'macro_validation' => 'NO', 'maven_central_url' => self.class.maven_endpoint(build_maven) }
+      host.merge!(self.class.xcode_identity(host.fetch('developer_dir'))) if checkpoint_baseline
+      host['controlled_swift_seed'] = controlled_swift_seed if controlled_swift_seed
+      host['maven_cache_seed'] = maven_cache_seed if maven_cache_seed
+      before = File.read(File.join(root, 'kotlin'))
+      after = edits.find { |edit| edit['path'] == 'kotlin' }&.fetch('content') || before
+      gradle_accessor_capture = [before, after].all? do |wrapper|
+        wrapper.match?(DelegatedKotlin::TOOLCHAIN) && wrapper.match?(DelegatedKotlin::TOOLCHAIN_SHA)
+      end
+      host['gradle_accessor_capture'] = true if gradle_accessor_capture
       if (archive = ENV['MOBI_GRADLE_DISTRIBUTION_ARCHIVE'])
         raise Failure, 'qualification_requires_regular_gradle_archive_seed' unless File.file?(archive) && !File.symlink?(archive)
 
@@ -91,13 +101,32 @@ module Maintenance
       host_path = File.join(parent, Maintenance.digest(host) + '.json')
       RunStore.atomic(host_path, host)
       @code_files = [__FILE__, host_path] + %w[assessment_check.rb assessment_provenance.py assessment_library_member.py kotlin_check.rb lib/kotlin_evidence.rb lib/build_inputs.rb lib/assessment_ownership.rb lib/assessment_compiler_plugins.rb lib/assessment_classpaths.rb lib/assessment_jvm_system_image.rb lib/assessment_android_sdk_platform.rb lib/assessment_android_outputs.rb lib/assessment_android_transform.rb lib/assessment_compiler_libraries.rb lib/assessment_publication_queue.rb lib/assessment_publication_checksum_cache.rb adapters/delegated_resolution.gradle adapters/kotlin_resources.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
+      if gradle_accessor_capture
+        @code_files += %w[adapters/delegated_gradle_controls.gradle lib/assessment_gradle_accessor_scope.rb].map do |file|
+          File.join(root, 'scripts/maintenance', file)
+        end
+      end
       @code_files += %w[assessment_services.py lib/assessment_services.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files += %w[assessment_provider_trace.java lib/assessment_provider_trace.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files << File.join(root, 'scripts/maintenance/lib/assessment_kotlin_tuple.rb')
       @code_files += %w[lib/assessment_embedded_antlr.rb MobiAntlrRelocationProof.java].map { |file| File.join(root, 'scripts/maintenance', file) }
       @code_files += %w[assessment_non_jar_ownership assessment_bootstrap_ownership].map { |file| File.join(root, 'scripts/maintenance/lib', file + '.rb') }
       @code_files += %w[assessment_embedded_classes.py MobiEmbeddedRelocationProof.java lib/assessment_embedded_classes.rb lib/assessment_embedded_packaging.rb lib/assessment_selected_archive_ranges.rb lib/release_assessment.rb].map { |file| File.join(root, 'scripts/maintenance', file) }
+      @code_files << File.join(root, 'scripts/maintenance/lib/assessment_exclusion_checks.rb')
       @code_files += %w[run_xcode_tests_with_logs.sh run_xcodebuild_with_logs.sh].map { |path| File.join(root, 'scripts/ci', path) }
+      @code_files += %w[assessment_swift_provider assessment_swift_resolver].map { |file| File.join(root, 'scripts/maintenance/lib', file + '.rb') }
+      if maven_cache_seed
+        @code_files += %w[lib/assessment_maven_cache_seed.rb lib/assessment_android_maven_reuse.rb seed_toolchain_maven_cache.py].map do |file|
+          File.join(root, 'scripts/maintenance', file)
+        end
+      end
+      if controlled_swift_seed
+        path = controlled_swift_seed.fetch('path')
+        AssessmentPacket.reference!(path, controlled_swift_seed.fetch('sha256'))
+        archive = JSON.parse(File.read(path)).fetch('archive')
+        AssessmentPacket.reference!(archive.fetch('path'), archive.fetch('sha256'))
+        @code_files += [path, archive.fetch('path')]
+      end
       @code_files += %w[swift_export_archive_evidence.rb native_stdlib_evidence.rb skparagraph_evidence.rb inspect_skparagraph.py].map { |path| File.join(root, 'scripts/ios', path) }
       @code_files += %w[MobiResourceJarAgent.java MobiResourceJarRead.java MobiOutputDirectoryRead.java MobiLocalKlibRead.java MobiNativeStdlibTrace.java MobiSimulatorStdlibRead.java MobiJvmSystemImageRead.java MobiCompilerJarRead.java MobiNativeCompilerJarRead.java lib/assessment_native_compiler_jar.rb lib/assessment_jvm_compiler_jar.rb MobiSwiftExporterJarRead.java MobiMappedJdkRead.java lib/assessment_swift_exporter_runtime_jdk.rb lib/assessment_mapped_jdk.rb lib/assessment_native_runtime_jdk.rb lib/assessment_android_resource_jar.rb lib/assessment_local_klibs.rb lib/assessment_simulator_stdlib.rb lib/assessment_simulator_test_output.rb lib/assessment_ios_app_link_driver.rb lib/assessment_ios_app_linker.rb lib/assessment_ios_sdk_stub.rb lib/assessment_ios_sdk_inventory.rb].map { |path| File.join(root, 'scripts/maintenance', path) }
       @code_files += %w[javac jar].map { |name| File.join(java, 'bin', name) }.select { |path| File.executable?(path) }
@@ -107,11 +136,30 @@ module Maintenance
       @plan = { 'schema' => 1, 'id' => 'release-assessment-mobile', 'scope' => 'local_development_candidate_assessment',
         'resource_types' => %w[filesystem process-group kotlin-native], 'phase_workspace_retention' => 'evidence_only',
         'missing_capabilities' => %w[complete_selected_build_owner_attribution signed_delivery device_exact_os_floor restoration_process_death shared_home_ui_runner],
-        'edits' => edits, 'checks' => [{ 'id' => 'toolchain-mobile', 'required' => true, 'timeout_seconds' => 1500,
+        'edits' => edits, 'checks' => [{ 'id' => 'toolchain-mobile', 'required' => true, 'timeout_seconds' => PHASE_TIMEOUT_SECONDS,
           'argv' => [File.realpath(RbConfig.ruby), File.join(root, 'scripts/maintenance/assessment_check.rb'), '{source}', '{output}', '{cache}', host_path, 'mobile'] }] }
+      @plan['baseline_checkpoint'] = true if checkpoint_baseline
     end
 
     MIN_FREE_KIB = 14 * 1024 * 1024
+
+    def self.xcode_identity(developer)
+      Dir.mktmpdir('mobi-assessment-xcode-') do |dir|
+        env = { 'DEVELOPER_DIR' => developer, 'PATH' => '/usr/bin:/bin', 'LC_ALL' => 'C' }
+        log = File.join(dir, 'xcode.log')
+        status = Maintenance.run(%w[/usr/bin/xcodebuild -version], cwd: dir, env: env, log: log, timeout: 20)
+        raise Failure, 'assessment_xcode_version_unavailable' unless status.success?
+        version = File.read(log).strip
+        status = Maintenance.run(%w[/usr/bin/xcrun simctl list runtimes --json], cwd: dir, env: env, log: log, timeout: 20)
+        raise Failure, 'assessment_simulator_runtime_unavailable' unless status.success?
+        runtime = KotlinResources.available_ios_runtime(JSON.parse(File.read(log)).fetch('runtimes'))
+        raise Failure, 'assessment_simulator_runtime_unavailable' unless runtime
+
+        { 'assessment_xcode_version' => version, 'assessment_ios_runtime' => KotlinResources.runtime_identity(runtime) }
+      end
+    rescue JSON::ParserError, KeyError
+      raise Failure, 'assessment_simulator_runtime_unavailable'
+    end
 
     def self.maven_endpoint(value)
       return nil unless value
@@ -129,26 +177,45 @@ module Maintenance
       available
     end
 
-    def self.run(root, source, edits, store, deadline:, http:, provider_targets: nil)
-      adapter = new(root, source: source, edits: edits, provider_targets: provider_targets)
+    def self.run(root, source, edits, store, deadline:, http:, provider_targets: nil, native_checkpoint: nil, retained_publications: nil,
+                 controlled_swift_seed: nil, maven_cache_seed: nil, official_swift: false, prioritize_shared_publishers: false, swift_evidence: nil)
+      checkpoint_baseline = native_checkpoint&.checkpoint_baseline?
+      adapter = new(root, source: source, edits: edits, provider_targets: provider_targets, checkpoint_baseline: checkpoint_baseline,
+        controlled_swift_seed: controlled_swift_seed, maven_cache_seed: maven_cache_seed)
       policy = JSON.parse(File.read(File.join(root, 'maintenance-execution-policy.json')))
+      policy['outer_timeout_seconds'] = Executor::CHECKPOINTED_PAIR_TIMEOUT_SECONDS if checkpoint_baseline
       remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
       raise Failure, 'assessment_deadline' unless remaining > 0
-      policy['outer_timeout_seconds'] = [policy['outer_timeout_seconds'], remaining].min
       executor = Executor.new(source: source, adapter: adapter, store: store, policy: policy)
-      result = executor.run
+      result = native_checkpoint ? native_checkpoint.obtain(executor, store, deadline: deadline) : executor.run(deadline: deadline)
+      raise Interrupt if AssessmentNativeCheckpoint::INTERRUPTED.include?(result['reason'])
+      raise Interrupt, 'Candidate qualification timed out. Resume the assessment to reuse its verified baseline.' if native_checkpoint&.retry_pending
+
       phases = result.fetch('steps', [])
       summary = { 'state' => result['state'] == 'checks_passed' ? 'complete' : 'incomplete', 'run_id' => result['run_id'],
         'executor_state' => result['state'], 'result_sha256' => Maintenance.file_sha(store.path(result.fetch('run_id'), '.result.json')), 'reason' => result['reason'], 'binding' => result['binding'],
         'baseline' => phase_outcome(result, 'baseline'), 'candidate' => phase_outcome(result, 'candidate'),
         'gaps' => result['missing_capabilities'] }
+      if native_checkpoint
+        summary['reused_native_result'] = native_checkpoint.reused
+        summary['native_checkpoint'] = native_checkpoint.evidence
+      end
+      summary['reused_baseline'] = result['reused_baseline'] if result['reused_baseline']
       summary['evidence_refs'] = phases.map do |step|
         control = File.join(store.path(result.fetch('run_id')), 'steps', step.fetch('phase') + '-toolchain-mobile')
         evidence_path = File.join(control, 'evidence.json')
         { 'file' => evidence_path.delete_prefix(root + '/'), 'sha256' => Maintenance.file_sha(evidence_path) }
       end
       begin
-        security = security(root, source, store, result, http: http)
+        security = if controlled_swift_seed && !official_swift
+                     { 'state' => 'incomplete', 'gaps' => ['controlled_swift_catalog_has_no_release_security_evidence'] }
+                   else
+                     security(root, source, store, result, edits: edits, http: http, retained_publications: retained_publications,
+                       prioritize_shared_publishers: official_swift || prioritize_shared_publishers, swift_evidence: swift_evidence)
+                   end
+      rescue AssessmentSwiftProvider::ProviderInterrupted => error
+        error.qualification = summary
+        raise
       rescue StandardError => error
         security = { 'state' => 'incomplete', 'gaps' => [error.is_a?(Failure) ? error.message : error.class.name] }
       ensure
@@ -166,6 +233,33 @@ module Maintenance
       [{ 'state' => 'incomplete', 'reason' => error.message }, { 'state' => 'incomplete', 'gaps' => ['qualification_graph_unavailable'] },
         { 'state' => !executor || !executor.journal || cleaned['state'] == 'cleaned' ? 'complete' : 'incomplete',
           'reason' => executor && executor.journal ? cleaned['state'] : 'no_qualification_resources_allocated' }]
+    end
+
+    def self.local_pair(source, adapter, store, deadline:, native_checkpoint:)
+      root = source.root
+      policy = JSON.parse(File.read(File.join(root, 'maintenance-execution-policy.json')))
+      executor = Executor.new(source: source, adapter: adapter, store: store, policy: policy)
+      result = native_checkpoint.obtain(executor, store, deadline: deadline)
+      raise Interrupt if AssessmentNativeCheckpoint::INTERRUPTED.include?(result.fetch('reason'))
+
+      id = result.fetch('run_id')
+      begin
+        refs = result.fetch('steps').map do |step|
+          file = File.join(store.path(id), 'steps', "#{step.fetch('phase')}-#{step.fetch('check')}", 'evidence.json')
+          { 'file' => file.delete_prefix(root + '/'), 'sha256' => Maintenance.file_sha(file) }
+        end
+        summary = { 'state' => result['state'] == 'checks_passed' ? 'complete' : 'incomplete', 'scope' => result.fetch('scope'),
+          'run_id' => id, 'executor_state' => result.fetch('state'), 'reason' => result.fetch('reason'),
+          'baseline' => phase_outcome(result, 'baseline'), 'candidate' => phase_outcome(result, 'candidate'),
+          'binding' => result.fetch('binding'), 'gaps' => result.fetch('missing_capabilities'),
+          'result_sha256' => Maintenance.file_sha(store.path(id, '.result.json')), 'evidence_refs' => refs,
+          'native_checkpoint' => native_checkpoint.evidence, 'reused_native_result' => native_checkpoint.reused }
+      ensure
+        recovery = Recovery.new(store)
+        state = recovery.recover(id, action: 'stop')
+        cleaned = state['state'] == 'quiescent' ? recovery.cleanup(id, apply: true, discard: true) : state
+      end
+      [summary, { 'state' => cleaned['state'] == 'cleaned' ? 'complete' : 'incomplete', 'result' => cleaned['state'] }]
     end
 
     def self.phase_outcome(result, phase)
@@ -198,7 +292,7 @@ module Maintenance
         .merge('gaps' => gaps.sort)
     end
 
-    def self.security(root, source, store, result, http:)
+    def self.security(root, source, store, result, edits:, http:, retained_publications: nil, prioritize_shared_publishers: false, swift_evidence: nil)
       return { 'state' => 'incomplete', 'gaps' => ['passing_resolution_pair_unavailable'] } unless result['state'] == 'checks_passed'
       id = result.fetch('run_id')
       phase_evidence = {}
@@ -210,6 +304,9 @@ module Maintenance
       embedded_captures = {}
       relocation_context = {}
       bootstrap_refs = {}
+      swift_locks = AssessmentSwiftProvider.phase_locks(source, edits)
+      swift_selections = {}
+      gradle_captures = {}
       phase_inputs = %w[baseline candidate].to_h do |phase|
         control = File.join(store.path(id), 'steps', phase + '-toolchain-mobile')
         check = JSON.parse(File.read(File.join(control, 'check.json')))
@@ -224,8 +321,12 @@ module Maintenance
           raise Failure, 'security_evidence_drift' unless File.file?(path) && !File.symlink?(path) && Maintenance.file_sha(path) == ref.fetch('sha256')
           JSON.parse(File.read(path))
         end
+        accessor_file = AssessmentGradleAccessorScope::FILE
+        gradle_captures[phase] = read.call(accessor_file) if evidence.key?(accessor_file)
+
         graphs = read.call('resolved-graphs')
         provenance = read.call('assessment-provenance')
+        swift_selections[phase] = AssessmentSwiftProvider.read_selection(phase, control, evidence, swift_locks.fetch(phase))
         phase_evidence[phase] = { 'file' => File.join(control, evidence.fetch('assessment-provenance').fetch('file')).delete_prefix(root + '/'),
           'sha256' => evidence.fetch('assessment-provenance').fetch('sha256') }
         owners = provenance.fetch('owner_inputs', {})
@@ -258,7 +359,7 @@ module Maintenance
         version = owners['toolchain_version']
         bootstrap = bootstrap_refs[version] ||= AssessmentBootstrapOwnership.references(source, version)
         inputs = AssessmentSecurity.queries(graphs, provenance, plugin_authority: authority, compiler_traces: traces,
-          downloaded_artifacts: downloads, bootstrap: bootstrap)
+          downloaded_artifacts: downloads, bootstrap: bootstrap, swift_selection: swift_selections.fetch(phase))
         if evidence['embedded-classes']
           embedded_captures[phase] = read.call('embedded-classes', max_bytes: AssessmentEmbeddedClasses::MAX_CAPTURE_BYTES + 1024 * 1024)
           resources ||= JSON.parse(File.read(File.join(control, 'native-resources.json')))
@@ -281,26 +382,42 @@ module Maintenance
       policy = JSON.parse(File.read(File.join(root, 'maintenance-policy.json')))
       publication_max_age_seconds = policy.fetch('release_evidence_max_age_hours') * 3600
       context = AssessmentPublicationQueue.source_binding(root).merge(
-        'assessment_deadline' => (Time.now.utc + [http.remaining_seconds, 2700].min).iso8601(6),
+        'assessment_deadline' => http.deadline_at.iso8601(6),
         'qualification_result' => { 'file' => store.path(id, '.result.json').delete_prefix(root + '/'), 'sha256' => Maintenance.file_sha(store.path(id, '.result.json')) },
         'phase_provenance' => phase_evidence, 'phase_inputs_sha256' => Maintenance.digest(phase_inputs))
       context['phase_compiler_traces'] = phase_traces unless phase_traces.empty?
       context['phase_downloaded_artifacts'] = phase_downloads unless phase_downloads.empty?
-      publication_cache = AssessmentPublicationChecksumCache.new(root, policy_sha256: context.fetch('policy_sha256'))
+      if retained_publications
+        whole = phase_inputs.values.flat_map do |inputs|
+          inputs.dig('swift_exporter_classpath_selection', 'bindings').to_a.filter_map { |row| row.dig('lead', 'url') }
+        end
+        context.merge!('named_publications' => retained_publications, 'selected_whole_publications' => whole.uniq.sort)
+      end
+      publication_cache = AssessmentPublicationChecksumCache.new(root, policy_sha256: context.fetch('policy_sha256'), named_source: retained_publications)
       queue = AssessmentPublicationQueue.new(path: File.join(http.output, 'publication-queue.json'), binding: context,
         max_age_seconds: publication_max_age_seconds, checksum_cache: publication_cache)
       sdk_platform = nil
       archive_cache = AssessmentArchiveJarCache.new(root, policy_sha256: context.fetch('policy_sha256'),
-        max_age_seconds: publication_max_age_seconds)
+        max_age_seconds: publication_max_age_seconds, named_source: swift_evidence&.primary, supplement: swift_evidence)
       archive_ranges = AssessmentSelectedArchiveRanges.new(root, policy_sha256: context.fetch('policy_sha256'),
-        max_age_seconds: publication_max_age_seconds)
+        max_age_seconds: publication_max_age_seconds, named_source: retained_publications)
       java_home = java_homes['baseline'] if java_homes['baseline'] == java_homes['candidate']
       antlr_selections = phase_inputs.transform_values { |inputs| inputs['embedded_antlr_selection'] }
       embedded_antlr = AssessmentEmbeddedAntlr.replay(File.join(root, '.maintenance', 'embedded-antlr'),
         antlr_selections, java_home: java_home, max_age_seconds: publication_max_age_seconds)
+      swift_capacity = AssessmentSwiftProvider.reserve_sources(http, swift_selections)
+      swift_sources = AssessmentSwiftProvider.collect_sources(http, swift_selections, max_bytes: AssessmentSwiftProvider::SOURCE_MAX_BYTES)
+      swift_source_gaps = swift_sources.filter_map do |phase, proof|
+        gap = proof.fetch('pins').values.filter_map { |pin| pin['reason'] }.find { |reason| reason.match?(AssessmentSwiftProvider::RETRYABLE) }
+        [phase, gap] if gap
+      end.to_h
+      AssessmentSwiftProvider.pause_if_retryable!(http, swift_source_gaps)
+      embedded_sources = swift_evidence ? swift_evidence.embedded_sources : publication_cache.sources
       receipts = AssessmentSecurity.collect_pair(http, phase_inputs, publication_queue: queue, archive_cache: archive_cache,
         publication_max_age_seconds: publication_max_age_seconds, embedded_antlr: embedded_antlr, embedded_captures: embedded_captures,
-        relocation_context: relocation_context, embedded_publications: publication_cache.sources, archive_ranges: archive_ranges) do
+        relocation_context: relocation_context, embedded_publications: embedded_sources, archive_ranges: archive_ranges,
+        prioritize_selected: !retained_publications.nil?, prioritize_shared_publishers: prioritize_shared_publishers) do |advisories|
+        AssessmentSwiftProvider.pause_if_retryable!(http, AssessmentSwiftProvider.retryable_advisory_gaps(http, advisories))
         sdk_platform = AssessmentAndroidSDKPlatform.collect_pair(http, sdk_captures).merge('qualification_run_id' => id)
         if embedded_antlr.values.any? { |proof| proof['state'] != AssessmentEmbeddedAntlr::MATCH } && AssessmentEmbeddedAntlr.collected?(antlr_captures)
           embedded_antlr.replace(AssessmentEmbeddedAntlr.acquire(http, antlr_captures, antlr_selections,
@@ -354,18 +471,37 @@ module Maintenance
       end
       gaps = provenance.values.flat_map { |inputs| inputs['gaps'] }
       gaps += summaries.values.flat_map { |summary| summary['reasons'] }
+      gaps += swift_sources.values.flat_map { |phase| phase.fetch('gaps') }
       provider_reason = sdk_platform['reason']
       gaps << provider_reason if provider_reason&.start_with?('provider_')
       candidate_findings = summaries.fetch('candidate').fetch('findings')
       blocked = candidate_findings.select { |finding| policy.fetch('blocking_severities').include?(finding['severity']) || finding['severity'] == 'unknown' }
-      { 'state' => gaps.empty? ? 'complete' : 'incomplete',
+      security = { 'state' => gaps.empty? ? 'complete' : 'incomplete',
         'module_graphs' => phase_inputs.transform_values { |inputs| inputs['graph_sha256'] },
         'provenance' => provenance, 'android_sdk_platform' => sdk_platform,
-        'advisories' => summaries, 'gaps' => gaps.uniq.sort, 'blocking_findings' => blocked,
+        'advisories' => summaries, 'swift_sources' => swift_sources, 'swift_source_capacity' => swift_capacity,
+        'gaps' => gaps.uniq.sort, 'blocking_findings' => blocked,
         'finding_delta' => AssessmentSecurity.finding_delta(summaries),
         'advisory_query_comparison' => AssessmentSecurity.advisory_query_comparison(receipts),
         'scope' => 'named_module_graphs_embedded_archive_claims_and_locked_swift_commits',
         'retained_risk_approval_reused' => false, 'exploitation_or_reachability' => 'not_established' }
+      unless gradle_captures.empty?
+        gradle = AssessmentGradleAccessorScope.findings(gradle_captures, AssessmentFollowups.dispositions(blocked))
+        security['gradle_accessor_followup'] = gradle if gradle
+      end
+      shared = receipts.dig('baseline', 'paired_publisher_followup')
+      security['paired_publisher_followup'] = shared if shared
+      if retained_publications && File.file?(queue.path)
+        publication = AssessmentPublicationQueue.read(queue.path)
+        current = publication['current_compiler_ranges']
+        if current
+          security['current_compiler_ranges'] = current.except('references')
+          security['compiler_range_acquisition'] = publication.fetch('current_compiler_range_attempt')
+        end
+        gradle = receipts.dig('baseline', 'prioritized_gradle_compiler')
+        security['prioritized_gradle_compiler'] = gradle if gradle && gradle['proof_file']
+      end
+      security
     end
 
   end

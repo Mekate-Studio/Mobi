@@ -71,7 +71,7 @@ module Maintenance
       {}
     end
 
-    def selection(owners, downloads, traces: nil)
+    def selection(owners, downloads, traces: nil, registry: nil)
       raise Failure, 'non_jar_inventory_unavailable' unless downloads.is_a?(Hash) && downloads.keys.sort == %w[cache home] &&
         downloads.values.all? { |files| files.is_a?(Hash) } && downloads.values.sum(&:size) <= MAX_INVENTORY
 
@@ -95,7 +95,7 @@ module Maintenance
           next unless resolved.key?(key)
 
           token = "{#{scope}}/#{name}"
-          lead = AssessmentCompilerLibraries.lead(token)
+          lead = AssessmentCompilerLibraries.lead(token, registry)
           classified = suffix == '.jar' && lead['classifier']
           next unless candidates.key?(key) || classified
           # A resolver can transform and rename artifacts. The canonical file

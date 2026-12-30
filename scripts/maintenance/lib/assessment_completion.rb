@@ -3,6 +3,7 @@
 module Maintenance
   # This is an evidence index, never a second assessment or approval gate.
   module AssessmentCompletion
+    COMPONENTS = %w[metro tca clocks concurrency_extras toolchain kotlin].freeze
     SUPPORT = %w[impact constraints qualification cleanup evidence].freeze
     PROVENANCE_GAPS = %w[android_app_aar_selected_owners_unproven android_app_checksum_jar_selected_owners_unproven
       android_app_runtime_jar_selected_owners_unproven android_app_stdlib_selected_owners_unproven android_app_jvm_system_image_bytes_unproven
@@ -20,8 +21,11 @@ module Maintenance
       simulator_test_link_stdlib_bytes_unproven simulator_test_link_executable_bytes_unproven simulator_test_executable_output_bytes_unproven simulator_test_link_platform_klib_bytes_unproven
       non_jar_downloaded_artifact_owner_provenance_unassigned
       selected_build_owner_classpaths_unproven selected_maven_owner_unassigned unassigned_archive_metadata
+      swift_checkout_manifest_mismatch swift_checkout_missing swift_checkout_phase_mismatch swift_checkout_revision_mismatch swift_checkout_source_unavailable
+      swift_checkout_witness_checks_incomplete swift_checkout_witness_lock_mismatch swift_checkout_witness_missing swift_lock_changed_during_xcode_checks
+      swift_official_commit_or_tree_mismatch
       unsupported_library_cache_layout unsupported_library_classifier_or_member unverified_maven_reference_bytes].freeze
-    PROVIDER_GAPS = %w[maven_reference_budget archive_references_deferred_for_publications pagination_incomplete publication_archive_size_hint_insufficient publication_compact_checksum_response_limit publication_icu4j_jar_attempt_unconfirmed publication_maplibre_archive_attempt_unconfirmed publication_swift_exporter_jar_attempt_unconfirmed publication_total_byte_budget publication_whole_file_exceeds_body_limit].freeze
+    PROVIDER_GAPS = %w[maven_reference_budget archive_references_deferred_for_publications pagination_incomplete publication_archive_size_hint_insufficient publication_compact_checksum_response_limit publication_icu4j_jar_attempt_unconfirmed publication_maplibre_archive_attempt_unconfirmed publication_selected_input_reserve publication_swift_exporter_jar_attempt_unconfirmed publication_total_byte_budget publication_whole_file_exceeds_body_limit].freeze
     PHASES = %w[baseline candidate].freeze
     module_function
 
@@ -86,9 +90,11 @@ module Maintenance
         milestone('MNT-03', 'Security and provider coverage', providers, ['scripts/maintenance/lib/assessment_security.rb', 'scripts/maintenance/lib/assessment_publication_queue.rb'])
       ]
       milestones[2]['blocked_by'] = provenance.empty? ? [] : ['MNT-02']
-      # Scoped Toolchain risk receipts are not the generic approved-patch handoff.
-      milestones << milestone('MNT-04', 'Approval-to-adoption handoff', [{ 'path' => 'workflow', 'gaps' => ['generic_approved_patch_handoff_not_implemented'] }],
-        ['scripts/maintenance/dependencies.rb', 'scripts/maintenance/lib/assessment_packet.rb']).merge('state' => 'not_implemented')
+      handoff = milestone('MNT-04', 'Approval-to-adoption handoff',
+        [{ 'path' => 'workflow', 'gaps' => ['live_exact_packet_apply_and_pr_unproven'] }],
+        ['scripts/maintenance/dependencies.rb', 'scripts/maintenance/lib/assessment_adoption_apply.rb'])
+      handoff['controlled_apply_scope'] = report['controlled_apply'].slice('state', 'check_scope') if report['controlled_apply']
+      milestones << handoff
       report_blockers = Array(report['gaps']).dup
       report_blockers << 'no_started_candidate' if started.empty?
       report_blockers << 'assessment_operation_failed' if report['operation_state'] == 'assessment_operation_failed'
@@ -108,7 +114,7 @@ module Maintenance
 
     def summary(value)
       lines = ['', '## Maintenance completion', '', 'Informational index; criteria: [maintenance completion](../../../docs/maintenance/maintenance-completion.md).',
-        'The generic approval-to-adoption handoff remains unimplemented. This index grants no approval.',
+        'The approval-to-adoption handoff has a controlled apply path. Live application and PR creation remain open.',
         '', '| Milestone | State | Blocker groups |', '| --- | --- | --- |']
       value.fetch('milestones').each { |row| lines << '| ' + [row['id'] + ' ' + row['title'], row['state'], row['blockers'].size.to_s].join(' | ') + ' |' }
       support = value.fetch('supporting_stages')

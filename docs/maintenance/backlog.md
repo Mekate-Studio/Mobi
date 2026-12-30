@@ -28,8 +28,14 @@ coverage or a meaningful completion percentage.
    The [Kotlin dev compiler artifact check](evidence/2026-12-11-kotlin-dev-compiler-artifact.md)
    matches and replays all three JARs for one sampled checkout. The focused
    Kotlin run completed publication and source checks for the selected update.
-   Toolchain still needs canonical publications and archive binding. See the
-   [published release scope evidence](evidence/2026-12-12-kotlin-published-release-scope.md).
+   The [adopted Toolchain 0.14.1 replay](evidence/2026-12-26-toolchain-0141-publication-binding.md)
+   verifies publication and archive binding for that retained case. The
+   [controlled Toolchain rehearsal](evidence/2026-12-27-toolchain-catalog-interval.md)
+   verifies stable and prerelease interval binding, Maven-only refusal and
+   resume. The [live historical replay](evidence/2026-12-27-toolchain-historical-interval.md)
+   binds the three exact pinned publications and their source intervals.
+   Fresh catalog-wide Toolchain coverage remains open. See the [published release scope
+   evidence](evidence/2026-12-12-kotlin-published-release-scope.md).
 2. MNT-02/03: complete selected-input/byte provenance and paired security/provider
    coverage through cohesive, bounded implementation increments.
 3. MNT-04: implement and prove exact-packet human approval, drift-safe application
@@ -59,6 +65,20 @@ behavior. Measure the hosted jobs and queue delay saved. Keep the workflow thin
 and reuse the repository's contract scripts. [PR #209](https://github.com/Mekate-Studio/Mobi/pull/209)
 passed its local archive verification while macOS runner capacity blocked the
 hosted Android and shared tests.
+
+On December 25, 2026, the active `main` ruleset listed `Pull request gate`
+as its sole required status check. The existing Ubuntu route passed that gate
+on the assessment-only PR #234 in **1 minute 26 seconds** from run creation,
+with **52 seconds** in the assessment job and five jobs skipped. The
+full-validation PR #227 reached the gate in **25 minutes 44 seconds**. Its
+assessment job took **50 seconds** and Android debug build started
+**23 minutes 5 seconds** after classification finished. These are historical
+observations for different changes. Use matched assessment-only and mixed
+fixtures and measure the actual hosted result when extending the allowlist.
+Full paired native adoption qualification stays local.
+[Active rules for main](https://api.github.com/repos/Mekate-Studio/Mobi/rules/branches/main),
+[PR #234 workflow run](https://github.com/Mekate-Studio/Mobi/actions/runs/50900231627),
+[PR #227 workflow run](https://github.com/Mekate-Studio/Mobi/actions/runs/50794048090).
 
 ## Ordered increments
 

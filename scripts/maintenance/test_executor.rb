@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require_relative 'lib/recovery'
+require_relative 'lib/assessment_native_checkpoint'
+require_relative 'lib/release_assessment'
 require_relative 'fixtures/executor/kotlin'
 require_relative 'fixtures/executor/elixir'
 
@@ -328,6 +330,75 @@ module ExecutorTest
       result = JSON.parse(File.read(result_file))
       assert(result['state'] == 'inconclusive' && result['reason'] == 'interrupted', result.inspect)
       assert(Maintenance::Recovery.new(store).recover(journal['id'])['state'] == 'quiescent')
+    end
+  end
+
+  test('assessment resumes interrupted qualification and later reuses the saved pair') do
+    fixture do |root, source, adapter, store, executor|
+      checkpoint_file = File.join(root, 'native-checkpoint.json')
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 60
+      first = Maintenance::AssessmentNativeCheckpoint.new(checkpoint_file, run_id: 'controlled-run')
+      executor.define_singleton_method(:run_phase) do |phase|
+        super(phase)
+        raise Interrupt if phase == 'baseline'
+      end
+      interrupted = first.obtain(executor, store, deadline: deadline)
+      assert(interrupted['reason'] == 'interrupted' && interrupted.fetch('steps').map { |step| step['phase'] } == ['baseline'])
+      resumed = Maintenance::AssessmentNativeCheckpoint.new(checkpoint_file, run_id: 'controlled-run')
+      worker = Maintenance::Executor.new(source: source, adapter: adapter, store: store, policy: policy)
+      result = resumed.obtain(worker, store, deadline: deadline)
+      assert(result['state'] == 'checks_passed' && result['run_id'] != interrupted['run_id'] && !resumed.reused)
+      assert(resumed.evidence == { 'file' => 'native-checkpoint.json', 'sha256' => Maintenance.file_sha(checkpoint_file),
+        'attempts' => [interrupted.fetch('run_id'), result.fetch('run_id')] })
+      assert(result.fetch('steps').map { |step| step['phase'] } == %w[baseline candidate])
+      assert(!File.exist?(File.join(store.path(interrupted['run_id']), 'work', 'baseline')))
+
+      reopened = Maintenance::AssessmentNativeCheckpoint.new(checkpoint_file, run_id: 'controlled-run')
+      assert(reopened.obtain(worker, store, deadline: deadline) == result && reopened.reused)
+      step = result.fetch('steps').find { |entry| entry['phase'] == 'candidate' }
+      checked = File.join(store.path(result['run_id']), 'steps', 'candidate-' + step.fetch('check'), 'check.json')
+      File.write(checked, '{}')
+      reject(/Saved native check receipt changed/) { reopened.obtain(worker, store, deadline: deadline) }
+    end
+  end
+
+  test('candidate timeout resumes from checked baseline under the original provider budget') do
+    fixture do |root, source, adapter, store, _executor|
+      adapter.plan.merge!('phase_workspace_retention' => 'evidence_only', 'baseline_checkpoint' => true)
+      checkpoint_file = File.join(root, 'native-checkpoint.json')
+      budget_file = File.join(root, 'provider-budget.json')
+      options = { max_requests: 384, seconds: 60, checkpoint: budget_file, checkpoint_binding: { 'run_id' => 'controlled-run' } }
+      http = Maintenance::AssessmentHTTP.new(root, **options)
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + http.remaining_seconds
+      worker = Maintenance::Executor.new(source: source, adapter: adapter, store: store, policy: policy)
+      worker.define_singleton_method(:run_check) do |phase, check, workspace|
+        check = check.merge('timeout_seconds' => 0.001) if phase == 'candidate'
+        super(phase, check, workspace)
+      end
+      first = Maintenance::AssessmentNativeCheckpoint.new(checkpoint_file, run_id: 'controlled-run', checkpoint_baseline: true)
+      interrupted = first.obtain(worker, store, deadline: deadline)
+      assert(interrupted['reason'] == 'check_timeout' && first.retry_pending, interrupted.inspect)
+      id = interrupted.fetch('run_id')
+      before = File.binread(budget_file)
+      resumed_http = Maintenance::AssessmentHTTP.new(root, **options, resume: true)
+      assert(resumed_http.deadline_at.iso8601(6) == http.deadline_at.iso8601(6))
+      assert(File.binread(budget_file) == before)
+
+      resumed = Maintenance::AssessmentNativeCheckpoint.new(checkpoint_file, run_id: 'controlled-run', checkpoint_baseline: true)
+      executor = Maintenance::Executor.new(source: source, adapter: adapter, store: store, policy: policy)
+      log = File.join(store.path(id), 'steps', 'baseline-behavior', 'stdout.log')
+      content = File.binread(log)
+      File.binwrite(log, content + 'changed')
+      reject(/Saved baseline evidence changed/) { resumed.obtain(executor, store, deadline: deadline) }
+      File.binwrite(log, content)
+      assert(resumed.evidence.fetch('attempts') == [id])
+
+      result = resumed.obtain(executor, store, deadline: deadline)
+      assert(result['state'] == 'checks_passed' && result.dig('reused_baseline', 'run_id') == id, result.inspect)
+      assert(result.fetch('steps').map { |step| step.fetch('phase') } == %w[baseline candidate])
+      assert(store.load(result.fetch('run_id')).fetch('steps').map { |step| step.fetch('id') } == ['candidate-behavior'])
+      assert(resumed.evidence.fetch('attempts') == [id, result.fetch('run_id')])
+      assert(File.binread(budget_file) == before)
     end
   end
 

@@ -31,9 +31,10 @@ architecture itself and the documentation around it.
 
 This checkout selects Kotlin Toolchain 0.14.1. See the
 [draft adoption review and remaining decisions](docs/maintenance/evidence/2026-11-22-toolchain-0141-adoption.md). The development graph explicitly
-selects Kotlin **2.5.0-RC** and Metro **1.5.0**, with a matching standalone
-Swift exporter. This is a reviewed experimental tuple; release/signing gates
-remain separate. See the [RC qualification, scoped age waiver and remaining risks](docs/maintenance/evidence/2026-11-11-kotlin-250-rc-qualification.md).
+selects Kotlin **2.5.0** and Metro **1.5.0**, with a matching standalone
+Swift exporter. Delegated Android Gradle is pinned to **9.8.1**. See the
+[Kotlin 2.5.0 adoption decision reference](docs/maintenance/evidence/2026-12-25-kotlin-250-decision-reference/decision-brief.md)
+for the scoped local approval and remaining risks. Release/signing gates remain separate.
 iOS development requires an
 Apple Silicon Mac; shared Kotlin targets `iosArm64` devices and
 `iosSimulatorArm64` simulators. Intel iOS simulators are outside Mobi's support
@@ -176,23 +177,22 @@ The current tool split is:
 
 ## Dependency Maintenance
 
-Renovate is the repository's dependency update orchestrator. The checked-in
-[`renovate.json`](renovate.json) covers GitHub Actions, Bundler, custom Kotlin Toolchain
-`module.yaml` Maven coordinates that generic Gradle tooling does not see.
+The repo-owned assessment CLI is the adoption review path. Renovate proposals
+are excluded from that path. The current Renovate configuration covers GitHub
+Actions, Bundler, and Maven coordinates in Kotlin Toolchain module files.
+See the [pinned extraction baseline](docs/maintenance/evidence/2026-12-25-kotlin-250-decision-reference/renovate-baseline.md).
 Native iOS dependencies
 such as TCA, Point-Free Dependencies, and MapLibre are declared in
 [`ios-app/Dependencies/Package.swift`](ios-app/Dependencies/Package.swift), so
 Renovate can manage them through its native Swift Package Manager support.
-Enable the Renovate GitHub App for hosted pull requests, or point a
-self-hosted Renovate runner at this repository.
 Metro runtime/compiler and Kotlin coroutines updates are grouped across Kotlin
 Toolchain modules. The checked-in Renovate ceilings remain Metro <=1.4.5 and
 Kotlin <=2.4.20. These limits on automated update proposals are separate from
-the explicitly selected development tuple above: Kotlin 2.5.0-RC, its matching
+the explicitly selected development tuple above: Kotlin 2.5.0, its matching
 exporter and Metro 1.5.0. The app explicitly selects its Kotlin version instead
 of inheriting the build tool's default. Compose 1.12.1 remains selected. The
-[RC qualification and merged review](https://github.com/Mekate-Studio/Mobi/pull/102)
-record that selection without widening Renovate's limits or global age policy.
+[stable adoption](https://github.com/Mekate-Studio/Mobi/pull/254)
+records that selection without widening Renovate's limits or global age policy.
 
 The scheduled [compatibility watch](docs/maintenance/compatibility-watch.md)
 measures the direct mobile baseline and reports bounded release discovery,
@@ -209,7 +209,7 @@ Install the pinned discovery tools once, then record a local inventory:
 just deps > /tmp/mobi-inventory.json
 ```
 
-For manual compatibility assessment and isolated direct rehearsal:
+To inspect the reviewed compatibility tuple and rehearse its direct path:
 
 ```bash
 ./scripts/dev/dependency_updates.sh assess-compatibility
@@ -228,6 +228,10 @@ tools fail with explicit setup guidance. The [inventory guide](docs/maintenance/
 covers source-bound release/advisory evidence, failure states and recovery.
 The inventory also includes the configured minimum-OS assessment. Use
 `./scripts/dev/dependency_updates.sh assess-support` for the lightweight check.
+Use `./scripts/dev/dependency_updates.sh assess-releases --inventory-only` for the
+assessment baseline without contacting providers. See the
+[release assessment guide](docs/maintenance/release-assessment.md) for running,
+inspecting and resuming assessments.
 Architecture, API, support-window and Toolchain-default changes require an impact
 review and explicit adoption decision; the workflow does not automatically update
 source or retire the bridge. The [support guide](docs/maintenance/mobile-support-policy.md)

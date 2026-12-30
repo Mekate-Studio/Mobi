@@ -83,15 +83,20 @@ module Maintenance
       if !preset_ceilings || !preset_ceilings.empty?
         row('policy:resolved-preset-rules', 'incomplete', 'Bundled preset constraints are captured but not evaluated by the limited local policy; native candidate-policy integration remains required')
       end
+      repository_inventory
+      row('resolved:kotlin-toolchain-targets', 'incomplete', 'Effective Android/Native/Compose/stdlib/plugin variants, edges and artifacts require versioned Toolchain introspection; declarations are insufficient')
+      row('resolved:gradle-bridge-targets', 'incomplete', 'Bridge compiler/plugin/native resolved variants and artifact digests have not been captured') if @files.key?('gradle/libs.versions.toml')
+      row('advisories:all-resolved-inputs', 'incomplete', 'No advisory lookup is performed by extraction; use fresh exact-input evidence', required: false)
+      { 'adapter' => 'kotlin', 'modules' => @module_names, 'components' => @components.sort_by { |c| [c['source'], c['name'].to_s, c['kind']] }, 'coverage' => @coverage, 'resolved_inputs' => @resolved_inputs }
+    end
+
+    def repository_inventory
       modules
       xcode
       locks
       tools
       environment
-      row('resolved:kotlin-toolchain-targets', 'incomplete', 'Effective Android/Native/Compose/stdlib/plugin variants, edges and artifacts require versioned Toolchain introspection; declarations are insufficient')
-      row('resolved:gradle-bridge-targets', 'incomplete', 'Bridge compiler/plugin/native resolved variants and artifact digests have not been captured') if @files.key?('gradle/libs.versions.toml')
-      row('advisories:all-resolved-inputs', 'incomplete', 'No advisory lookup is performed by extraction; use fresh exact-input evidence', required: false)
-      { 'adapter' => 'kotlin', 'modules' => @module_names, 'components' => @components.sort_by { |c| [c['source'], c['name'].to_s, c['kind']] }, 'coverage' => @coverage, 'resolved_inputs' => @resolved_inputs }
+      { 'modules' => @module_names, 'components' => @components, 'coverage' => @coverage, 'resolved_inputs' => @resolved_inputs }
     end
 
     def modules
@@ -114,6 +119,8 @@ module Maintenance
             if value.match?(/\A[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+:[^\s]+\z/)
               group, artifact, version = value.split(':', 3)
               add("#{group}:#{artifact}", version, path, 'declared', settings_path: keys.join('.'), ecosystem: 'Maven')
+            elsif keys.last(3) == %w[settings kotlin version]
+              add('Kotlin compiler', value, path, 'declared', settings_path: keys.join('.'))
             elsif keys.last.to_s.match?(/compileSdk|targetSdk|minSdk|jvmTarget|languageVersion/) || keys.include?('compose')
               add(keys.join('.'), value, path, 'environment-constraint')
             end

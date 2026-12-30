@@ -1,0 +1,352 @@
+{
+  "schema": 1,
+  "source_commit": "e9c2a73115854e76ce5221ba56aba06404f6da99",
+  "state": "local_extraction_and_bundled_presets_observed",
+  "effective_preset_configuration": "pinned_bundled_repository_presets_resolved",
+  "current_native_extraction": "observed_on_clean_source",
+  "probe": {
+    "command": "Maintenance.discover(clean_copy, tools: verified_pins)",
+    "exit_code": 0,
+    "inventory_sha256": "65d3adecc8763f19c6f54dc1a355ec65e4764dc55dcf43067f02beec85223670",
+    "source_manifest_sha256": "335bb1160b3d1f64f64fb5a1b5c8491b1af00115ab2638402120b734b0ce2f4a",
+    "verified_tool_identity": "d57f2d3bc8187e1f13ce5adcd0b63c825cb05afc0dbbc7dfde0ef77ee9e7f6b4",
+    "raw_inventory_ignored_path": ".maintenance/renovate-baseline/inventory.json"
+  },
+  "inputs": {
+    "renovate.json": {
+      "sha256": "be55d0207c3a1ce1516d7a4793654a7ff96584102c348f6468f6fd5d68d21931"
+    },
+    "maintenance-tools.json": {
+      "sha256": "74984b5e526a34d4a55479c0b1a256cfccc085aeb02b8409e135c7a2ca694249"
+    },
+    "scripts/maintenance/tools/package.json": {
+      "sha256": "add8b714de77c903488947b1f00d5df4f9b42aec02a491eb7c9135e0038a560c"
+    },
+    "scripts/maintenance/tools/package-lock.json": {
+      "sha256": "23eaf18fa5a14af84337fe91b86adaa0ad10c1457ab66119aaf03a5fff5596a1"
+    },
+    "scripts/maintenance/fixtures/renovate-44.93.5.jsonl": {
+      "sha256": "cdc8d42cdf76ed9b3ad7bf4ef455bfc182c17aae6cfc6d82308ca6189829d721"
+    }
+  },
+  "repository_config": {
+    "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+    "extends": [
+      "config:recommended",
+      ":dependencyDashboard"
+    ],
+    "timezone": "Europe/Copenhagen",
+    "schedule": [
+      "before 7am on monday"
+    ],
+    "labels": [
+      "dependencies"
+    ],
+    "prConcurrentLimit": 5,
+    "customManagers": [
+      {
+        "customType": "regex",
+        "description": "Update Maven coordinates declared in Kotlin Toolchain module dependency lists.",
+        "managerFilePatterns": [
+          "/(^|/)module\\.yaml$/"
+        ],
+        "matchStrings": [
+          "(?:^|\\n)(?<indentation>\\s*)-\\s+(?<packageName>[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+):(?<currentValue>[^\\s:#]+)"
+        ],
+        "datasourceTemplate": "maven",
+        "versioningTemplate": "gradle"
+      },
+      {
+        "customType": "regex",
+        "description": "Update Maven coordinates declared in Kotlin Toolchain annotation processors.",
+        "managerFilePatterns": [
+          "/(^|/)module\\.yaml$/"
+        ],
+        "matchStrings": [
+          "(?:^|\\n)(?<indentation>\\s*)dependency:\\s+(?<packageName>[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+):(?<currentValue>[^\\s:#]+)"
+        ],
+        "datasourceTemplate": "maven",
+        "versioningTemplate": "gradle"
+      }
+    ],
+    "packageRules": [
+      {
+        "matchManagers": [
+          "github-actions"
+        ],
+        "groupName": "github actions"
+      },
+      {
+        "matchManagers": [
+          "bundler"
+        ],
+        "groupName": "ruby tooling"
+      },
+      {
+        "description": "Keep TCA and its direct Dependencies package aligned.",
+        "matchManagers": [
+          "swift"
+        ],
+        "matchPackageNames": [
+          "/^pointfreeco/(swift-composable-architecture|swift-dependencies)$/"
+        ],
+        "groupName": "ios point-free stack",
+        "groupSlug": "ios-point-free-stack"
+      },
+      {
+        "matchManagers": [
+          "custom.regex"
+        ],
+        "matchDatasources": [
+          "maven"
+        ],
+        "matchFileNames": [
+          "**/module.yaml"
+        ],
+        "groupName": "kotlin toolchain maven dependencies",
+        "registryUrls": [
+          "https://dl.google.com/android/maven2/",
+          "https://repo.maven.apache.org/maven2",
+          "https://plugins.gradle.org/m2/"
+        ]
+      },
+      {
+        "description": "Keep Metro runtime and compiler versions synchronized.",
+        "matchDatasources": [
+          "maven"
+        ],
+        "matchPackageNames": [
+          "/^dev\\.zacsweers\\.metro:/"
+        ],
+        "groupName": "metro shared kotlin toolchain",
+        "groupSlug": "metro-shared-kotlin-toolchain",
+        "minimumGroupSize": 2
+      },
+      {
+        "description": "Keep Metro within the explicitly reviewed compiler/plugin compatibility interval; further upgrades require a new assessment.",
+        "matchDatasources": [
+          "maven"
+        ],
+        "matchPackageNames": [
+          "/^dev\\.zacsweers\\.metro:/"
+        ],
+        "allowedVersions": "<=1.4.5"
+      },
+      {
+        "description": "Keep Kotlin dependencies within the explicitly reviewed Toolchain compiler compatibility interval; further upgrades require a new assessment.",
+        "matchDatasources": [
+          "maven"
+        ],
+        "matchPackageNames": [
+          "/^org\\.jetbrains\\.kotlin\\./",
+          "/^org\\.jetbrains\\.kotlin:/"
+        ],
+        "allowedVersions": "<=2.4.20"
+      },
+      {
+        "description": "Keep Kotlin coroutines versions synchronized across Kotlin Toolchain modules.",
+        "matchDatasources": [
+          "maven"
+        ],
+        "matchPackageNames": [
+          "/^org\\.jetbrains\\.kotlinx:kotlinx-coroutines-/"
+        ],
+        "groupName": "kotlin coroutines shared toolchain",
+        "groupSlug": "kotlin-coroutines-shared-toolchain",
+        "minimumGroupSize": 2
+      },
+      {
+        "matchUpdateTypes": [
+          "major"
+        ],
+        "dependencyDashboardApproval": true
+      },
+      {
+        "description": "Resolve the Swift-export analysis runtime from its publisher repository.",
+        "matchDatasources": [
+          "maven"
+        ],
+        "matchPackageNames": [
+          "com.intellij.platform:kotlinx-coroutines-core-jvm"
+        ],
+        "registryUrls": [
+          "https://packages.jetbrains.team/maven/p/ij/intellij-dependencies"
+        ],
+        "groupName": "swift export analysis runtime"
+      }
+    ]
+  },
+  "tool_pins": {
+    "schema": 1,
+    "recipe": 1,
+    "reviewed_on": "2026-09-25",
+    "node_version": "24.21.0",
+    "npm_version": "11.19.0",
+    "renovate_version": "44.93.5",
+    "node_release": "https://nodejs.org/en/blog/release/v24.21.0",
+    "renovate_release": "https://github.com/renovatebot/renovate/releases/tag/44.93.5",
+    "renovate_published_at": "2026-09-15T20:51:56.855Z",
+    "platforms": {
+      "darwin-arm64": {
+        "url": "https://nodejs.org/dist/v24.21.0/node-v24.21.0-darwin-arm64.tar.gz",
+        "sha256": "bed7eea5325e1108f32ce5228ddd6a5f0f08a499ee42aa7442aea583702f6057",
+        "root": "node-v24.21.0-darwin-arm64"
+      },
+      "darwin-x64": {
+        "url": "https://nodejs.org/dist/v24.21.0/node-v24.21.0-darwin-x64.tar.gz",
+        "sha256": "1462cb3b3046b815cf8ea436d3da450ec1a9f11dac7e5a46b0ada5305d7e8097",
+        "root": "node-v24.21.0-darwin-x64"
+      },
+      "linux-arm64": {
+        "url": "https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-arm64.tar.gz",
+        "sha256": "724282c3b43aec998aa9527380465b45d229e021b58035f5f4f63095eabfe5d5",
+        "root": "node-v24.21.0-linux-arm64"
+      },
+      "linux-x64": {
+        "url": "https://nodejs.org/dist/v24.21.0/node-v24.21.0-linux-x64.tar.gz",
+        "sha256": "6e1db87ef58b8819e5d5402eff1536491b18edd8eb7bee5ef7897876e88dc5ff",
+        "root": "node-v24.21.0-linux-x64"
+      }
+    },
+    "package_sha256": "add8b714de77c903488947b1f00d5df4f9b42aec02a491eb7c9135e0038a560c",
+    "lock_sha256": "23eaf18fa5a14af84337fe91b86adaa0ad10c1457ab66119aaf03a5fff5596a1"
+  },
+  "resolved_config": {
+    "sha256": "3f6cb9f16bf87cabf355459300e9d57b53c334c9533ea8abf221aa6914166cfb",
+    "package_rule_count": 735,
+    "custom_manager_count": 4,
+    "merged_preset_count": 1094,
+    "unmerged_presets": [],
+    "ignore_paths": [
+      "**/node_modules/**",
+      "**/bower_components/**",
+      "**/vendor/**",
+      "**/examples/**",
+      "**/__tests__/**",
+      "**/test/**",
+      "**/tests/**",
+      "**/__fixtures__/**"
+    ]
+  },
+  "extraction": {
+    "log_sha256": "5f33e6731c3225f49d2bbdb9e521756f6fbb90b89f7bdf7ef54547fcf5f1feb4",
+    "warnings": [
+      "RE2 not usable, falling back to RegExp",
+      "GitHub token is required for some dependencies"
+    ],
+    "managers": {
+      "bundler": {
+        "Gemfile": {
+          "dependency_entries": 1,
+          "lock_files": [
+            "Gemfile.lock"
+          ],
+          "reported_skip_reasons": {}
+        }
+      },
+      "dockerfile": {
+        "Dockerfile": {
+          "dependency_entries": 1,
+          "lock_files": [],
+          "reported_skip_reasons": {}
+        }
+      },
+      "github-actions": {
+        ".github/workflows/dependency-compatibility.yml": {
+          "dependency_entries": 9,
+          "lock_files": [],
+          "reported_skip_reasons": {
+            "github-token-required": 7
+          }
+        },
+        ".github/workflows/mobile-ci.yml": {
+          "dependency_entries": 42,
+          "lock_files": [],
+          "reported_skip_reasons": {
+            "github-token-required": 27,
+            "invalid-version": 2,
+            "unspecified-version": 4
+          }
+        },
+        ".github/workflows/mobile-release.yml": {
+          "dependency_entries": 51,
+          "lock_files": [],
+          "reported_skip_reasons": {
+            "github-token-required": 30,
+            "unspecified-version": 7
+          }
+        },
+        ".github/workflows/nightly-mobile-candidate.yml": {
+          "dependency_entries": 36,
+          "lock_files": [],
+          "reported_skip_reasons": {
+            "github-token-required": 24,
+            "unspecified-version": 4
+          }
+        }
+      },
+      "npm": {
+        "scripts/maintenance/tools/package.json": {
+          "dependency_entries": 1,
+          "lock_files": [
+            "scripts/maintenance/tools/package-lock.json"
+          ],
+          "reported_skip_reasons": {}
+        }
+      },
+      "ruby-version": {
+        ".ruby-version": {
+          "dependency_entries": 1,
+          "lock_files": [],
+          "reported_skip_reasons": {}
+        }
+      },
+      "swift": {
+        "ios-app/Dependencies/Package.swift": {
+          "dependency_entries": 5,
+          "lock_files": [],
+          "reported_skip_reasons": {
+            "github-token-required": 5
+          }
+        }
+      },
+      "regex": {
+        "android-app/module.yaml": {
+          "dependency_entries": 9,
+          "lock_files": [],
+          "reported_skip_reasons": {}
+        },
+        "shared-core/module.yaml": {
+          "dependency_entries": 4,
+          "lock_files": [],
+          "reported_skip_reasons": {}
+        },
+        "shared-di/module.yaml": {
+          "dependency_entries": 2,
+          "lock_files": [],
+          "reported_skip_reasons": {}
+        },
+        "shared-feature-home/module.yaml": {
+          "dependency_entries": 4,
+          "lock_files": [],
+          "reported_skip_reasons": {}
+        },
+        "shared-feature-nearby-vehicle-map/module.yaml": {
+          "dependency_entries": 4,
+          "lock_files": [],
+          "reported_skip_reasons": {}
+        },
+        "tools/swift-export/module.yaml": {
+          "dependency_entries": 3,
+          "lock_files": [],
+          "reported_skip_reasons": {}
+        }
+      }
+    }
+  },
+  "outside_capture": [
+    "hosted_platform_configuration",
+    "update_lookup",
+    "patch_and_lockfile_generation"
+  ]
+}

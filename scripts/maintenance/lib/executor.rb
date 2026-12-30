@@ -2,6 +2,7 @@
 
 require_relative 'run_store'
 require_relative 'resource_handlers'
+require_relative 'assessment_baseline'
 require 'rbconfig'
 
 module Maintenance
@@ -14,22 +15,25 @@ module Maintenance
   end
 
   class Executor
+    MAX_TIMEOUT_SECONDS = 2700
+    CHECKPOINTED_PAIR_TIMEOUT_SECONDS = 3300
     EXIT_CODES = { 'checks_passed' => 0, 'incomplete' => 20, 'inconclusive' => 21, 'incompatible' => 22, 'refused' => 23, 'executor_failure' => 24 }.freeze
     attr_reader :journal
 
     def initialize(source:, adapter:, store:, policy:, input_files: [])
       @source, @adapter, @store = source, adapter, store
       @policy = JSON.parse(JSON.generate(policy))
-      valid = @policy['schema'] == 1 && @policy['automatic_adoption'] == false &&
-              %w[outer_timeout_seconds startup_timeout_seconds termination_grace_seconds].all? { |key| @policy[key].is_a?(Numeric) && @policy[key] > 0 } &&
-              @policy['outer_timeout_seconds'] <= 2700 && @policy['startup_timeout_seconds'] <= 30 && @policy['termination_grace_seconds'] <= 5 &&
-              %w[success_retention_days failure_retention_days evidence_retention_days].all? { |key| @policy[key].is_a?(Integer) && @policy[key] >= 0 } && @policy['evidence_retention_days'] >= 90
-      raise Failure, 'Unsupported execution policy' unless valid
       @plan = JSON.parse(JSON.generate(adapter.plan))
       validate_plan!
+      maximum = @plan['baseline_checkpoint'] ? CHECKPOINTED_PAIR_TIMEOUT_SECONDS : MAX_TIMEOUT_SECONDS
+      valid = @policy['schema'] == 1 && @policy['automatic_adoption'] == false &&
+              %w[outer_timeout_seconds startup_timeout_seconds termination_grace_seconds].all? { |key| @policy[key].is_a?(Numeric) && @policy[key] > 0 } &&
+              @policy['outer_timeout_seconds'] <= maximum && @policy['startup_timeout_seconds'] <= 30 && @policy['termination_grace_seconds'] <= 5 &&
+              %w[success_retention_days failure_retention_days evidence_retention_days].all? { |key| @policy[key].is_a?(Integer) && @policy[key] >= 0 } && @policy['evidence_retention_days'] >= 90
+      raise Failure, 'Unsupported execution policy' unless valid
       @ruby = File.realpath(RbConfig.ruby)
       @worker = File.expand_path('../worker.rb', __dir__)
-      paths = [__FILE__, @worker, File.join(__dir__, 'core.rb'), File.join(__dir__, 'run_store.rb'), File.join(__dir__, 'process_group.rb'), File.join(__dir__, 'resource_handlers.rb'), @ruby, '/bin/ps', '/usr/bin/git'] + adapter.code_files + input_files
+      paths = [__FILE__, @worker, File.join(__dir__, 'assessment_baseline.rb'), File.join(__dir__, 'core.rb'), File.join(__dir__, 'run_store.rb'), File.join(__dir__, 'process_group.rb'), File.join(__dir__, 'resource_handlers.rb'), @ruby, '/bin/ps', '/usr/bin/git'] + adapter.code_files + input_files
       @plan['checks'].each { |check| paths += check['argv'].select { |arg| Pathname.new(arg).absolute? && File.file?(arg) } }
       @tools = paths.uniq.to_h { |path| [File.realpath(path), Maintenance.file_sha(path)] }
       @git = git_identity
@@ -42,6 +46,7 @@ module Maintenance
               @plan['scope'].is_a?(String) && @plan['missing_capabilities'].is_a?(Array) && @plan['missing_capabilities'].all? { |capability| capability.is_a?(String) } &&
               @plan['checks'].is_a?(Array) && !@plan['checks'].empty? && @plan['edits'].is_a?(Array) && @plan['resource_types'].is_a?(Array)
       valid &&= [nil, 'retained', 'evidence_only'].include?(@plan['phase_workspace_retention'])
+      valid &&= !@plan.key?('baseline_checkpoint') || (@plan['baseline_checkpoint'] == true && @plan['phase_workspace_retention'] == 'evidence_only')
       raise Failure, 'Unsupported adapter protocol' unless valid
       @plan['checks'].each do |check|
         valid = check['id'].is_a?(String) && check['id'].match?(/\A[a-z][a-z0-9-]{1,63}\z/) && check['required'] == true &&
@@ -75,23 +80,38 @@ module Maintenance
       raise ExecutionStop.new('inconclusive', 'outer_deadline') if clock >= @deadline
     end
 
-    def run
-      id = SecureRandom.hex(16)
+    def binding
+      { 'source_sha256' => Maintenance.digest(@source.files), 'capture_mode' => 'working_snapshot', 'git' => @git,
+        'adapter' => @plan['id'], 'adapter_schema' => @plan['schema'], 'plan_sha256' => Maintenance.digest(@plan),
+        'patch_sha256' => Maintenance.digest(@plan['edits']), 'tools_sha256' => @code_sha,
+        'execution_files' => @tools.map { |path, sha| { 'name' => File.basename(path), 'sha256' => sha } },
+        'runtime' => { 'ruby' => RUBY_VERSION, 'platform' => RUBY_PLATFORM }, 'policy_sha256' => Maintenance.digest(@policy) }
+    end
+
+    def baseline_checkpoint?
+      @plan['baseline_checkpoint'] == true
+    end
+
+    def run(id: SecureRandom.hex(16), deadline: nil, baseline: nil)
       @store.lock(id) do
-        binding = { 'source_sha256' => Maintenance.digest(@source.files), 'capture_mode' => 'working_snapshot', 'git' => @git,
-                    'adapter' => @plan['id'], 'adapter_schema' => @plan['schema'], 'plan_sha256' => Maintenance.digest(@plan),
-                    'patch_sha256' => Maintenance.digest(@plan['edits']), 'tools_sha256' => @code_sha,
-                    'execution_files' => @tools.map { |path, sha| { 'name' => File.basename(path), 'sha256' => sha } },
-                    'runtime' => { 'ruby' => RUBY_VERSION, 'platform' => RUBY_PLATFORM }, 'policy_sha256' => Maintenance.digest(@policy) }
+        raise Failure, 'Unexpected saved baseline' if baseline && !baseline_checkpoint?
+
+        @steps = []
         @journal = @store.allocate(id, binding, @policy)
-        @deadline = clock + @policy['outer_timeout_seconds']
+        @deadline = [deadline || Float::INFINITY, clock + @policy['outer_timeout_seconds']].min
         state, reason = 'checks_passed', 'named_checks_passed'
         begin
           verify_inputs!
           unless (@plan['resource_types'] - ResourceHandlers::TYPES).empty?
             raise ExecutionStop.new('incomplete', 'unsupported_resource_handler')
           end
-          %w[baseline candidate].each { |phase| run_phase(phase) }
+          if baseline
+            @steps = AssessmentBaseline.restore(@store, @journal, baseline).dup
+          else
+            run_phase('baseline')
+            AssessmentBaseline.record(@store, @journal, @steps) if baseline_checkpoint?
+          end
+          run_phase('candidate')
         rescue ExecutionStop => error
           state, reason = error.state, error.reason
         rescue Interrupt
@@ -109,6 +129,7 @@ module Maintenance
         @store.result(@journal, { 'schema' => 1, 'run_id' => id, 'state' => state, 'reason' => reason,
                                  'started_at' => @journal['created_at'], 'ended_at' => Time.now.utc.iso8601,
                                  'binding' => binding, 'steps' => @steps, 'attempts' => @journal['steps'].map { |step| step.select { |key, _| %w[id state process_exit output_sha256].include?(key) } }, 'scope' => @plan.fetch('scope'),
+                                 'reused_baseline' => baseline&.slice('run_id', 'sha256'),
                                  'missing_capabilities' => @plan.fetch('missing_capabilities'), 'adoption_authorized' => false,
                                  'resources' => 'retained_for_review',
                                  'released_phase_workspaces' => @journal['resources'].select { |resource| resource['disposable'] && resource['state'] == 'removed' }.map { |resource| resource['path'] },

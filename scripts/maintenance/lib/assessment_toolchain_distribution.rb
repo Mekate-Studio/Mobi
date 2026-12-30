@@ -26,6 +26,10 @@ module Maintenance
     def wrapper(http, version, path, evidence)
       url = base_url(version) + WRAPPERS.fetch(path)
       body = read(http, evidence, url, 'wrapper_bytes')
+      wrapper_pins(body, version, path)
+    end
+
+    def wrapper_pins(body, version, path)
       content = body.dup.force_encoding(Encoding::UTF_8)
       raise Failure, 'published_wrapper_text_invalid' unless content.valid_encoding? && !content.include?("\0")
       content = content.gsub("\r\n", "\n")

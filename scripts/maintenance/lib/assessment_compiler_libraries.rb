@@ -28,7 +28,7 @@ module Maintenance
     AAR_MEMBERS = %w[classes.jar libs/repackaged.jar].freeze
     module_function
 
-    def lead(path)
+    def lead(path, registry = nil)
       AssessmentClasspaths.token!(path)
       member = AAR_MEMBERS.find { |name| path.end_with?('/' + name) }
       case path
@@ -66,7 +66,7 @@ module Maintenance
         classifier, extension = match.captures
       end
       raise Failure, 'unsupported_library_classifier_or_member' unless parts.all? { |part| part.match?(/\A[A-Za-z0-9_+\-]+\z/) }
-      jar_url = AssessmentCompilerPlugins.artifact_url(component)
+      jar_url = AssessmentCompilerPlugins.artifact_url(component, registry)
       lead = { 'component' => component, 'extension' => extension, 'member' => member,
         'url' => jar_url.delete_suffix('.jar') + (classifier ? '-' + classifier : '') + '.' + extension }
       lead['classifier'] = classifier if classifier
@@ -75,7 +75,7 @@ module Maintenance
       raise Failure, error.message.sub('plugin_reference', 'library_reference')
     end
 
-    def requirements(provenance, classpaths: nil, delegated_non_jars: nil)
+    def requirements(provenance, classpaths: nil, delegated_non_jars: nil, registry: nil)
       result = { 'state' => 'incomplete', 'inputs' => [], 'archives' => [], 'gaps' => [] }
       raise Failure, 'compiler_library_provenance_text_limit' if JSON.generate(provenance).bytesize > AssessmentClasspaths::MAX_TEXT
       raise Failure, 'compiler_library_archive_limit' if provenance.fetch('archives').size > AssessmentOwnership::MAX_ARCHIVES
@@ -96,7 +96,7 @@ module Maintenance
         end
         begin
           raise Failure, 'compiler_library_input_fingerprint_unavailable' unless row.dig('identity', 'kind') == 'file' && row['identity']['bytes'].positive?
-          row.merge('lead' => lead(row['path']), 'state' => 'reference_lead')
+          row.merge('lead' => lead(row['path'], registry), 'state' => 'reference_lead')
         rescue Failure => error
           gaps << error.message; row.merge('state' => 'incomplete', 'reason' => error.message)
         end
@@ -158,8 +158,8 @@ module Maintenance
       AssessmentCompilerPlugins.artifact_url('group' => 'org.jetbrains.kotlin', 'name' => 'swift-export-embeddable', 'version' => version)
     end
 
-    def kotlin_compiler_jar_url(version)
-      AssessmentCompilerPlugins.artifact_url('group' => 'org.jetbrains.kotlin', 'name' => 'kotlin-compiler-embeddable', 'version' => version)
+    def kotlin_compiler_jar_url(version, registry = nil)
+      AssessmentCompilerPlugins.artifact_url({ 'group' => 'org.jetbrains.kotlin', 'name' => 'kotlin-compiler-embeddable', 'version' => version }, registry)
     end
 
     def compiler_jar_range_size(url)

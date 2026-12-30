@@ -24,6 +24,44 @@ module Maintenance
       end
     end
 
+    def channel_coverage(rows, listing, groups, inventory_sha, now:)
+      ambiguous = AssessmentReleaseIdentity.ambiguous_versions(Array(rows))
+      publications = Array(rows).reject { |row| row['draft'] }.map do |record|
+        tag = record.fetch('tag_name')
+        version = AssessmentCatalog.version(tag)
+        channel = record['prerelease'] || version.include?('-') ? 'prerelease' : 'stable'
+        publication = AssessmentReleaseIdentity.publication(record, REPOSITORY, now: now,
+          ambiguous: ambiguous.key?(AssessmentReleaseIdentity.version_key(version)))
+        identity = AssessmentReleaseIdentity.bind(REPOSITORY, version, tag, publication, groups, inventory_sha)
+        gaps = publication.fetch('gaps') | identity.fetch('gaps')
+        gaps << 'missing_release_notes' unless record['body'].is_a?(String) && !record['body'].strip.empty?
+        { 'version' => version, 'channel' => channel, 'tag' => tag, 'publication_sha256' => publication.fetch('record_sha256'),
+          'tag_object_sha' => identity['tag_object_sha'], 'expected_object_sha' => identity['expected_object_sha'], 'gaps' => gaps }
+      rescue Failure, KeyError, TypeError, ArgumentError
+        { 'tag' => record['tag_name'], 'gaps' => ['unreadable_toolchain_publication'] }
+      end
+      versions = Array(listing&.fetch('versions')).uniq
+      github_versions = publications.filter_map { |row| row['version'] }
+      github_complete = !rows.nil?
+      maven_complete = listing&.fetch('complete') == true
+      gaps = publications.flat_map { |row| row.fetch('gaps') }.uniq
+      gaps << 'toolchain_github_listing_incomplete' unless github_complete
+      gaps << 'toolchain_maven_listing_incomplete' unless maven_complete
+      channels = %w[stable prerelease].to_h do |name|
+        github = publications.select { |row| row['channel'] == name }
+        maven = versions.select { |version| version.include?('-') == (name == 'prerelease') }
+        maven_only = github_complete ? maven - github_versions : []
+        gaps << 'toolchain_maven_only_release_publication_unavailable' if maven_only.any?
+        [name, { 'github_publications' => github.size, 'github_publications_with_advertised_tags' => github.count { |row| row.fetch('gaps').empty? },
+          'maven_versions' => maven.size, 'maven_only_versions' => github_complete ? maven_only.size : nil,
+          'maven_only_state' => github_complete ? (maven_only.empty? ? 'empty' : 'publication_unavailable') : 'unknown',
+          'maven_only_versions_sha256' => github_complete ? Maintenance.digest(maven_only.sort) : nil }]
+      end
+      { 'github_listing_complete' => github_complete, 'maven_listing_complete' => maven_complete,
+        'git_advertisement_sha256' => inventory_sha, 'maven_listing_sha256' => listing&.fetch('sha256'),
+        'github_publications' => publications, 'channels' => channels, 'gaps' => gaps.uniq }
+    end
+
     def collect(http, known, repository, baseline, listing, records, groups, inventory_sha, now:)
       eligible = if repository == REPOSITORY && listing
         listed = listing.fetch('versions').to_h { |value| [value, true] }
@@ -60,13 +98,7 @@ module Maintenance
       if tag
         bind_release(http, result, release, tag, records, groups, inventory_sha, now: now)
       elsif method == 'build_info_sources'
-        url = AssessmentToolchainBuildInfo.source_url(version)
-        claim = AssessmentToolchainBuildInfo.revision(read(http, result, url, 'source_jar_bytes'), version)
-        revision = claim.fetch('revision')
-        result['companion_source_claim'] = claim
-        verify_commit(http, result, revision, revision)
-        result.merge!('state' => 'build_info_revision_resolved', 'revision' => revision,
-          'authority' => 'companion_source_claim_with_resolved_commit_only')
+        return development_source(http, version)
       else
         url = ROOT + "/#{version}/kotlin-cli-#{version}.pom"
         body = read(http, result, url, 'pom_bytes')
@@ -79,6 +111,25 @@ module Maintenance
     rescue Failure => error
       result.merge('reason' => error.message)
     rescue REXML::ParseException, ArgumentError, KeyError, TypeError
+      result.merge('reason' => 'toolchain_publication_response_invalid')
+    end
+
+    def development_source(http, version)
+      result = { 'version' => version, 'state' => 'incomplete', 'method' => 'build_info_sources', 'evidence' => [] }
+      unless AssessmentReleaseNames.strict?(version) && AssessmentToolchainBuildInfo::DEV_VERSION.match?(version)
+        raise Failure, 'toolchain_recovery_invalid_version'
+      end
+
+      url = AssessmentToolchainBuildInfo.source_url(version)
+      claim = AssessmentToolchainBuildInfo.revision(read(http, result, url, 'source_jar_bytes'), version)
+      revision = claim.fetch('revision')
+      result['companion_source_claim'] = claim
+      verify_commit(http, result, revision, revision)
+      result.merge('state' => 'build_info_revision_resolved', 'revision' => revision,
+        'authority' => 'companion_source_claim_with_resolved_commit_only')
+    rescue Failure => error
+      result.merge('reason' => error.message)
+    rescue ArgumentError, KeyError, TypeError
       result.merge('reason' => 'toolchain_publication_response_invalid')
     end
 

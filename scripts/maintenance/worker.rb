@@ -14,9 +14,22 @@ trap('INT') { }
 clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
 deadline = clock.call + config.fetch('lifetime_seconds')
 owner = config.fetch('coordinator')
+recovery_grace = config.fetch('coordinator_loss_grace_seconds', 0)
+unless recovery_grace.is_a?(Integer) && recovery_grace.between?(0, 15)
+  raise Maintenance::Failure, 'Invalid coordinator recovery grace'
+end
 parent_alive = lambda do
   current = Maintenance::ProcessGroup.identity(owner['pid'])
   current && %w[uid pid pgid start].all? { |key| current[key] == owner[key] }
+end
+lost_at = nil
+coordinator_expired = lambda do
+  if parent_alive.call
+    false
+  else
+    lost_at ||= clock.call
+    clock.call >= lost_at + recovery_grace
+  end
 end
 stop_self = lambda do
   # The supervisor can prove its own group without trusting persisted PIDs.
@@ -45,6 +58,7 @@ begin
     sleep 0.02
   end
   raise Maintenance::Failure, 'Invalid supervisor grant' unless File.read(File.join(control, 'grant')) == nonce
+  stop_self.call unless parent_alive.call
   argv = config.fetch('argv')
   child = Process.spawn(config.fetch('env'), [argv.first, argv.first], *argv.drop(1), chdir: config.fetch('cwd'),
                         unsetenv_others: true, close_others: true, in: File::NULL,
@@ -52,13 +66,13 @@ begin
   status = nil
   until status
     pair = Process.wait2(child, Process::WNOHANG); status = pair && pair.last
-    stop_self.call if clock.call >= deadline || !parent_alive.call
+    stop_self.call if clock.call >= deadline || coordinator_expired.call
     sleep 0.02 unless status
   end
   Maintenance::RunStore.atomic(File.join(control, 'finished.json'), { 'schema' => 1, 'nonce' => nonce, 'exit' => status.exitstatus, 'signal' => status.termsig })
   loop do
     break if File.file?(File.join(control, 'release')) && File.read(File.join(control, 'release')) == nonce
-    stop_self.call if clock.call >= deadline || !parent_alive.call
+    stop_self.call if clock.call >= deadline || coordinator_expired.call
     sleep 0.02
   end
 rescue StandardError => error

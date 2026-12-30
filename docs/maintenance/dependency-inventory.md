@@ -8,14 +8,33 @@ See [validation](fourth-slice-validation.md) for measured coverage and platform 
 ## Setup and local use
 
 Use the normal [quality-tool setup](second-slice-validation.md) first. Mobi's
-front door reuses its verified Ruby runtime. Install the separate maintenance
-tools explicitly:
+front door reuses its verified Ruby runtime.
+
+```bash
+just deps > /tmp/mobi-inventory.json
+./scripts/dev/dependency_updates.sh assess-releases --inventory-only
+./scripts/dev/dependency_updates.sh assess-releases --queue-only --markdown
+./scripts/ci/run_job.sh quality-contracts
+```
+
+Default discovery uses the same repo-owned declaration extractor as assessment
+inventory and the review queue. It records source and policy identities,
+declared occurrences, lock bindings, coverage gaps and supplemental components.
+The queue groups those same declaration IDs. Keep reports in `/tmp` or
+ignored `.maintenance` storage so writing the report cannot change its
+source inputs. An `inventory_recorded` result has
+`release_discovery=not_requested` and `vulnerability_status=incomplete`.
+See the [clean-checkout rehearsal](evidence/2026-12-26-renovate-independent-discovery.md).
+
+## Optional pinned Renovate extraction
+
+Use the pinned extraction to capture or compare a historical Renovate baseline.
+Install and verify the separate tools explicitly.
 
 ```bash
 ./scripts/maintenance/install_tools.sh
 ./scripts/dev/dependency_updates.sh verify
-just deps > /tmp/mobi-inventory.json
-./scripts/ci/run_job.sh quality-contracts
+./scripts/dev/dependency_updates.sh discover --with-renovate > /tmp/mobi-renovate-inventory.json
 ```
 
 `maintenance-tools.json` pins Node 24.21.0, its bundled npm 11.19.0 and Renovate
@@ -27,7 +46,7 @@ executables, modes and symlink targets. Setup never changes application pins.
 The ignored `.maintenance/tools/` directory contains only this local tool store.
 No ambient Node/Renovate, npx download, Docker service or GitHub token is required.
 
-Discovery verifies installed tools, copies tracked and nonignored source inputs
+Pinned extraction verifies installed tools, copies tracked and nonignored source inputs
 into a temporary owned directory, and runs Renovate's native local
 `dryRun=extract`. It disables scripts, plugins and unsafe execution, passes an
 explicit environment without caller credentials, bounds execution, and checks
@@ -45,14 +64,9 @@ uses Renovate's JavaScript-regex fallback and records its warning. GitHub-token
 warnings also remain visible; extraction success is not proof that authenticated
 release lookup is available.
 
-The JSON includes source/tool/policy identities, native manager records,
-supplemental components, module coverage, locked packages and explicit missing
-resolved graphs. Keep reports in `/tmp` or the ignored `.maintenance` directory.
-Redirecting into a new nonignored repository file changes discovery inputs and
-will fail the drift guard. Raw extraction logs are ephemeral; the report keeps
-their digest and warning summaries, not credentials or machine-specific log paths.
-An inventory result is `inventory_recorded`, with `release_discovery=not_requested`
-and `vulnerability_status=incomplete`. Exit zero means inventory creation worked.
+The pinned report includes tool identity, native manager records and the
+effective bundled configuration. It retains the raw extraction log digest and
+warning summaries.
 
 For source-bound settings/graphs and native checks, see the independent
 [Kotlin rehearsal profiles](kotlin-rehearsal.md). These complement extraction;

@@ -8,7 +8,7 @@ module Maintenance
   # caches. The same digest manifest travels with local and hosted packets.
   module AssessmentBundle
     MAX_BYTES = 256 * 1024 * 1024
-    STEP_ENTRY = %r{\Asteps/(?:baseline|candidate)-toolchain-mobile/[a-zA-Z0-9_.-]+\z}
+    STEP_ENTRY = %r{\A#{AssessmentPacket::STEP_PATH}/[a-zA-Z0-9_.-]+\z}
     module_function
 
     def export(root, directory, qualification, security: {})
@@ -20,7 +20,7 @@ module Maintenance
       expected = { File.join(store, id + '.result.json') => qualification.fetch('result_sha256') }
       qualification.fetch('evidence_refs', []).each do |ref|
         path = ref.fetch('file')
-        raise Failure, 'Unsafe bound qualification reference' unless path.match?(%r{\A\.maintenance/runs-release-assessment/#{id}/steps/(?:baseline|candidate)-toolchain-mobile/evidence\.json\z})
+        raise Failure, 'Unsafe bound qualification reference' unless path.match?(%r{\A\.maintenance/runs-release-assessment/#{id}/#{AssessmentPacket::STEP_PATH}/evidence\.json\z})
         full = File.join(root, path)
         raise Failure, 'Unsafe bound qualification evidence directory' unless File.realpath(File.dirname(full)) == File.dirname(full)
 
@@ -54,7 +54,8 @@ module Maintenance
       sources.sort.each do |source|
         relative = source.delete_prefix(store + '/').delete_prefix(id + '/')
         relative = 'result.json' if relative == id + '.result.json'
-        raise Failure, 'Unsafe qualification bundle path' unless relative.match?(%r{\A(?:steps/(?:baseline|candidate)-toolchain-mobile/[a-zA-Z0-9_.-]+|result\.json|assessment-advisories-(?:baseline|candidate)\.json)\z})
+        raise Failure, 'Unsafe qualification bundle path' unless STEP_ENTRY.match?(relative) ||
+          relative.match?(%r{\A(?:result\.json|assessment-advisories-(?:baseline|candidate)\.json)\z})
         raise Failure, 'Unsafe qualification bundle source' unless !File.symlink?(source) && File.realpath(source) == source
         # Only direct files can be bound by a phase manifest. Leave recorder
         # directories in the run store, including ones from new collectors.

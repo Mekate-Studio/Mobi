@@ -8,14 +8,17 @@ module Maintenance
   # as compiler JARs. Reuse requires the exact pair and rehashes each chunk.
   class AssessmentSelectedArchiveRanges
     DIRECTORY = 'selected-archive-ranges'
+    PACKET_FILE = 'selected-gradle-compiler-ranges.json'
+    GRADLE_COMPILER = { 'group' => 'org.jetbrains.kotlin', 'name' => 'kotlin-compiler-embeddable', 'version' => '2.2.10' }.freeze
     PHASES = %w[baseline candidate].freeze
     MAX_PROOF = 32 * 1024
     MAX_RETAINED = 4
 
-    def initialize(root, policy_sha256:, max_age_seconds:)
+    def initialize(root, policy_sha256:, max_age_seconds:, named_source: nil)
       @directory = File.join(File.realpath(root), '.maintenance', DIRECTORY)
       @policy = policy_sha256
       @max_age = max_age_seconds
+      @named_source = named_source
     end
 
     def replay(claims, now: Time.now.utc)
@@ -48,6 +51,53 @@ module Maintenance
       store(http, component, url, identity, source: source).reject { |key, _| key == 'proof_path' }
     rescue Failure, SystemCallError
       nil
+    end
+
+    def prioritize_gradle_compiler(http, claims)
+      row = claims.fetch('baseline').find { |claim| claim['build_selected'] == true && claim['component'] == GRADLE_COMPILER }
+      return unless row && paired?(claims, GRADLE_COMPILER, row.fetch('identity'))
+
+      path = File.join(http.output, PACKET_FILE)
+      return verify_packet_proof(http.output, identity: row.fetch('identity')) if File.file?(path)
+
+      identity = row.fetch('identity')
+      if reuse_named_gradle_ranges(http.output, identity)
+        return verify_packet_proof(http.output, identity: identity)
+      end
+
+      url = AssessmentSecurity.archive_jar_url(GRADLE_COMPILER)
+      checksum = AssessmentSecurity.archive_checksum_reference(http, row.merge('url' => url + '.sha256'), {})
+      return checksum if checksum['state'] == 'published_checksum_matches'
+      return unless exact_404?(http.failures, checksum, url)
+
+      plan = layout(identity)
+      http.require_capacity!(requests: plan.size, bytes: identity.fetch('bytes'))
+      ranges = capture_ranges(http, http.output, GRADLE_COMPILER, url, identity, plan)
+      proof = { 'schema' => 1, 'policy_sha256' => @policy, 'component' => GRADLE_COMPILER,
+        'url' => url, 'identity' => identity, 'ranges' => ranges }
+      proof['sha256'] = Maintenance.digest(proof)
+      RunStore.atomic(path, proof)
+      verify_packet_proof(http.output, identity: identity)
+    rescue Failure, SystemCallError
+      # The ordinary reference path still records unresolved evidence.
+      nil
+    end
+
+    def verify_packet_proof(directory, identity:, now: Time.now.utc)
+      proof = JSON.parse(read_file(File.join(directory, PACKET_FILE), MAX_PROOF))
+      publisher = URI(proof.fetch('url'))
+      registry = "#{publisher.scheme}://#{publisher.host}/maven2"
+      url = AssessmentCompilerPlugins.artifact_url(GRADLE_COMPILER, registry)
+      unless proof.values_at('schema', 'policy_sha256', 'component', 'url', 'identity') == [1, @policy, GRADLE_COMPILER, url, identity] &&
+             eligible?(identity) && proof['sha256'] == Maintenance.digest(proof.except('sha256'))
+        raise Failure, 'selected_gradle_compiler_range_proof_changed'
+      end
+
+      ranges = proof.fetch('ranges')
+      verify_chunks(directory, url, identity, ranges, now)
+      reference(proof, 'prioritized_selected_archive_ranges').merge('proof_file' => PACKET_FILE, 'provider_requests' => ranges.size)
+    rescue JSON::ParserError, URI::InvalidURIError, KeyError, TypeError
+      raise Failure, 'selected_gradle_compiler_range_proof_invalid'
     end
 
     def verify_assessment(root, path)
@@ -85,6 +135,42 @@ module Maintenance
     end
 
     private
+
+    def reuse_named_gradle_ranges(output, identity)
+      return unless @named_source
+
+      file = @named_source.fetch('file')
+      packet, _, seal = AssessmentPacket.read(File.expand_path('../../../..', file), file)
+      raise Failure, 'Named Gradle compiler packet changed' unless seal == @named_source.fetch('packet_sha256')
+
+      row = packet.fetch('assessments').find { |entry| entry['assessment_started'] }
+      expected = row&.dig('stages', 'security', 'prioritized_gradle_compiler')
+      return unless expected&.fetch('identity', nil) == identity
+
+      origin = File.join(File.dirname(file), 'evidence')
+      checked = begin
+        verify_packet_proof(origin, identity: identity)
+      rescue Failure
+        return # The current ledger can reacquire expired or unavailable proof.
+      end
+      raise Failure, 'Named Gradle compiler proof changed' unless checked == expected
+
+      proof = JSON.parse(read_file(File.join(origin, PACKET_FILE), MAX_PROOF))
+      proof.fetch('ranges').each do |receipt|
+        sha, length = receipt.values_at('sha256', 'bytes')
+        body = read_file(File.join(origin, sha + '.body'), length, exact: length)
+        raise Failure, 'Named Gradle compiler chunk changed' unless Digest::SHA256.hexdigest(body) == sha
+
+        target = File.join(output, sha + '.body')
+        if File.exist?(target)
+          AssessmentPacket.reference!(target, sha)
+        else
+          File.open(target, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) { |file| file.write(body) }
+        end
+      end
+      RunStore.atomic(File.join(output, PACKET_FILE), proof)
+      true
+    end
 
     def eligible?(identity)
       AssessmentOwnership.identity!(identity)
@@ -133,15 +219,7 @@ module Maintenance
         Dir.mkdir(directory, 0o700)
         complete = false
         begin
-          etag = nil
-          ranges = plan.map do |offset, length|
-            body, receipt = http.selected_jar_range(component, identity.fetch('bytes'), offset, length, etag: etag)
-            etag ||= receipt.fetch('etag')
-            chunk = File.join(directory, receipt.fetch('sha256') + '.body')
-            File.open(chunk, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) { |file| file.write(body) } unless File.exist?(chunk)
-            receipt
-          end
-          verify_chunks(directory, url, identity, ranges, Time.now.utc)
+          ranges = capture_ranges(http, directory, component, url, identity, plan)
           proof = { 'schema' => 1, 'source' => source, 'component' => component, 'url' => url, 'identity' => identity,
             'policy_sha256' => @policy, 'ranges' => ranges }
           proof['sha256'] = Maintenance.digest(proof)
@@ -153,6 +231,19 @@ module Maintenance
           FileUtils.remove_entry_secure(directory) unless complete
         end
       end
+    end
+
+    def capture_ranges(http, directory, component, url, identity, plan)
+      etag = nil
+      ranges = plan.map do |offset, length|
+        body, receipt = http.selected_jar_range(component, identity.fetch('bytes'), offset, length, etag: etag)
+        etag ||= receipt.fetch('etag')
+        chunk = File.join(directory, receipt.fetch('sha256') + '.body')
+        File.open(chunk, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) { |file| file.write(body) } unless File.exist?(chunk)
+        receipt
+      end
+      verify_chunks(directory, url, identity, ranges, Time.now.utc)
+      ranges
     end
 
     def bound_storage

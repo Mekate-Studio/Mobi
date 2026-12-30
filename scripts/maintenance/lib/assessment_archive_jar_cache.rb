@@ -17,11 +17,12 @@ module Maintenance
     GROUP_PASS_LIMIT = 3
     PASS_KEYS = %w[directory proof_sha256].freeze
 
-    def initialize(root, policy_sha256:, max_age_seconds:)
+    def initialize(root, policy_sha256:, max_age_seconds:, named_source: nil, supplement: nil)
       @root = File.realpath(root)
       @store = File.join(@root, '.maintenance', DIRECTORY)
       @policy = policy_sha256
       @max_age = max_age_seconds
+      @named_source, @supplement = named_source, supplement
     end
 
     def remember(reference, now: Time.now.utc)
@@ -61,13 +62,16 @@ module Maintenance
     end
 
     def load(reference = nil, now: Time.now.utc)
-      return {} unless File.directory?(@store) && File.realpath(@store) == @store
-
-      records = reference ? [reference] : registered
-      packets = {}
-      entries = records.flat_map { |record| load_record(record, now, packets).flat_map(&:values) }
-      entries.concat(assessment_packets.flat_map { |packet| load_assessment(packet, now) }) unless reference
-      entries.group_by { |entry| entry.fetch('url') }.filter_map do |url, options|
+      entries = []
+      if File.directory?(@store) && File.realpath(@store) == @store
+        records = reference ? [reference] : registered
+        packets = {}
+        entries = records.flat_map { |record| load_record(record, now, packets).flat_map(&:values) }
+        entries.concat(assessment_packets.flat_map { |packet| load_assessment(packet, now) }) unless reference
+      end
+      entries.concat(load_assessment(@named_source, now, named: true)) if !reference && @named_source
+      entries.concat(@supplement.load(now: now).values) if !reference && @supplement
+      entries.group_by { |entry| entry.fetch('url').delete_suffix('.sha256') }.filter_map do |url, options|
         next unless options.map { |entry| entry.fetch('identity') }.uniq.one?
 
         [url, options.max_by { |entry| entry.fetch('retrieved_at') }]
@@ -89,9 +93,11 @@ module Maintenance
       []
     end
 
-    def load_assessment(reference, now)
+    def load_assessment(reference, now, named: false)
       run = reference.fetch('run_id')
-      packet, path, seal = AssessmentPacket.read(@root, File.join('.maintenance', 'release-assessments', run, 'report.json'))
+      path = named ? reference.fetch('file') : File.join('.maintenance', 'release-assessments', run, 'report.json')
+      owner = named ? File.expand_path('../../../..', path) : @root
+      packet, path, seal = AssessmentPacket.read(owner, path)
       return [] unless packet.values_at('run_id', 'policy_sha256', 'operation_state') == [run, @policy, 'assessment_packet_recorded'] &&
         seal == reference['packet_sha256']
 

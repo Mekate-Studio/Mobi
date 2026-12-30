@@ -1,5 +1,93 @@
 # Quality and dependency maintenance
 
+Current main adopted Kotlin/exporter **2.5.0** and delegated Gradle **9.8.1**
+in [PR #254](https://github.com/Mekate-Studio/Mobi/pull/254), retaining Toolchain
+0.14.1 and Metro 1.5.0. The [decision reference](evidence/2026-12-25-kotlin-250-decision-reference/decision-brief.md)
+explains the historical local scope without renewing it. The
+[Renovate baseline](evidence/2026-12-25-kotlin-250-decision-reference/renovate-baseline.md)
+records pinned local extraction and the bundled rules at the time.
+The [historical read-only shadow](evidence/2026-12-25-renovate-shadow.md)
+matched all 173 pinned declarations. The current workflow follows the
+[focused completion criteria](maintenance-completion.md) for active dependencies.
+The [controlled Swift rehearsal](evidence/2026-12-25-swift-resolution-resume.md)
+records Xcode's exact manifest and lock diff and exercises native assessment
+resume without a live release catalog.
+The [in-run Swift resolution rehearsal](evidence/2026-12-26-swift-automatic-resolution.md)
+generated the lock after default rotation selected Clocks and reused the
+baseline resolution on resume.
+The [Clocks app rehearsal](evidence/2026-12-26-clocks-mobile-rehearsal.md)
+records paired Android and iOS app checks with the generated Xcode lock
+and baseline reuse after interruption under one budget. Its security
+rehearsal binds every locked Swift pin in both phases to controlled source
+and advisory responses and checks refusal of missing, stale, and changed
+evidence.
+The [Swift provider check](evidence/2026-12-27-swift-provider-check.md)
+records fresh GitHub and OSV evidence for the adopted lock and a charged
+provider failure recovered within one controlled Clocks packet.
+The [controlled Bundler rehearsal](evidence/2026-12-25-bundler-lock-resume.md)
+records local solver output for Fastlane and the paired offline install checks
+across an interrupted assessment.
+The [controlled Maven rehearsal](evidence/2026-12-26-maven-fixture-assessment.md)
+records discovery, paired checksum and advisory checks, JVM qualification, and
+verification failures for stale or changed evidence.
+The [controlled GitHub Actions rehearsal](evidence/2026-12-26-github-actions-fixture-assessment.md)
+binds a synthetic commit to 21 exact reference changes in four workflows and
+resumes the paired local checks without spending more requests.
+The [approval preview rehearsal](evidence/2026-12-26-approval-preview.md)
+records the exact diff and draft review text, along with refusals for stale
+evidence, a changed patch and a decision for a different packet.
+The [apply and rollback rehearsal](evidence/2026-12-26-adoption-rollback.md)
+records paired JVM checks, a forced failure after the candidate write, and
+byte-for-byte restoration of the disposable checkout.
+The [abrupt termination rehearsal](evidence/2026-12-26-adoption-crash-recovery.md)
+records journal-based recovery after SIGKILL, refusal when the checkout had an
+unexpected edit, and a second recovery that returned the same receipt.
+The [interrupted JVM rehearsal](evidence/2026-12-26-adoption-mid-jvm-recovery.md)
+records recovery with a compiler still active, an unrelated process left running,
+and refusal when the supervisor receipt disagreed with the journal.
+The [successful apply rehearsal](evidence/2026-12-26-adoption-apply.md) records
+passing paired JVM checks and a retained Git diff identical to the approved fixture diff.
+The [Toolchain 0.14.1 historical replay](evidence/2026-12-26-toolchain-0141-publication-binding.md)
+binds the canonical publication and source revision to the retained distribution bytes.
+The [Kotlin selected classpath replay](evidence/2026-12-26-kotlin-selected-classpaths.md)
+rederives all 279 explicit input bindings per phase and verifies the implicit
+compiler and Swift exporter classpaths from retained evidence.
+The [paired Kotlin advisory replay](evidence/2026-12-26-kotlin-advisory-replay.md)
+reconstructs both query sets and their finding delta from retained provider
+responses and exercises advisory retries against the 384-request ledger.
+The [fresh Kotlin pair rehearsal](evidence/2026-12-26-kotlin-fresh-pair-resume.md)
+resumed and verified one packet at 24 of 384 requests. A CoreSimulator failure
+in the RC phase blocked paired qualification. The iOS 27.3 rerun passed the RC
+phase and timed out during the candidate iOS build. The phase checkpoint
+rehearsal passed both native phases after resume. Security evidence reached
+the provider request ceiling with gaps still open.
+The [prioritized Kotlin security replay](evidence/2026-12-26-kotlin-security-priority.md)
+processed every queued publication and verified 276 of 277 selected archives
+per phase at 294 of 384 requests. The [Gradle compiler follow-up](evidence/2026-12-26-kotlin-security-priority.md#gradle-compiler-closure)
+verified all 277 per phase at 248 of 384 requests and 162.6 MiB.
+The [controlled default rotation rehearsal](evidence/2026-12-26-default-rotation-rehearsal.md)
+collected all six fixture catalogs, selected one Metro qualification and
+resumed the same packet at 31 of 384 requests.
+The [historical Kotlin rotation rehearsal](evidence/2026-12-26-kotlin-default-rotation.md)
+selected the RC-to-final pair through the six catalogs, resumed paired Android
+and iOS qualification, and verified all 277 selected archives per phase and
+the advisory delta in one packet at 261 of 384 requests.
+The [clean-checkout discovery rehearsal](evidence/2026-12-26-renovate-independent-discovery.md)
+matched all 173 retained declarations across discovery, inventory and the queue
+with the Renovate installation and checkout config absent.
+The unified workflow refinement remains incomplete; no new-release manual
+investigation or Renovate cutover is authorized by this reference. Earlier
+entries below retain their dated scope.
+
+Use the [local assessment CLI](release-assessment.md#run-and-inspect) for
+inventory, qualification, resume and packet verification. The optional
+[`mobi-dependency-maintenance` skill](../../.codex/skills/mobi-dependency-maintenance/SKILL.md)
+points to the same commands and the maintainer's review procedure.
+
+The [Kotlin 2.5.0 opportunity replay](evidence/2026-12-25-kotlin-250-opportunity-replay.md)
+compares the exact RC interval with current app source and records dispositions
+for all nine active Swift-export workarounds.
+
 The focused Kotlin run completed upstream checks for the selected published
 update. The wider tag inventory remains available for diagnosis, and security
 coverage remains open. See the [published release scope evidence](evidence/2026-12-12-kotlin-published-release-scope.md).
@@ -467,8 +555,8 @@ Read the documents in this order:
    and the first slice's acceptance checks.
 5. [Dormant Elixir/Phoenix profile](elixir-profile.md): activation requirements
    without adding a backend or requiring its tools for mobile development.
-6. [Dependency review playbook](dependency-review-playbook.md): an English,
-   tool-independent review procedure suitable for a future optional AI skill.
+6. [Dependency review playbook](dependency-review-playbook.md): the
+   tool-independent procedure used by maintainers and the optional skill.
 7. [First slice validation](first-slice-validation.md): implemented static
    coverage, commit identity checks, verification and remaining limits.
 8. [Second slice validation](second-slice-validation.md): reviewed tool/runtime

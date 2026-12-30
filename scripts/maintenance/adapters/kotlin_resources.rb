@@ -272,13 +272,22 @@ module Maintenance
       end
     end
 
-    def create_simulator!(developer_dir, major: nil)
+    def self.available_ios_runtime(runtimes, major: nil)
+      runtimes.select do |r|
+        r['isAvailable'] && r.fetch('identifier', '').include?('.iOS-') && (major.nil? || r['version'].split('.').first.to_i == major)
+      end.max_by { |r| r['version'].scan(/\d+/).map(&:to_i) }
+    end
+
+    def self.runtime_identity(runtime)
+      runtime&.slice('identifier', 'version', 'buildversion')
+    end
+
+    def create_simulator!(developer_dir, major: nil, expected_runtime: nil)
       data = state
       raise Failure, 'Simulator already allocated' unless data['simulator'] == 'not_created'
       data['developer_dir'] = File.realpath(developer_dir); save(data)
-      runtime = JSON.parse(simctl('list', 'runtimes', '--json')).fetch('runtimes').select do |r|
-        r['isAvailable'] && r.fetch('identifier', '').include?('.iOS-') && (major.nil? || r['version'].split('.').first.to_i == major)
-      end.max_by { |r| r['version'].scan(/\d+/).map(&:to_i) }
+      runtime = self.class.available_ios_runtime(JSON.parse(simctl('list', 'runtimes', '--json')).fetch('runtimes'), major: major)
+      raise Failure, 'Assessment simulator runtime changed' if expected_runtime && self.class.runtime_identity(runtime) != expected_runtime
       supported = runtime ? runtime.fetch('supportedDeviceTypes', []).map { |t| t.fetch('identifier') } : []
       type = JSON.parse(simctl('list', 'devicetypes', '--json')).fetch('devicetypes').find do |t|
         t['name'].start_with?('iPhone') && supported.include?(t['identifier'])

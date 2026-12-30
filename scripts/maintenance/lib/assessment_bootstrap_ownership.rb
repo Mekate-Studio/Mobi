@@ -12,7 +12,7 @@ module Maintenance
     MAX_MEMBERS = 1024
     module_function
 
-    def references(source, version)
+    def references(source, version, attribution_path: nil)
       empty = { 'state' => 'unavailable', 'members' => {} }
       return empty unless version.to_s.match?(/\A\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?\z/)
 
@@ -32,7 +32,7 @@ module Maintenance
       return empty unless options.one?
 
       relative, digest, archive = options.first
-      path = File.join(source.root, BASE, pin, 'attribution.json')
+      path = attribution_path ? File.expand_path(attribution_path) : File.join(source.root, BASE, pin, 'attribution.json')
       data = read_json(path, ATTRIBUTION_LIMIT, digest)
       unless data['version'] == version && data.fetch('archive').values_at('sha256', 'bytes') == archive.values_at('sha256', 'bytes')
         return empty
