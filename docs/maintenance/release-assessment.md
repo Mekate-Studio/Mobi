@@ -20,14 +20,16 @@ The existing summary shows their states and blocker-group counts; JSON retains
 source identity, exact candidate scope, evidence paths, full gaps, supporting
 stage states and recorded decisions. Known gaps are routed explicitly, unknowns
 stay blocking, and absent candidate/phase/stage evidence is never treated as
-complete. MNT-04 reports the controlled apply scope when available and keeps
-live application and PR creation open.
+complete. MNT-04 records the shipped TCA handoff as workflow evidence and
+reports the controlled apply scope when available. Each candidate still
+requires its own exact approval.
 
 This is a view of existing evidence, not a new assessment or approval gate. It
 adds no providers, jobs, schedule, completion percentage or authorization. The
 existing assessment recommendation and prerequisite state are unchanged. The
-matrix is included before sealing the new packet digest; retained older packets
-are not rewritten or made fresh by a reporting replay.
+matrix is included before sealing the new packet digest. Historical verification
+reconstructs the recorded index version and preserves the original packet seal
+and evidence timestamps.
 
 Before sealing a qualified candidate, the assessment evaluates recognized
 exclusion candidates against its paired evidence. The packet and summary
@@ -2022,9 +2024,12 @@ digests; raw references and invocation bindings remain ignored evidence.
 
 The existing Monday 05:23 UTC workflow and manual dispatch call this command;
 there is no second schedule or required AI/private service. It retains its
-read-only token, same-branch history and 90-day artifact policy. History from the
-older evaluator resets because the assessment scope changed. A compact summary
-goes to the Actions summary; incomplete assessment exits remain visible.
+read-only token, same-branch history and 90-day artifact policy. History lookup
+checks the latest 20 completed runs on the branch and selects the newest with
+an available state artifact. Restore still validates the snapshot digest, age
+and exact assessment scope. History from the older evaluator resets because
+the assessment scope changed. A compact summary goes to the Actions summary.
+Incomplete assessment exits remain visible.
 Configured local app automations were also checked; none targets Mobi.
 
 Each checkout permits one leased assessment at a time, with concurrency one,

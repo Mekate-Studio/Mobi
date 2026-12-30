@@ -2835,7 +2835,7 @@ module ReleaseAssessmentTest
       assert(File.file?(File.join(runner.output, row.fetch('patch_file'))) && File.file?(File.join(runner.output, 'summary.md')))
       assert(result['packet_sha256'] == Maintenance.digest(result.reject { |key, _| key == 'packet_sha256' }))
       assert(result['completion']['source_binding']['source_sha256'] == result['source_sha256'])
-      assert(result['completion']['milestones'].last['state'] == 'incomplete')
+      assert(result['completion']['milestones'].last.values_at('id', 'state') == %w[MNT-04 complete])
       assert(File.read(File.join(runner.output, 'summary.md')).include?('MNT-01'))
       kotlin_channels = ->(packet) { packet.dig('catalogs', 'kotlin', 'tag_inventory', 'blocked_build_group', 'build_channel_coverage') }
       assert(kotlin_channels.call(result)['descriptor_attempts'].map { |attempt| attempt['version_lead'] } == build_versions.last(3).reverse)
@@ -4816,16 +4816,35 @@ module ReleaseAssessmentTest
     end
   end
 
-  test('completion reporting separates complete evidence from live adoption and preserves decisions') do
+  test('completion reporting credits the historical TCA handoff and preserves candidate decisions') do
     report = completion_report
     report['assessments'][0]['stages']['security']['blocking_findings'] = [{ 'id' => 'GHSA-observed' }]
     before = JSON.generate(report); result = completion(report)
     assert(result['milestones'].map { |m| m['id'] } == %w[MNT-01 MNT-02 MNT-03 MNT-04])
-    assert(result['milestones'].map { |m| m['state'] } == %w[complete complete complete incomplete])
-    assert(result['state'] == 'incomplete' && result['supporting_stages'].all? { |s| s['state'] == 'complete' })
+    assert(result['schema'] == 2 && result['milestones'].all? { |m| m['state'] == 'complete' })
+    assert(result['state'] == 'complete' && result['supporting_stages'].all? { |s| s['state'] == 'complete' })
+    handoff = result['milestones'].last
+    assert(handoff['blockers'].empty? && handoff.dig('workflow_evidence', 'scope') == 'historical_workflow_capability')
+    assert(handoff.fetch('workflow_evidence').values_at('component', 'baseline', 'candidate', 'pull_request') ==
+      ['tca', '1.26.2', '1.27.1', 'https://github.com/Mekate-Studio/Mobi/pull/255'])
     assert(result['source_binding']['source_sha256'] == report['source_sha256'])
     assert(result['candidates'][0]['blocking_finding_count'] == 1 && result['candidates'][0]['decision'] == report['assessments'][0]['decision'])
     assert(JSON.generate(report) == before && !result.key?('adoption_authorized') && !result.key?('percentage'))
+  end
+
+  test('completion reporting reconstructs legacy handoff evidence with its recorded schema') do
+    report = completion_report
+    report['completion'] = Maintenance::AssessmentCompletion.build(report,
+      components: Maintenance::ReleaseAssessment::COMPONENTS, schema: 1)
+    original = JSON.generate(report['completion'])
+    legacy = report['completion'].fetch('milestones').last
+    assert(legacy.values_at('state', 'blockers') ==
+      ['incomplete', [{ 'path' => 'workflow', 'gaps' => ['live_exact_packet_apply_and_pr_unproven'] }]])
+    assert(!legacy.key?('workflow_evidence'))
+    assert(completion(report)['schema'] == 2 && JSON.generate(report['completion']) == original)
+    reject('Unsupported completion index schema') do
+      Maintenance::AssessmentCompletion.build(report, components: Maintenance::ReleaseAssessment::COMPONENTS, schema: 3)
+    end
   end
 
   test('completion reporting keeps provenance unknowns and provider gaps despite complete query subsets') do
@@ -4881,9 +4900,11 @@ module ReleaseAssessmentTest
       assert(report['completion'] == completion(report))
       assert(report['packet_sha256'] == Maintenance.digest(report.reject { |key, _| key == 'packet_sha256' }))
       text = File.read(File.join(output, 'summary.md'))
-      assert(text.include?('MNT-04') && text.include?('Live application and PR creation remain open') &&
+      assert(text.include?('MNT-04') && text.include?('https://github.com/Mekate-Studio/Mobi/pull/255') &&
+        text.include?('Each candidate still requires its own apply and PR approvals') &&
         text.include?('../../../docs/maintenance/maintenance-completion.md'))
-      sha = report['packet_sha256']; report['completion']['milestones'][3]['state'] = 'complete'
+      sha = report['packet_sha256']
+      report['completion']['milestones'][3]['workflow_evidence']['diff_sha256'] = '0' * 64
       assert(sha != Maintenance.digest(report.reject { |key, _| key == 'packet_sha256' }))
       report['state'] = 'running'; report['assessments'] = []; report['catalogs'] = {}
       runner.checkpoint(report, http)

@@ -426,7 +426,8 @@ module Maintenance
       %w[receipts requests charged_bytes failures].zip(PROVIDER_FIELDS).each do |key, field|
         calculated[field] = ledger.fetch(key)
       end
-      calculated['completion'] = AssessmentCompletion.build(calculated, components: AssessmentCompletion::COMPONENTS)
+      calculated['completion'] = AssessmentCompletion.build(calculated, components: AssessmentCompletion::COMPONENTS,
+        schema: report.dig('completion', 'schema'))
       unless report.except('packet_sha256') == calculated
         raise Failure, 'Metro ownership assessment does not match its verified native and provider evidence'
       end

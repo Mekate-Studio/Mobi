@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative 'core'
+
 module Maintenance
   # This is an evidence index, never a second assessment or approval gate.
   module AssessmentCompletion
@@ -27,6 +29,15 @@ module Maintenance
       unsupported_library_cache_layout unsupported_library_classifier_or_member unverified_maven_reference_bytes].freeze
     PROVIDER_GAPS = %w[maven_reference_budget archive_references_deferred_for_publications pagination_incomplete publication_archive_size_hint_insufficient publication_compact_checksum_response_limit publication_icu4j_jar_attempt_unconfirmed publication_maplibre_archive_attempt_unconfirmed publication_selected_input_reserve publication_swift_exporter_jar_attempt_unconfirmed publication_total_byte_budget publication_whole_file_exceeds_body_limit].freeze
     PHASES = %w[baseline candidate].freeze
+    SCHEMA = 2
+    TCA_HANDOFF = {
+      'scope' => 'historical_workflow_capability',
+      'component' => 'tca', 'baseline' => '1.26.2', 'candidate' => '1.27.1',
+      'packet_sha256' => 'ef1a36652d7c5835503e474f4217fb6130988a3a1f777630b3e7e8cc0663eb02',
+      'patch_sha256' => 'b296da2b8a65cf22a988fe00a1ebe956e6ea5b4f43c2718eb7011face01fcfa4',
+      'diff_sha256' => 'cf03a494346122defb9715b617f209f520d67f01c0e6bef384e071e9416165ce',
+      'pull_request' => 'https://github.com/Mekate-Studio/Mobi/pull/255'
+    }.freeze
     module_function
 
     def provider_gap?(gap)
@@ -44,7 +55,9 @@ module Maintenance
         'blockers' => blockers, 'code' => code, 'acceptance' => 'docs/maintenance/maintenance-completion.md#' + id.downcase }
     end
 
-    def build(report, components:)
+    def build(report, components:, schema: SCHEMA)
+      raise Failure, 'Unsupported completion index schema' unless [1, SCHEMA].any? { |supported| supported.eql?(schema) }
+
       started = report.fetch('assessments').each_with_index.select { |row, _| row['assessment_started'] }
       upstream = components.filter_map { |name| blocker('catalogs.' + name, report.fetch('catalogs')[name], 'collected') }
       provenance = []; providers = []; support = []; candidates = []
@@ -90,9 +103,10 @@ module Maintenance
         milestone('MNT-03', 'Security and provider coverage', providers, ['scripts/maintenance/lib/assessment_security.rb', 'scripts/maintenance/lib/assessment_publication_queue.rb'])
       ]
       milestones[2]['blocked_by'] = provenance.empty? ? [] : ['MNT-02']
-      handoff = milestone('MNT-04', 'Approval-to-adoption handoff',
-        [{ 'path' => 'workflow', 'gaps' => ['live_exact_packet_apply_and_pr_unproven'] }],
+      handoff_blockers = schema == 1 ? [{ 'path' => 'workflow', 'gaps' => ['live_exact_packet_apply_and_pr_unproven'] }] : []
+      handoff = milestone('MNT-04', 'Approval-to-adoption handoff', handoff_blockers,
         ['scripts/maintenance/dependencies.rb', 'scripts/maintenance/lib/assessment_adoption_apply.rb'])
+      handoff['workflow_evidence'] = TCA_HANDOFF.dup if schema == SCHEMA
       handoff['controlled_apply_scope'] = report['controlled_apply'].slice('state', 'check_scope') if report['controlled_apply']
       milestones << handoff
       report_blockers = Array(report['gaps']).dup
@@ -105,7 +119,7 @@ module Maintenance
       report_blockers << 'source_binding_missing' unless bound
       complete = milestones.all? { |row| row['state'] == 'complete' } && report_blockers.empty? &&
         support.any? && support.all? { |row| row['state'] == 'complete' } && report['state'] == 'complete'
-      { 'schema' => 1, 'state' => complete ? 'complete' : 'incomplete', 'role' => 'informational_completion_index', 'source_binding' => binding,
+      { 'schema' => schema, 'state' => complete ? 'complete' : 'incomplete', 'role' => 'informational_completion_index', 'source_binding' => binding,
         'reported_assessment_state' => report.fetch('state', 'running'),
         'reported_assessment_prerequisite_complete' => report['assessment_prerequisite_complete'] == true,
         'report_blockers' => report_blockers.uniq.sort, 'milestones' => milestones, 'supporting_stages' => support, 'candidates' => candidates,
@@ -113,8 +127,13 @@ module Maintenance
     end
 
     def summary(value)
+      handoff_status = if value['schema'] == SCHEMA
+                         "The live TCA handoff is documented in [PR #255](#{TCA_HANDOFF.fetch('pull_request')}). Each candidate still requires its own apply and PR approvals."
+                       else
+                         'The approval-to-adoption handoff has a controlled apply path. Live application and PR creation remain open.'
+                       end
       lines = ['', '## Maintenance completion', '', 'Informational index; criteria: [maintenance completion](../../../docs/maintenance/maintenance-completion.md).',
-        'The approval-to-adoption handoff has a controlled apply path. Live application and PR creation remain open.',
+        handoff_status,
         '', '| Milestone | State | Blocker groups |', '| --- | --- | --- |']
       value.fetch('milestones').each { |row| lines << '| ' + [row['id'] + ' ' + row['title'], row['state'], row['blockers'].size.to_s].join(' | ') + ' |' }
       support = value.fetch('supporting_stages')
