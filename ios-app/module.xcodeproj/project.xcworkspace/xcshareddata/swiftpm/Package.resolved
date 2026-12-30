@@ -1,5 +1,5 @@
 {
-  "originHash" : "6ec424a1d4f495a6ce22bb561783cb8111aa98d97c4ac50499bd99cc6cb7a7df",
+  "originHash" : "ea9cb81308a7f66bffd2df5e18052b1eadb0039db5f36f79fcba21e75bd73b6e",
   "pins" : [
     {
       "identity" : "combine-schedulers",
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/pointfreeco/swift-case-paths",
       "state" : {
-        "revision" : "206cbce3882b4de9aee19ce62ac5b7306cadd45b",
-        "version" : "1.7.3"
+        "revision" : "8cf1baa777366e5f4bf911a5fb653da5a7b121f2",
+        "version" : "1.11.0"
       }
     },
     {
@@ -51,8 +51,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/pointfreeco/swift-composable-architecture",
       "state" : {
-        "revision" : "377da4061db10d26337a71bb279c506bb951f50f",
-        "version" : "1.26.2"
+        "revision" : "c4dad0517b008811670a2a6a984b6334d044d070",
+        "version" : "1.27.1"
       }
     },
     {
