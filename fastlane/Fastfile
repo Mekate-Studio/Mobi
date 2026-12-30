@@ -10,6 +10,7 @@
 #     https://docs.fastlane.tools/plugins/available-plugins
 #
 
+require "bundler"
 require "shellwords"
 require "open3"
 
@@ -28,7 +29,10 @@ def kotlin_cli_bootstrap_cache_dir
 end
 
 def kotlin!(command)
-  sh("cd '#{project_root}' && KOTLIN_CLI_BOOTSTRAP_CACHE_DIR='#{kotlin_cli_bootstrap_cache_dir}' ./scripts/ci/run_kotlin_with_logs.sh #{command}")
+  # The Kotlin wrapper uses system Ruby and needs its own RubyGems environment.
+  Bundler.with_unbundled_env do
+    sh("cd '#{project_root}' && KOTLIN_CLI_BOOTSTRAP_CACHE_DIR='#{kotlin_cli_bootstrap_cache_dir}' ./scripts/ci/run_kotlin_with_logs.sh #{command}")
+  end
 end
 
 def latest_android_artifact!(pattern: "build/**/*.{apk,aab}")
