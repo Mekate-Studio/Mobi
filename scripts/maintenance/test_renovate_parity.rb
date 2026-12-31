@@ -181,6 +181,39 @@ class RenovateParityTest < Minitest::Test
     assert_includes MaintenanceQueue.opportunities(view, @inventory.fetch('baseline'), tuple: false).first.fetch('blockers').first, 'changed_source'
   end
 
+  def test_queue_routes_adopted_occurrences_without_adding_candidate_decisions
+    expected_groups = {
+      'general_maven' => %w[androidx.activity:activity-compose androidx.lifecycle:lifecycle-runtime-compose
+        com.slack.circuit:circuit-foundation com.slack.circuit:circuit-test kotlin-coroutines org.maplibre.gl:android-sdk org.robolectric:robolectric],
+      'direct_swift' => %w[point-free maplibre/maplibre-gl-native-distribution],
+      'github_actions' => %w[github-actions],
+      'bundler' => %w[ruby-gems],
+      'runtime_selectors' => %w[java-runtime ruby-runtime runner-image],
+      'container_image' => %w[container-image],
+      'renovate_tooling' => %w[maintenance-tool-pins]
+    }
+    inputs = @inventory.fetch('dependency_occurrences')
+    expected = expected_groups.transform_values do |groups|
+      inputs.filter_map do |row|
+        row.fetch('id') if groups.include?(row.fetch('group')) && row['name'] != 'pointfreeco/swift-composable-architecture'
+      end
+    end
+    queue = MaintenanceQueue.build(@source, inventory: @inventory)
+    routes = queue.fetch('review_routes')
+    assert routes.values.all? { |route| route.fetch('occurrence_ids').any? }
+    assert_equal expected, routes.transform_values { |route| route.fetch('occurrence_ids') }
+    assert_equal %w[general_maven direct_swift github_actions bundler runtime_selectors],
+      routes.select { |_, route| route.fetch('cadence') == 'monthly' }.keys
+    assert_empty queue.fetch('candidate_decisions')
+    refute queue.fetch('adoption_authorized')
+
+    report = { 'run_id' => 'offline-queue-contract', 'assessments' => [] }
+    watch_queue = MaintenanceQueue.build(@source, inventory: @inventory, report: report)
+    assert_equal queue.merge('run_id' => report.fetch('run_id')), watch_queue
+    assert_includes MaintenanceQueue.markdown(watch_queue), '### Maintainer review routes'
+    refute_includes MaintenanceQueue.markdown(watch_queue.reject { |key, _| key == 'review_routes' }), '### Maintainer review routes'
+  end
+
   def test_default_discovery_uses_the_same_declarations_and_preserves_evaluation_bindings
     discovery = Maintenance.discover(ROOT)
     assert_equal 'repository_declarations', discovery.fetch('discovery_source')

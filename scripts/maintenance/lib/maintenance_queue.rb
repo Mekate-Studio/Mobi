@@ -5,6 +5,36 @@ require_relative 'assessment_inventory'
 module Maintenance
   module MaintenanceQueue
     OPPORTUNITIES = 'maintenance-opportunities.json'
+    REVIEW_ROUTES = {
+      'general_maven' => {
+        'title' => 'General Maven', 'owner' => 'Android/KMP maintainer', 'cadence' => 'monthly',
+        'intake' => 'Review official registries and publisher notices, and act on applicable advisories. Keep coroutines grouped.'
+      },
+      'direct_swift' => {
+        'title' => 'Direct Swift packages', 'owner' => 'iOS maintainer', 'cadence' => 'monthly',
+        'intake' => 'Review Swift Dependencies and iOS MapLibre publisher notices and applicable advisories.'
+      },
+      'github_actions' => {
+        'title' => 'GitHub Actions', 'owner' => 'CI maintainer', 'cadence' => 'monthly',
+        'intake' => 'Review publisher releases, deprecations and advisories. Start with actions that have write, signing or delivery access.'
+      },
+      'bundler' => {
+        'title' => 'Fastlane and Bundler', 'owner' => 'Delivery maintainer', 'cadence' => 'monthly',
+        'intake' => 'Review official Fastlane and RubyGems notices and act on applicable advisories.'
+      },
+      'runtime_selectors' => {
+        'title' => 'Java, Ruby and runner images', 'owner' => 'CI maintainer', 'cadence' => 'monthly',
+        'intake' => 'Review support windows, runtime compatibility and planned runner migrations.'
+      },
+      'container_image' => {
+        'title' => 'Docker base image', 'owner' => 'CI maintainer', 'cadence' => 'on_consumer_change',
+        'intake' => 'Review when an active consumer is identified.'
+      },
+      'renovate_tooling' => {
+        'title' => 'Pinned Renovate tooling', 'owner' => 'Maintenance owner', 'cadence' => 'at_cutover_review',
+        'intake' => 'Keep the optional extraction tool available for cutover evidence.'
+      }
+    }.freeze
     module_function
 
     def opportunities(source, baseline, tuple:)
@@ -44,6 +74,32 @@ module Maintenance
       raise Failure, 'Invalid maintenance opportunity registry'
     end
 
+    def review_route(row)
+      case row.fetch('group')
+      when 'kotlin', 'metro', 'pointfreeco/swift-clocks', 'pointfreeco/swift-concurrency-extras' then nil
+      when 'point-free'
+        'direct_swift' if row.fetch('name') == 'pointfreeco/swift-dependencies'
+      when 'maplibre/maplibre-gl-native-distribution' then 'direct_swift'
+      when 'github-actions' then 'github_actions'
+      when 'ruby-gems' then 'bundler'
+      when 'java-runtime', 'ruby-runtime', 'runner-image' then 'runtime_selectors'
+      when 'container-image' then 'container_image'
+      when 'maintenance-tool-pins' then 'renovate_tooling'
+      else
+        'general_maven' if row['datasource'] == 'maven'
+      end
+    end
+
+    def review_routes(inputs)
+      by_route = inputs.group_by { |row| review_route(row) }
+      REVIEW_ROUTES.filter_map do |route, details|
+        rows = by_route[route]
+        next unless rows
+
+        [route, details.merge('occurrence_ids' => rows.map { |row| row.fetch('id') })]
+      end.to_h
+    end
+
     def build(source, inventory:, report: nil)
       inputs = inventory.fetch('dependency_occurrences')
       groups = inputs.group_by { |row| row.fetch('group') }.sort.to_h.transform_values do |rows|
@@ -69,6 +125,7 @@ module Maintenance
       end
       result = { 'schema' => 1, 'source_sha256' => inventory.fetch('source_sha256'), 'run_id' => report&.fetch('run_id'),
         'source_groups' => groups, 'candidate_decisions' => decisions,
+        'review_routes' => review_routes(inputs),
         'opportunities' => opportunities(source, baseline, tuple: !started.nil?),
         'adoption_authorized' => false }
       source.verify!
@@ -84,6 +141,16 @@ module Maintenance
         text << "- **#{target}** — #{row.fetch('review_state').tr('_', ' ')} (#{row.fetch('reason').tr('_', ' ')})."
       end
       text << '' unless visible.empty?
+      routes = queue.fetch('review_routes', {}).values
+      unless routes.empty?
+        text.concat(['### Maintainer review routes', ''])
+        routes.each do |route|
+          count = route.fetch('occurrence_ids').size
+          cadence = route.fetch('cadence').tr('_', ' ')
+          text << "- **#{route.fetch('title')}** (#{count}) — #{route.fetch('owner')}, #{cadence}. #{route.fetch('intake')}"
+        end
+        text << ''
+      end
       queue.fetch('opportunities').each do |item|
         text.concat(["- **#{item.fetch('title')}** — #{item.fetch('review_state').tr('_', ' ')}.",
           "  #{item.fetch('proposal')} #{item.fetch('benefit')} #{item.fetch('cost')}",

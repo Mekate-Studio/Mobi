@@ -559,6 +559,24 @@ advance a follow-up, update that record with reviewed source evidence and
 qualify the isolated change against the app. Approval applies to the exact
 qualified diff. A queue entry itself grants no approval.
 
+`review_routes` in the same queue assigns adopted declaration IDs to
+maintainer roles. The offline Markdown and the scheduled assessment summary
+show the same routes. The monthly pass covers dependencies outside the
+six-family release rotation. Review urgent applicable advisories as they
+arrive and record the disposition and next review against the queue.
+
+| Monthly route | Evidence for a change |
+| --- | --- |
+| General Maven | Keep coroutines grouped. Verify publisher metadata, selected archive checksums and paired advisory changes. Qualify affected Android and shared/iOS consumers. |
+| Direct Swift packages | Review Swift Dependencies independently of TCA and include iOS MapLibre. Resolve with Xcode, verify the manifest and lock diff, bind source and advisories, and verify any changed MapLibre binary. Qualify both app phases. |
+| GitHub Actions | Bind old and new exact revisions, inspect changed inputs and permissions, and qualify the affected workflows. Prioritize actions with write, signing or delivery access. |
+| Fastlane and Bundler | Use pinned Ruby and Bundler, verify the solver lock, changed gem archives and advisories, and exercise affected lanes without signing or publishing. |
+| Java, Ruby and runner images | Review support windows and the Toolchain, Gradle and AGP tuple. Use cold native checks and qualify affected delivery lanes without publishing. |
+
+Docker stays visible for review when an active consumer is identified. The
+pinned Renovate tool stays visible for cutover review. Each proposed update
+requires current evidence for its own packet and exact diff.
+
 `prepare-dependency-update SPEC_JSON` renders proposed edits to stdout
 without running providers or changing the checkout. Supply `schema: 1`,
 the `source_sha256` from inventory, a `manager` and `group` from its
