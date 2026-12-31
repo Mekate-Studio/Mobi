@@ -75,9 +75,10 @@ the advisory delta in one packet at 261 of 384 requests.
 The [clean-checkout discovery rehearsal](evidence/2026-12-26-renovate-independent-discovery.md)
 matched all 173 retained declarations across discovery, inventory and the queue
 with the Renovate installation and checkout config absent.
-The unified workflow refinement remains incomplete; no new-release manual
-investigation or Renovate cutover is authorized by this reference. Earlier
-entries below retain their dated scope.
+Current inventory and the five monthly routes use the repo-owned extractor.
+The [inventory guide](dependency-inventory.md#historical-renovate-comparison)
+explains how to compare retained Renovate evidence. New-release manual assessment
+still follows the [backlog rule](backlog.md).
 
 Use the [local assessment CLI](release-assessment.md#run-and-inspect) for
 inventory, qualification, resume and packet verification. The optional

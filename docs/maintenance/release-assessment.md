@@ -573,9 +573,8 @@ arrive and record the disposition and next review against the queue.
 | Fastlane and Bundler | Use pinned Ruby and Bundler, verify the solver lock, changed gem archives and advisories, and exercise affected lanes without signing or publishing. |
 | Java, Ruby and runner images | Review support windows and the Toolchain, Gradle and AGP tuple. Use cold native checks and qualify affected delivery lanes without publishing. |
 
-Docker stays visible for review when an active consumer is identified. The
-pinned Renovate tool stays visible for cutover review. Each proposed update
-requires current evidence for its own packet and exact diff.
+Docker stays visible for review when an active consumer is identified. Each
+proposed update requires current evidence for its own packet and exact diff.
 
 `prepare-dependency-update SPEC_JSON` renders proposed edits to stdout
 without running providers or changing the checkout. Supply `schema: 1`,

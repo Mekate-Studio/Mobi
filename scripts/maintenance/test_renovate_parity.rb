@@ -189,8 +189,7 @@ class RenovateParityTest < Minitest::Test
       'github_actions' => %w[github-actions],
       'bundler' => %w[ruby-gems],
       'runtime_selectors' => %w[java-runtime ruby-runtime runner-image],
-      'container_image' => %w[container-image],
-      'renovate_tooling' => %w[maintenance-tool-pins]
+      'container_image' => %w[container-image]
     }
     inputs = @inventory.fetch('dependency_occurrences')
     expected = expected_groups.transform_values do |groups|
@@ -236,10 +235,14 @@ class RenovateParityTest < Minitest::Test
     occurrence = counts.find { |row| row['manager'] == 'bundler' }
     dependency = { 'depName' => occurrence['name'], 'currentValue' => occurrence['version'], 'datasource' => occurrence['datasource'] }
     file = { 'file' => occurrence['file'], 'dependencies' => [dependency, dependency], 'lock_files' => [occurrence['lock_file']] }
+    tool_file = { 'file' => 'scripts/maintenance/tools/package.json',
+      'dependencies' => [{ 'depName' => 'renovate', 'currentValue' => '44.93.5', 'datasource' => 'npm' }],
+      'lock_files' => ['scripts/maintenance/tools/package-lock.json'] }
     config = { 'dependencyDashboard' => true }
-    baseline = { 'source' => { 'sha256' => @inventory['source_sha256'], 'files' => @source.files.dup },
+    historical_files = @source.files.merge('renovate.json' => { 'sha256' => 'a' * 64, 'executable' => false })
+    baseline = { 'source' => { 'files' => historical_files },
       'tools' => { 'identity' => 'controlled-tool' },
-      'native_extraction' => { 'managers' => { 'bundler' => [file] }, 'resolved_repository_config' => config,
+      'native_extraction' => { 'managers' => { 'bundler' => [file], 'npm' => [tool_file] }, 'resolved_repository_config' => config,
         'resolved_repository_config_sha256' => Maintenance.digest(config) } }
     seal = -> { baseline['id'] = Maintenance.digest(baseline.reject { |key, _| key == 'id' }) }
     seal.call
@@ -247,8 +250,9 @@ class RenovateParityTest < Minitest::Test
     assert_equal 'declaration_gaps', result.fetch('state')
     assert_equal({ 'legacy' => 2, 'local' => 1, 'matched' => 1 }, result.dig('manager_counts', 'bundler'))
     assert_equal 1, result.fetch('missing_local').size
-    assert_raises(Failure) { RenovateShadow.compare(@source, baseline, without_renovate: true) }
-    baseline.dig('source', 'files').delete('renovate.json')
+    assert_equal ['renovate'], result.fetch('retired_legacy').map { |row| row.fetch('name') }
+    assert_equal 'identical_active_dependency_inputs', result.fetch('source_scope')
+    historical_files['Gemfile'] = { 'sha256' => 'b' * 64, 'executable' => false }
     seal.call
     assert_raises(Failure) { RenovateShadow.compare(@source, baseline) }
   end

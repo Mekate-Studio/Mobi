@@ -177,22 +177,13 @@ The current tool split is:
 
 ## Dependency Maintenance
 
-The repo-owned assessment CLI is the adoption review path. Renovate proposals
-are excluded from that path. The current Renovate configuration covers GitHub
-Actions, Bundler, and Maven coordinates in Kotlin Toolchain module files.
-See the [pinned extraction baseline](docs/maintenance/evidence/2026-12-25-kotlin-250-decision-reference/renovate-baseline.md).
-Native iOS dependencies
-such as TCA, Point-Free Dependencies, and MapLibre are declared in
-[`ios-app/Dependencies/Package.swift`](ios-app/Dependencies/Package.swift), so
-Renovate can manage them through its native Swift Package Manager support.
-Metro runtime/compiler and Kotlin coroutines updates are grouped across Kotlin
-Toolchain modules. The checked-in Renovate ceilings remain Metro <=1.4.5 and
-Kotlin <=2.4.20. These limits on automated update proposals are separate from
-the explicitly selected development tuple above: Kotlin 2.5.0, its matching
-exporter and Metro 1.5.0. The app explicitly selects its Kotlin version instead
-of inheriting the build tool's default. Compose 1.12.1 remains selected. The
-[stable adoption](https://github.com/Mekate-Studio/Mobi/pull/254)
-records that selection without widening Renovate's limits or global age policy.
+The repo-owned assessment CLI and its maintenance queue are the adoption
+review path. The weekly watch covers six dependency families. The same queue
+shows monthly maintainer review routes for general Maven, direct Swift
+packages, GitHub Actions, Bundler and runtime selectors. Metro runtime and
+compiler declarations stay grouped, as do Kotlin coroutines.
+The [historical Renovate baseline](docs/maintenance/evidence/2026-12-25-kotlin-250-decision-reference/renovate-baseline.md)
+records the earlier extraction and rules.
 
 The scheduled [compatibility watch](docs/maintenance/compatibility-watch.md)
 measures the direct mobile baseline and reports bounded release discovery,
@@ -202,11 +193,11 @@ bootstrap; the hand-maintained iOS bridge is retired. Historical bridge receipts
 and contract fixtures retain their original scope. See the
 [removal and recovery record](docs/maintenance/bridge-removal.md).
 
-Install the pinned discovery tools once, then record a local inventory:
+After the standard quality-tool setup, record a local inventory or open the queue.
 
 ```bash
-./scripts/maintenance/install_tools.sh
 just deps > /tmp/mobi-inventory.json
+./scripts/dev/dependency_updates.sh assess-releases --queue-only --markdown
 ```
 
 To inspect the reviewed compatibility tuple and rehearse its direct path:
@@ -221,10 +212,9 @@ The [compatibility runner guide](docs/maintenance/compatibility-runner.md) separ
 compile/link, full mobile and direct-path evidence, with review and cleanup steps.
 The scheduled caller uses the current direct baseline; historical watch scope is separate.
 
-The `just deps` command uses verified Node/Renovate pins for isolated native
-extraction. It records declarations, locked packages and missing resolved graphs;
-it does not fetch update catalogs or claim a clean vulnerability scan. Missing
-tools fail with explicit setup guidance. The [inventory guide](docs/maintenance/dependency-inventory.md)
+The `just deps` command uses the pinned Ruby runtime to record declarations,
+locked packages and missing resolved graphs offline. The
+[inventory guide](docs/maintenance/dependency-inventory.md)
 covers source-bound release/advisory evidence, failure states and recovery.
 The inventory also includes the configured minimum-OS assessment. Use
 `./scripts/dev/dependency_updates.sh assess-support` for the lightweight check.

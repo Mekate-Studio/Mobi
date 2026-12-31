@@ -29,10 +29,6 @@ module Maintenance
       'container_image' => {
         'title' => 'Docker base image', 'owner' => 'CI maintainer', 'cadence' => 'on_consumer_change',
         'intake' => 'Review when an active consumer is identified.'
-      },
-      'renovate_tooling' => {
-        'title' => 'Pinned Renovate tooling', 'owner' => 'Maintenance owner', 'cadence' => 'at_cutover_review',
-        'intake' => 'Keep the optional extraction tool available for cutover evidence.'
       }
     }.freeze
     module_function
@@ -84,7 +80,6 @@ module Maintenance
       when 'ruby-gems' then 'bundler'
       when 'java-runtime', 'ruby-runtime', 'runner-image' then 'runtime_selectors'
       when 'container-image' then 'container_image'
-      when 'maintenance-tool-pins' then 'renovate_tooling'
       else
         'general_maven' if row['datasource'] == 'maven'
       end
