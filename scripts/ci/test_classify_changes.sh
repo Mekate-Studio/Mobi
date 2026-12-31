@@ -66,6 +66,14 @@ for flag in docs_only shared_tests android_tests ios_tests android_build ios_bui
   assert_output hosted_assessment "${flag}" false
 done
 
+run_fixture hosted_maintenance_queue --assessment-routing scripts/maintenance/lib/maintenance_queue.rb \
+  scripts/maintenance/test_renovate_parity.rb docs/maintenance/release-assessment.md
+assert_output hosted_maintenance_queue assessment_only true
+assert_output hosted_maintenance_queue assessment_contracts true
+for flag in shared_tests android_tests ios_tests android_build ios_build full_validation; do
+  assert_output hosted_maintenance_queue "${flag}" false
+done
+
 run_fixture hosted_mixed --assessment-routing ios-app/src/Features/Home/HomeFeature.swift "${provenance_file}"
 assert_output hosted_mixed assessment_only false
 assert_output hosted_mixed assessment_contracts true
