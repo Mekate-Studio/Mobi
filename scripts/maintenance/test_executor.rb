@@ -372,7 +372,12 @@ module ExecutorTest
       deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + http.remaining_seconds
       worker = Maintenance::Executor.new(source: source, adapter: adapter, store: store, policy: policy)
       worker.define_singleton_method(:run_check) do |phase, check, workspace|
-        check = check.merge('timeout_seconds' => 0.001) if phase == 'candidate'
+        if phase == 'candidate'
+          # Only the first candidate attempt waits for a signal the fixture never receives.
+          argv = check.fetch('argv').dup
+          argv[-1] = 'barrier'
+          check = check.merge('argv' => argv, 'timeout_seconds' => 1)
+        end
         super(phase, check, workspace)
       end
       first = Maintenance::AssessmentNativeCheckpoint.new(checkpoint_file, run_id: 'controlled-run', checkpoint_baseline: true)
