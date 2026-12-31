@@ -26,7 +26,8 @@ module AndroidAabTest
       end
       # The packaging contracts stub the Toolchain launch boundary.
       File.write(File.join(project, 'scripts/ci/delegated_kotlin.rb'), <<~RUBY)
-        exec './kotlin', *ARGV
+        require #{File.join(ROOT, 'scripts/ci/delegated_kotlin.rb').inspect}
+        exec './kotlin', *ARGV if $PROGRAM_NAME == __FILE__
       RUBY
       File.write(File.join(project, 'kotlin'), <<~'SH')
         #!/usr/bin/env bash

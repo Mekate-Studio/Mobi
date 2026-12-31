@@ -18,10 +18,11 @@ export KOTLIN_CLI_TMP_DIR="${KOTLIN_CLI_TMP_DIR:-${project_root}/build/tmp/kotli
 export KOTLIN_CLI_JAVA_OPTIONS="${KOTLIN_CLI_JAVA_OPTIONS:+${KOTLIN_CLI_JAVA_OPTIONS} }-Duser.home=${KOTLIN_CLI_USER_HOME} -Djava.io.tmpdir=${KOTLIN_CLI_TMP_DIR}"
 export KOTLIN_CLI_NO_WELCOME_BANNER="${KOTLIN_CLI_NO_WELCOME_BANNER:-1}"
 
+kotlin_cache_root="$(/usr/bin/ruby -r "${project_root}/scripts/ci/delegated_kotlin.rb" -e 'puts DelegatedKotlin.cache_path')"
 mkdir -p \
   "${log_dir}" \
   "${KOTLIN_CLI_BOOTSTRAP_CACHE_DIR}" \
-  "${KOTLIN_CLI_USER_HOME}/Library/Caches/JetBrains/Kotlin/telemetry" \
+  "${kotlin_cache_root:?}/telemetry" \
   "${KOTLIN_CLI_TMP_DIR}"
 
 extract_missing_dependency_path_from_file() {
@@ -88,7 +89,9 @@ file_modified_after_start() {
   local file_path="${1:?file path required}"
   local modified_at=""
 
-  modified_at="$(stat -f %m "${file_path}" 2>/dev/null || stat -c %Y "${file_path}" 2>/dev/null || printf '0')"
+  if ! modified_at="$(stat -c %Y "${file_path}" 2>/dev/null)"; then
+    modified_at="$(stat -f %m "${file_path}" 2>/dev/null)" || return 1
+  fi
   [[ "${modified_at}" -ge "${started_at}" ]]
 }
 
@@ -158,7 +161,7 @@ checksum_base_relative_path() {
 cache_path_for_maven_relative_path() {
   local maven_relative_path="${1:?Maven relative path required}"
 
-  printf '%s\n' "${KOTLIN_CLI_USER_HOME:?}/Library/Caches/JetBrains/Kotlin/.m2.cache/${maven_relative_path}"
+  printf '%s\n' "${kotlin_cache_root}/.m2.cache/${maven_relative_path}"
 }
 
 materialize_rate_limited_url() {
