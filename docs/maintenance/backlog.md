@@ -24,24 +24,42 @@ source-bound blockers and supporting stage states. This supplements the dated
 history below; completed implementation slices do not establish complete workflow
 coverage or a meaningful completion percentage.
 
-1. MNT-01: complete official catalog/publication and interval identity coverage.
+1. [MNT-01](maintenance-completion.md#mnt-01) remains open for official release,
+   publication and source binding across eligible upgrade intervals.
    The [Kotlin dev compiler artifact check](evidence/2026-12-11-kotlin-dev-compiler-artifact.md)
-   matches and replays all three JARs for one sampled checkout. The focused
-   Kotlin run completed publication and source checks for the selected update.
+   matches and replays all three JARs for one sampled checkout. The
+   [focused Kotlin run](evidence/2026-12-12-kotlin-published-release-scope.md)
+   completed publication and source checks for the selected update.
    The [adopted Toolchain 0.14.1 replay](evidence/2026-12-26-toolchain-0141-publication-binding.md)
    verifies publication and archive binding for that retained case. The
    [controlled Toolchain rehearsal](evidence/2026-12-27-toolchain-catalog-interval.md)
    verifies stable and prerelease interval binding, Maven-only refusal and
    resume. The [live historical replay](evidence/2026-12-27-toolchain-historical-interval.md)
    binds the three exact pinned publications and their source intervals.
-   Fresh catalog-wide Toolchain coverage remains open. See the [published release scope
-   evidence](evidence/2026-12-12-kotlin-published-release-scope.md).
-2. MNT-02/03: complete selected-input/byte provenance and paired security/provider
-   coverage through cohesive, bounded implementation increments.
-3. MNT-04: [TCA PR #255](https://github.com/Mekate-Studio/Mobi/pull/255) exercised
-   exact-packet approval and live application. Record that scoped handoff in
-   the completion index and retain separate approvals for future candidates.
-4. Continue remaining app-maintenance items 3–8 below using that operational
+   The [six-catalog replay](evidence/2026-12-28-official-six-catalog-rotation.md)
+   verified the pins adopted at the time. Toolchain's five early notes gaps
+   stay visible and block only intervals that cross them. Maven-only builds such as
+   `0.14.0-dev-4632` remain visible and ineligible. Metro's exact publisher
+   compatibility claim for 1.5.0 with final Kotlin 2.5.0 and its
+   commit-to-binary attestation remain open.
+2. [MNT-02](maintenance-completion.md#mnt-02) remains open for broader selected
+   graph and byte provenance, including implicit classpath inputs and embedded,
+   native, SDK and local inputs where existing ownership proofs do not cover
+   the captured graph. The selected-archive, classpath and embedded-content
+   proofs in the Metro replay cover that exact build pair.
+3. [MNT-03](maintenance-completion.md#mnt-03) remains open for broader paired
+   advisory coverage. The Metro replay reproduced the finding delta from
+   verified owners for both phases. Each packet still needs fresh provider
+   evidence and a complete delta for its selected inputs within its run
+   budget. Keep inherited findings visible and block new or increased exposure
+   pending the maintainer's decision.
+4. [MNT-04](maintenance-completion.md#mnt-04) now records the scoped live
+   exact-packet approval and apply for TCA 1.26.2 → 1.27.1. The reporting fix
+   preserves verification of historical packets using their recorded index
+   versions. Future approvals still bind to their own packets and diffs.
+   [TCA adoption PR #255](https://github.com/Mekate-Studio/Mobi/pull/255),
+   [reporting fix PR #258](https://github.com/Mekate-Studio/Mobi/pull/258).
+5. Continue remaining app-maintenance items 3–8 below using that operational
    workflow where release assessment is needed. Keep device/delivery acceptance
    and human decisions separate.
 
@@ -49,6 +67,25 @@ Keep small reviewable implementation PRs, but complete each candidate assessment
 locally before requesting approval; do not publish investigation PRs. Merge
 remains the maintainer's decision. No manual release assessment is authorized
 while the existing automation prerequisite remains incomplete.
+
+## Renovate cutover and queue delivery
+
+Hosted Renovate is disabled for Mobi. The repository cleanup removed its
+configuration and tool pins. After the required gate passed on `main` following
+PR #262, the legacy Renovate PRs were closed as superseded.
+[Cleanup PR #260](https://github.com/Mekate-Studio/Mobi/pull/260),
+[post-merge gate](https://github.com/Mekate-Studio/Mobi/actions/runs/53033567978/job/164225420126),
+[PR #31](https://github.com/Mekate-Studio/Mobi/pull/31),
+[PR #32](https://github.com/Mekate-Studio/Mobi/pull/32),
+[PR #33](https://github.com/Mekate-Studio/Mobi/pull/33).
+
+The verified offline queue on `main` covers 175 active declarations in 19
+groups and includes all five monthly review routes. Use it as the temporary
+fallback while hosted delivery is pending. For the January 4, 2027 scheduled
+watch, verify that the hosted queue matches the sealed report for the exact run
+commit and that the queue and published summary include all five routes.
+[Monthly routes PR #259](https://github.com/Mekate-Studio/Mobi/pull/259),
+[Dependency Compatibility workflow](https://github.com/Mekate-Studio/Mobi/actions/workflows/dependency-compatibility.yml).
 
 ## Deferred CI optimization for assessment tooling
 
@@ -299,9 +336,8 @@ Full paired native adoption qualification stays local.
    in small actual-code slices, with important design choices reviewed.
 7. Keep physical-device/exact-OS-floor, recreation/process restoration and
    credentialed-delivery acceptance separate from development CI evidence.
-8. Decide disposition of superseded pilot drafts #37/#38. Renovate PRs
-   #31/#32/#33 sit outside the repo-owned assessment and adoption workflow.
-   The automated-assessment prerequisite still applies to their dependencies.
+8. Decide disposition of superseded pilot drafts #37/#38. The
+   automated-assessment prerequisite still applies to their dependencies.
 
 Dependency adoption, age/risk exceptions, merges, signing/delivery and workaround
 retirement remain explicit human decisions. This backlog authorizes none of them.
