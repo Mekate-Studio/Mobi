@@ -9,7 +9,6 @@ module Maintenance
   class DependencySources
     SWIFT_LOCK = 'ios-app/module.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved'
     MAVEN_REGISTRIES = %w[https://dl.google.com/android/maven2/ https://repo.maven.apache.org/maven2 https://plugins.gradle.org/m2/].freeze
-    PINNED_TOOL_MANIFEST = 'scripts/maintenance/tools/package.json'
     IGNORED_SEGMENTS = %w[node_modules bower_components vendor examples __tests__ test tests __fixtures__].freeze
     POINT_FREE = %w[pointfreeco/swift-composable-architecture pointfreeco/swift-dependencies].freeze
     SWIFT_PACKAGE = %r{\.package\(\s*url:\s*"https://github\.com/([\w.-]+/[\w.-]+?)",\s*exact:\s*"([\w.+-]+)"\s*,?\s*\)}.freeze
@@ -197,7 +196,7 @@ module Maintenance
             entry.values_at('source', 'location') == [lock, "node_modules/#{name}"]
           end
           gap(path, 'npm_lock_unbound:' + name) unless pin
-          row('npm', path, "#{type}.#{name}", name, version, 'npm', group: path == PINNED_TOOL_MANIFEST ? 'maintenance-tool-pins' : "npm:#{path}",
+          row('npm', path, "#{type}.#{name}", name, version, 'npm', group: "npm:#{path}",
             registry: 'https://registry.npmjs.org', lock_file: pin ? lock : nil, locked_version: pin&.fetch('version'))
         end
       end

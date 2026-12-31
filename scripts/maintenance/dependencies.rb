@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require_relative 'lib/tools'
+require_relative 'lib/core'
 require_relative 'lib/policy'
 require_relative 'adapters/elixir'
 
@@ -41,19 +41,11 @@ module Maintenance
   end
   private_class_method :local_discovery
 
-  def self.discover(root, tools: nil)
-    tools&.verify!
+  def self.discover(root)
     source = Source.new(root)
-    native = NativeExtraction.run(source, tools) if tools
     declarations = {}
     if source.files.key?('project.yaml') && source.files.key?('kotlin')
-      if tools
-        require_relative 'adapters/kotlin'
-        config = JSON.parse(File.read(File.join(root, 'renovate.json')))
-        adapter = Kotlin.new(root, source.files, native, config).inventory
-      else
-        adapter, declarations = local_discovery(source)
-      end
+      adapter, declarations = local_discovery(source)
     else
       adapter = { 'adapter' => 'kotlin', 'state' => 'not_applicable', 'components' => [], 'coverage' => [], 'resolved_inputs' => [] }
     end
@@ -69,9 +61,9 @@ module Maintenance
               end
     source.verify!
     result = { 'schema' => 1, 'created_at' => Time.now.utc.iso8601, 'state' => 'inventory_recorded',
-               'source' => source.public_identity, 'tools' => tools && { 'identity' => tools.identity, 'pins' => tools.pins },
+               'source' => source.public_identity, 'tools' => nil,
                'policy' => policy, 'policy_sha256' => Maintenance.digest(policy),
-               'native_extraction' => native, 'adapters' => { 'kotlin' => adapter.reject { |key, _| %w[components coverage resolved_inputs].include?(key) }, 'elixir' => backend },
+               'native_extraction' => nil, 'adapters' => { 'kotlin' => adapter.reject { |key, _| %w[components coverage resolved_inputs].include?(key) }, 'elixir' => backend },
                'components' => adapter['components'], 'coverage' => adapter['coverage'], 'resolved_inputs' => adapter['resolved_inputs'],
                'release_discovery' => 'not_requested', 'support_assessment' => support,
                'architecture_assessment' => { 'state' => 'manual_review_required', 'automatic_migration' => false },
@@ -87,26 +79,16 @@ if $PROGRAM_NAME == __FILE__
     trap('TERM') { raise Interrupt }
     command = ARGV.shift || 'discover'
     case command
-    when 'install'
-      raise Maintenance::Failure, 'Usage: install [--repair]' unless ARGV.empty? || ARGV == ['--repair']
-      puts JSON.pretty_generate('state' => 'installed', 'identity' => Maintenance::Tools.new(root).install!(repair: ARGV == ['--repair']))
-    when 'verify'
-      raise Maintenance::Failure, 'Usage: verify' unless ARGV.empty?
-      puts JSON.pretty_generate('state' => 'verified', 'identity' => Maintenance::Tools.new(root).verify!)
     when 'discover'
-      raise Maintenance::Failure, 'Usage: discover [--with-renovate] (redirect JSON outside source inputs)' unless ARGV.empty? || ARGV == ['--with-renovate']
-      tools = Maintenance::Tools.new(root) unless ARGV.empty?
-      puts JSON.pretty_generate(Maintenance.discover(root, tools: tools))
+      raise Maintenance::Failure, 'Usage: discover (redirect JSON outside source inputs)' unless ARGV.empty?
+      puts JSON.pretty_generate(Maintenance.discover(root))
     when 'shadow-renovate'
       require_relative 'lib/renovate_shadow'
-      evaluate = ARGV.first == '--evaluate-rules'
-      without_renovate = ARGV.first == '--without-renovate'
-      ARGV.shift if evaluate || without_renovate
-      raise Maintenance::Failure, 'Usage: shadow-renovate [--evaluate-rules | --without-renovate] BASELINE_JSON' unless ARGV.size == 1
+      ARGV.shift if ARGV.first == '--without-renovate'
+      raise Maintenance::Failure, 'Usage: shadow-renovate BASELINE_JSON' unless ARGV.size == 1
       baseline = JSON.parse(File.read(ARGV.first))
       source = Maintenance::Source.new(root)
-      rules = Maintenance::RenovateShadow.evaluate_rules(root, ARGV.first) if evaluate
-      result = Maintenance::RenovateShadow.compare(source, baseline, rules: rules, without_renovate: without_renovate)
+      result = Maintenance::RenovateShadow.compare(source, baseline)
       puts JSON.pretty_generate(result)
       exit(result['state'] == 'declaration_parity_observed' ? 0 : 2)
     when 'prepare-dependency-update'
@@ -443,7 +425,7 @@ if $PROGRAM_NAME == __FILE__
       puts JSON.pretty_generate(result)
       exit(result['state'] == 'checks_passed' ? 0 : 2)
     else
-      raise Maintenance::Failure, 'Usage: dependency_updates.sh [discover [--with-renovate]|shadow-renovate [--evaluate-rules | --without-renovate] BASELINE_JSON|prepare-dependency-update SPEC_JSON|assess-support|assess-compatibility|assess-interop-workarounds|assess-releases|release-assessment-status RUN_ID|resume-release-assessment RUN_ID|replay-toolchain-publication REPORT_JSON PINNED_RELEASE_JSON ARCHIVE_TGZ|replay-release-assessment [--source-impact] REPORT_JSON|replay-release-assessment --selected-classpaths REPORT_JSON COMPILER_RANGE_RESULT_JSON|replay-release-assessment --advisories REPORT_JSON COMPILER_RANGE_RESULT_JSON TOOLCHAIN_ATTRIBUTION_JSON|resume-release-publications QUEUE_JSON|verify-release-assessment REPORT_JSON|check-adopted-swift-providers SWIFT_RESOLVER_INPUT_JSON|check-adopted-swift-providers --verify PACKET_JSON|preview-release-adoption [--rehearsal or --retained-clocks or --apply-rehearsal] REPORT_JSON [DECISION_JSON]|apply-release-adoption --check-live REPORT_JSON [PREVIEW_DECISION_JSON]|apply-release-adoption (--live or --rehearse-live) REPORT_JSON PREVIEW_DECISION_JSON APPLY_APPROVAL_JSON|apply-release-adoption --rehearsal [--retained-clocks] REPORT_JSON APPLY_APPROVAL_JSON|rehearse-adoption-apply [--retained-clocks] REPORT_JSON DECISION_JSON|rehearse-adoption-rollback [--retained-clocks] [--interrupt-after-write] REPORT_JSON DECISION_JSON|recover-adoption-rollback [--retained-clocks or --apply-rehearsal] RUN_ID|recover-adoption-rollback --live RUN_ID [REPORT_JSON]|verify-kotlin-dev-artifacts REPORT_JSON|verify-android-sdk-platform REPORT_JSON|watch-compatibility [--previous FILE] [--output DIR]|compatibility-watch-history|verify|evaluate <inventory.json> <evidence.json>|prepare-kotlin|rehearse-kotlin <version> <inputs|mobile> [current|apple-silicon]|rehearse-support <inputs|mobile>|rehearse-compatibility <bridge-compile|bridge-mobile|bridge-review|direct-facade|direct-roundtrip|direct-resolution|direct-build-inputs|direct-mobile|direct-ios-release|direct-ios-archive>|rehearse-upstream [--experimental] [--compile-sdk 37] [--profile build-inputs|mobile|android-packaging|ios-release|ios-archive]|compatibility-report RUN_ID|rehearse-plugin-attribution BUILD_RUN_ID|plugin-report RUN_ID|review-advisories RUN_ID|review-toolchain-risk|attribute-bundled RUN_ID|bundled-report RUN_ID|review-bundled-advisories RUN_ID|rehearse-fixture <kotlin|elixir> [case]|recover RUN_ID [--stop|--hold|--release-hold]|cleanup RUN_ID [--apply] [--discard]] (execution commands accept trailing --store NAME)'
+      raise Maintenance::Failure, 'Usage: dependency_updates.sh [discover|shadow-renovate BASELINE_JSON|prepare-dependency-update SPEC_JSON|assess-support|assess-compatibility|assess-interop-workarounds|assess-releases|release-assessment-status RUN_ID|resume-release-assessment RUN_ID|replay-toolchain-publication REPORT_JSON PINNED_RELEASE_JSON ARCHIVE_TGZ|replay-release-assessment [--source-impact] REPORT_JSON|replay-release-assessment --selected-classpaths REPORT_JSON COMPILER_RANGE_RESULT_JSON|replay-release-assessment --advisories REPORT_JSON COMPILER_RANGE_RESULT_JSON TOOLCHAIN_ATTRIBUTION_JSON|resume-release-publications QUEUE_JSON|verify-release-assessment REPORT_JSON|check-adopted-swift-providers SWIFT_RESOLVER_INPUT_JSON|check-adopted-swift-providers --verify PACKET_JSON|preview-release-adoption [--rehearsal or --retained-clocks or --apply-rehearsal] REPORT_JSON [DECISION_JSON]|apply-release-adoption --check-live REPORT_JSON [PREVIEW_DECISION_JSON]|apply-release-adoption (--live or --rehearse-live) REPORT_JSON PREVIEW_DECISION_JSON APPLY_APPROVAL_JSON|apply-release-adoption --rehearsal [--retained-clocks] REPORT_JSON APPLY_APPROVAL_JSON|rehearse-adoption-apply [--retained-clocks] REPORT_JSON DECISION_JSON|rehearse-adoption-rollback [--retained-clocks] [--interrupt-after-write] REPORT_JSON DECISION_JSON|recover-adoption-rollback [--retained-clocks or --apply-rehearsal] RUN_ID|recover-adoption-rollback --live RUN_ID [REPORT_JSON]|verify-kotlin-dev-artifacts REPORT_JSON|verify-android-sdk-platform REPORT_JSON|watch-compatibility [--previous FILE] [--output DIR]|compatibility-watch-history|verify|evaluate <inventory.json> <evidence.json>|prepare-kotlin|rehearse-kotlin <version> <inputs|mobile> [current|apple-silicon]|rehearse-support <inputs|mobile>|rehearse-compatibility <bridge-compile|bridge-mobile|bridge-review|direct-facade|direct-roundtrip|direct-resolution|direct-build-inputs|direct-mobile|direct-ios-release|direct-ios-archive>|rehearse-upstream [--experimental] [--compile-sdk 37] [--profile build-inputs|mobile|android-packaging|ios-release|ios-archive]|compatibility-report RUN_ID|rehearse-plugin-attribution BUILD_RUN_ID|plugin-report RUN_ID|review-advisories RUN_ID|review-toolchain-risk|attribute-bundled RUN_ID|bundled-report RUN_ID|review-bundled-advisories RUN_ID|rehearse-fixture <kotlin|elixir> [case]|recover RUN_ID [--stop|--hold|--release-hold]|cleanup RUN_ID [--apply] [--discard]] (execution commands accept trailing --store NAME)'
     end
   rescue StandardError, Interrupt => error
     warn JSON.generate('schema' => 1, 'state' => 'failed', 'message' => error.message)

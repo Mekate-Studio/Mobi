@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'dependencies'
-require_relative 'adapters/kotlin'
+require_relative 'lib/assessment_inventory'
 
 module InventoryTest
   ROOT = File.expand_path('../..', __dir__)
@@ -46,53 +46,6 @@ module InventoryTest
     Maintenance::Policy.new(policy, now: NOW).evaluate(inventory, evidence)
   end
 
-  def self.current_native(source)
-    native = Maintenance::NativeExtraction.parse(File.join(ROOT, 'scripts/maintenance/fixtures/renovate-44.93.5.jsonl'))
-    native['managers'].each_value { |entries| entries.select! { |entry| source.files.key?(entry['file']) } }
-    native
-  end
-
-  test('Renovate updates the scoped exporter runtime version without consuming YAML scope syntax') do
-    config = JSON.parse(File.read(File.join(ROOT, 'renovate.json')))
-    manager = config.fetch('customManagers').find { |m| m['description'].include?('Maven coordinates declared in Kotlin Toolchain module') }
-    pattern = Regexp.new(manager.fetch('matchStrings').first)
-    # Keep scoped-dependency parsing covered independently of current app declarations.
-    text = "dependencies:\n  - com.intellij.platform:kotlinx-coroutines-core-jvm:1.8.0-intellij-13: runtime-only\n"
-    match = nil
-    text.to_enum(:scan, pattern).each do
-      candidate = Regexp.last_match
-      match = candidate if candidate['packageName'] == 'com.intellij.platform:kotlinx-coroutines-core-jvm'
-    end
-    assert(match && match['currentValue'] == '1.8.0-intellij-13')
-    updated = text.dup
-    updated[match.begin('currentValue')...match.end('currentValue')] = '1.8.0-intellij-14'
-    dependency = YAML.safe_load(updated).fetch('dependencies').first
-    assert(dependency == { 'com.intellij.platform:kotlinx-coroutines-core-jvm:1.8.0-intellij-14' => 'runtime-only' })
-  end
-
-  test('real Renovate fixture retains all expected native manager groups and compiler plugins') do
-    native = Maintenance::NativeExtraction.parse(File.join(ROOT, 'scripts/maintenance/fixtures/renovate-44.93.5.jsonl'))
-    assert(native['managers'].keys.sort == %w[bundler dockerfile github-actions gradle gradle-wrapper regex ruby-version swift].sort)
-    catalog = native['managers']['gradle'].find { |f| f['file'] == 'gradle/libs.versions.toml' }
-    assert(catalog['dependencies'].size == 8)
-    assert(catalog['dependencies'].any? { |d| d['depName'].include?('skie') })
-    assert(native['managers']['regex'].any? { |f| f['dependencies'].any? { |d| d['depName'] == 'dev.zacsweers.metro:compiler' } })
-    assert(native['managers']['swift'].first['dependencies'].size == 3)
-  end
-  test('missing completion, malformed records and native errors cannot look like empty success') do
-    fixture do |root|
-      input = File.read(File.join(ROOT, 'scripts/maintenance/fixtures/renovate-44.93.5.jsonl'))
-      path = File.join(root, 'log')
-      File.write(path, input.lines.reject { |line| line.include?('Repository finished') }.join)
-      reject(/Incomplete/) { Maintenance::NativeExtraction.parse(path) }
-      File.write(path, input + JSON.generate('level' => 50, 'msg' => 'failure') + "\n")
-      reject(/reported an error/) { Maintenance::NativeExtraction.parse(path) }
-      File.write(path, input + '{truncated')
-      reject(/Malformed or truncated/) { Maintenance::NativeExtraction.parse(path) }
-      File.write(path, '{"level":30,"msg":"Repository finished"}')
-      reject(/Incomplete/) { Maintenance::NativeExtraction.parse(path) }
-    end
-  end
   test('source guard detects same-stat changes, new files and copied mode drift') do
     fixture do |root|
       source = Maintenance::Source.new(root)
@@ -151,38 +104,12 @@ module InventoryTest
       end
     end
   end
-  test('missing tool receipt never falls back to ambient binaries') do
-    fixture do |root|
-      FileUtils.mkdir_p(File.join(root, 'scripts/maintenance/tools'))
-      %w[maintenance-tools.json scripts/maintenance/tools/package.json scripts/maintenance/tools/package-lock.json].each { |p| FileUtils.cp(File.join(ROOT, p), File.join(root, p)) }
-      tools = Maintenance::Tools.new(root)
-      reject(/tools missing/) { tools.verify! }
-      FileUtils.mkdir_p(tools.slot)
-      File.write(File.join(tools.slot, 'receipt.json'), JSON.generate('identity' => tools.identity, 'files' => {}))
-      reject(/tools changed/) { tools.verify! }
-      File.write(File.join(tools.slot, 'unexpected'), 'corrupt')
-      reject(/tools changed/) { tools.verify! }
-      reject(/unowned/) { tools.install!(repair: true) }
-    end
-  end
-  test('tool lock drift is rejected before install') do
-    fixture do |root|
-      FileUtils.mkdir_p(File.join(root, 'scripts/maintenance/tools'))
-      %w[maintenance-tools.json scripts/maintenance/tools/package.json scripts/maintenance/tools/package-lock.json].each { |p| FileUtils.cp(File.join(ROOT, p), File.join(root, p)) }
-      File.open(File.join(root, 'scripts/maintenance/tools/package-lock.json'), 'a') { |f| f.write(' ') }
-      reject(/identity changed/) { Maintenance::Tools.new(root) }
-    end
-  end
-  test('Kotlin supplementation covers all nine modules, scoped build tools, plugins and explicit resolution gaps') do
+  test('repository inventory covers modules, scoped build tools, plugins and explicit resolution gaps') do
     source = Maintenance::Source.new(ROOT)
-    native = current_native(source)
-    config = JSON.parse(File.read(File.join(ROOT, 'renovate.json')))
-    # Deliberate fixture ceiling, independent of the repository's adopted policy.
-    config.fetch('packageRules').each { |r| r['allowedVersions'] = '<1.2.0' if r['allowedVersions'] && r.fetch('matchPackageNames', []).include?('/^dev\\.zacsweers\\.metro:/') }
-    result = Maintenance::Kotlin.new(ROOT, source.files, native, config).inventory
+    result = Maintenance::AssessmentInventory.capture(source)
     assert(result['modules'].size == 9)
     assert(result['components'].any? { |c| c['name'] == 'org.jetbrains.kotlin:swift-export-embeddable' && c['source'] == 'tools/swift-export/module.yaml' })
-    assert(result['resolved_inputs'].map { |r| r['id'].split(':').first }.sort == %w[npm rubygems swift])
+    assert(result['resolved_inputs'].map { |r| r['id'].split(':').first }.sort == %w[rubygems swift])
     swift = result['resolved_inputs'].find { |r| r['id'].start_with?('swift:') }
     pins = JSON.parse(File.read(File.join(ROOT, swift.fetch('id').delete_prefix('swift:')))).fetch('pins')
     expected = pins.map { |pin| [pin.fetch('identity'), pin.fetch('state')['version'], pin.fetch('state').fetch('revision'), pin.fetch('location')] }
@@ -191,18 +118,10 @@ module InventoryTest
     assert(result['components'].any? { |c| c['name'] == 'Kotlin Toolchain' && c['artifact_sha256'].size == 64 })
     # Gradle is selected by Toolchain; an obsolete repo fallback is not a declaration.
     assert(result['components'].none? { |c| c['name'] == 'delegated Android Gradle fallback' })
-    assert(config.fetch('customManagers').none? { |m| m['datasourceTemplate'] == 'gradle-version' })
-    assert(result['components'].any? { |c| c['name'] == 'dev.zacsweers.metro:compiler' && c['ceilings'] == ['<1.2.0'] })
+    assert(result['components'].any? { |c| c['name'] == 'dev.zacsweers.metro:compiler' })
     assert(result['components'].any? { |c| c['source'] == 'quality-tools.json' })
-    assert(result['coverage'].any? { |r| r['id'] == 'resolved:kotlin-toolchain-targets' && r['state'] == 'incomplete' })
+    assert(result['gaps'].include?('native_selected_graph_unavailable'))
     source.verify!
-  end
-  test('missing native manager is a named gap, not no dependencies') do
-    source = Maintenance::Source.new(ROOT)
-    native = current_native(source)
-    native['managers'].delete('swift')
-    result = Maintenance::Kotlin.new(ROOT, source.files, native, JSON.parse(File.read(File.join(ROOT, 'renovate.json')))).inventory
-    assert(result['coverage'].any? { |r| r['id'] == 'missing-manager:swift' && r['state'] == 'incomplete' })
   end
   test('backend remains dormant without loading backend tools') do
     assert(Maintenance::Elixir.inventory({})['state'] == 'not_applicable')
@@ -291,72 +210,34 @@ module InventoryTest
     reject(/unknown resolved input/) { evaluate(inventory, evidence) }
   end
 
-  test('native failures and copy mutations clean only the owned directory') do
-    fixture do |root|
-      File.write(File.join(root, 'renovate.json'), '{"extends":[]}')
-      Dir.mktmpdir('mobi-inventory-owner-test-') do |outside|
-        marker = File.join(outside, 'owned-path')
-        script = File.join(outside, 'fake.sh')
-        tools = Struct.new(:node, :renovate).new('/bin/sh', script)
-        [false, true].each do |mutate|
-          File.write(script, "pwd > '#{marker}'\n" + (mutate ? "echo changed > input.txt\n" : '') + "exit 7\n")
-          source = Maintenance::Source.new(root)
-          reject(mutate ? /Copied source changed/ : /extraction failed/) { Maintenance::NativeExtraction.run(source, tools) }
-          assert(!File.exist?(File.dirname(File.read(marker).strip)), 'owned extraction directory survived')
-          assert(File.exist?(script), 'unowned sibling was removed')
-          source.verify!
-        end
-      end
-    end
-  end
-
-  test('archive traversal is refused before writing outside its owned destination') do
-    fixture do |root|
-      FileUtils.mkdir_p(File.join(root, 'scripts/maintenance/tools'))
-      %w[maintenance-tools.json scripts/maintenance/tools/package.json scripts/maintenance/tools/package-lock.json].each { |p| FileUtils.cp(File.join(ROOT, p), File.join(root, p)) }
-      tools = Maintenance::Tools.new(root, platform: 'darwin-arm64')
-      archive = File.join(root, 'bad.tar.gz')
-      Zlib::GzipWriter.open(archive) do |gzip|
-        Gem::Package::TarWriter.new(gzip) do |tar|
-          tar.add_file_simple('node-v24.21.0-darwin-arm64/../escape', 0644, 1) { |entry| entry.write('x') }
-        end
-      end
-      destination = File.join(root, 'destination'); FileUtils.mkdir_p(destination)
-      reject(/Invalid Node archive path/) { tools.extract(archive, destination) }
-      assert(!File.exist?(File.join(root, 'escape')))
-    end
-  end
-
   test('new declared modules and plugins are discovered without a module allowlist') do
     fixture do |root|
       File.write(File.join(root, 'project.yaml'), "modules:\n  - new-feature\n")
       FileUtils.mkdir_p(File.join(root, 'new-feature'))
-      File.write(File.join(root, 'new-feature/module.yaml'), "product: lib\ndependencies:\n  - example:library:1.0.0\nsettings:\n  kotlin:\n    compilerPlugins:\n      - example:plugin:2.0.0\n")
+      File.write(File.join(root, 'new-feature/module.yaml'), <<~YAML)
+        product: lib
+        dependencies:
+          - example:library:1.0.0: runtime-only
+        settings:
+          kotlin:
+            compilerPlugins:
+              - example:plugin:2.0.0
+      YAML
       FileUtils.cp(File.join(ROOT, 'kotlin'), File.join(root, 'kotlin'))
       source = Maintenance::Source.new(root)
-      result = Maintenance::Kotlin.new(root, source.files, { 'managers' => {} }, {}).inventory
+      result = Maintenance::Kotlin.new(root, source.files).repository_inventory
       assert(result['modules'] == ['new-feature'])
       assert(%w[example:library example:plugin].all? { |name| result['components'].any? { |c| c['name'] == name } })
     end
   end
 
-  test('omitted native files and separate Xcode declarations remain visible') do
+  test('separate Xcode declarations and Bundler lock edges remain visible') do
     source = Maintenance::Source.new(ROOT)
-    native = current_native(source)
-    native['managers']['bundler'].reject! { |entry| entry['file'] == 'Gemfile' }
-    result = Maintenance::Kotlin.new(ROOT, source.files, native, {}).inventory
-    assert(result['coverage'].any? { |row| row['id'] == 'missing-native-file:Gemfile' && row['state'] == 'incomplete' })
+    result = Maintenance::Kotlin.new(ROOT, source.files).repository_inventory
     assert(result['components'].any? { |component| component['name'].include?('swift-perception') && component['source'].end_with?('project.pbxproj') })
     gems = result['resolved_inputs'].find { |input| input['id'].start_with?('rubygems:') }['packages']
     assert(gems.size == 99 && gems.find { |gem| gem['name'] == 'fastlane' }['relationship'] == 'direct')
     assert(gems.find { |gem| gem['name'] == 'xcodeproj' }['dependencies'].key?('rexml'))
-  end
-
-  test('unsupported conditional ceilings cannot silently disappear') do
-    rule = { 'allowedVersions' => '<2.0.0', 'matchPackageNames' => ['example:library'], 'matchCurrentVersion' => '1.*' }
-    [rule, { 'allowedVersions' => nil, 'matchPackageNames' => ['example:library'] }, { 'allowedVersions' => '<2.0.0', 'matchPackageNames' => ['example:library'], 'matchDatasources' => [] }].each do |invalid|
-      reject(/Unsupported conditional ceiling/) { Maintenance::Kotlin.new(ROOT, {}, { 'managers' => {} }, { 'packageRules' => [invalid] }) }
-    end
   end
 
   def self.run

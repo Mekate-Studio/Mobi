@@ -29,7 +29,7 @@ module Maintenance
     end
 
     def capture(source)
-      snapshot = Kotlin.new(source.root, source.files, {}, {}).repository_inventory
+      snapshot = Kotlin.new(source.root, source.files).repository_inventory
       components = snapshot.fetch('components')
       companions = ['Kotlin compiler', *AssessmentKotlinTuple::COMPANIONS.map { |name| "org.jetbrains.kotlin:#{name}" }]
       # Preserve the pin ordering used to bind scheduled history.

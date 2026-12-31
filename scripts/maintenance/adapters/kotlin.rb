@@ -7,17 +7,9 @@ module Maintenance
   class Kotlin
     attr_reader :components, :coverage, :resolved_inputs
 
-    def initialize(root, files, native, config)
-      @root, @files, @native, @config = root, files, native, config
+    def initialize(root, files)
+      @root, @files = root, files
       @components, @coverage, @resolved_inputs = [], [], []
-      Array(@config['packageRules']).select { |rule| rule.key?('allowedVersions') }.each do |rule|
-        supported = (rule.keys - %w[description matchDatasources matchPackageNames allowedVersions]).empty? &&
-                    rule['allowedVersions'].is_a?(String) && !rule['allowedVersions'].empty? &&
-                    rule['matchPackageNames'].is_a?(Array) && !rule['matchPackageNames'].empty? &&
-                    rule['matchPackageNames'].all? { |pattern| pattern.is_a?(String) && (pattern.start_with?('/') && pattern.end_with?('/') || !pattern.match?(/[!*?]/)) } &&
-                    (!rule.key?('matchDatasources') || rule['matchDatasources'].is_a?(Array) && !rule['matchDatasources'].empty? && rule['matchDatasources'].all? { |name| name.is_a?(String) && name.match?(/\A[a-z][a-z0-9-]*\z/) })
-        raise Failure, 'Unsupported conditional ceiling rule; review the inventory adapter' unless supported
-      end
     end
 
     def read(path)
@@ -27,15 +19,7 @@ module Maintenance
 
     def add(name, version, path, kind, **details)
       component = { 'name' => name, 'version' => version, 'source' => path, 'kind' => kind }.merge(details.transform_keys(&:to_s))
-      component['ceilings'] = Array(@config['packageRules']).map do |rule|
-        next unless rule['allowedVersions']
-        datasource = component['datasource'] || { 'Maven' => 'maven', 'npm' => 'npm', 'RubyGems' => 'rubygems' }[component['ecosystem']]
-        next if rule['matchDatasources'] && !rule['matchDatasources'].include?(datasource)
-        matches = Array(rule['matchPackageNames']).any? do |pattern|
-          pattern.start_with?('/') && pattern.end_with?('/') ? Regexp.new(pattern[1...-1]).match?(name) : pattern == name
-        end
-        rule['allowedVersions'] if matches
-      end.compact
+      component['ceilings'] = []
       component['id'] = Maintenance.digest(component)
       @components << component unless @components.any? { |c| c['id'] == component['id'] }
       component
@@ -47,47 +31,6 @@ module Maintenance
 
     def resolved(id, paths, records)
       @resolved_inputs << { 'id' => id, 'sha256' => Maintenance.digest(paths.sort.to_h { |p| [p, @files.fetch(p)] }), 'packages' => records }
-    end
-
-    def inventory
-      @native.fetch('managers').each do |manager, entries|
-        entries.each do |entry|
-          path = entry.fetch('file'); read(path)
-          entry['dependencies'].each do |dep|
-            add(dep['depName'] || dep['packageName'], dep['currentValue'] || dep['lockedVersion'], path, 'declared', manager: manager, datasource: dep['datasource'], locked_version: dep['lockedVersion'], skip_reason: dep['skipReason'], dep_type: dep['depType'])
-          end
-        end
-        row("native:#{manager}", 'complete', "#{entries.size} files extracted; declarations are not resolved graphs", required: false)
-      end
-      expected = {
-        'bundler' => /(?:^|\/)Gemfile$/,
-        'dockerfile' => /(?:^|\/)Dockerfile$/,
-        'gradle' => /(?:\.gradle(?:\.kts)?|\.versions\.toml|gradle\.properties)$/,
-        'gradle-wrapper' => /gradle-wrapper\.properties$/,
-        'swift' => /(?:^|\/)Package\.swift$/,
-        'npm' => /(?:^|\/)package\.json$/,
-        'ruby-version' => /(?:^|\/)\.ruby-version$/,
-        'github-actions' => %r{\A\.github/workflows/.*\.ya?ml$}
-      }
-      expected.each do |manager, pattern|
-        paths = @files.keys.grep(pattern)
-        next if paths.empty?
-        entries = @native['managers'].fetch(manager, [])
-        row("missing-manager:#{manager}", 'incomplete', 'Expected manager produced no extraction') if entries.empty?
-        (paths - entries.map { |entry| entry['file'] }).each do |path|
-          row("missing-native-file:#{path}", 'incomplete', "#{manager} did not report this manifest; empty declarations require explicit review")
-        end
-      end
-      resolved_config = @native['resolved_repository_config']
-      preset_ceilings = resolved_config && Array(resolved_config['packageRules']).select { |rule| rule.key?('allowedVersions') } - Array(@config['packageRules'])
-      if !preset_ceilings || !preset_ceilings.empty?
-        row('policy:resolved-preset-rules', 'incomplete', 'Bundled preset constraints are captured but not evaluated by the limited local policy; native candidate-policy integration remains required')
-      end
-      repository_inventory
-      row('resolved:kotlin-toolchain-targets', 'incomplete', 'Effective Android/Native/Compose/stdlib/plugin variants, edges and artifacts require versioned Toolchain introspection; declarations are insufficient')
-      row('resolved:gradle-bridge-targets', 'incomplete', 'Bridge compiler/plugin/native resolved variants and artifact digests have not been captured') if @files.key?('gradle/libs.versions.toml')
-      row('advisories:all-resolved-inputs', 'incomplete', 'No advisory lookup is performed by extraction; use fresh exact-input evidence', required: false)
-      { 'adapter' => 'kotlin', 'modules' => @module_names, 'components' => @components.sort_by { |c| [c['source'], c['name'].to_s, c['kind']] }, 'coverage' => @coverage, 'resolved_inputs' => @resolved_inputs }
     end
 
     def repository_inventory
@@ -194,9 +137,8 @@ module Maintenance
     end
 
     def tools
-      %w[quality-tools.json maintenance-tools.json].each do |path|
-        next unless @files.key?(path)
-        data = JSON.parse(read(path))
+      path = 'quality-tools.json'
+      if @files.key?(path)
         visit = lambda do |item, names|
           if item.is_a?(Hash)
             add(names.join('/'), item['version'], path, 'pinned-tool-artifact', url: item['url'], artifact_sha256: item['sha256']) if item['url'] && item['sha256']
@@ -205,8 +147,7 @@ module Maintenance
             item.each_with_index { |value, index| visit.call(value, names + [index.to_s]) }
           end
         end
-        visit.call(data, [])
-        %w[node_version npm_version renovate_version].each { |key| add(key, data[key], path, 'tool') if data[key] }
+        visit.call(JSON.parse(read(path)), [])
       end
       add('Swift language declaration', read('.swift-version').strip, '.swift-version', 'environment-constraint') if @files.key?('.swift-version')
     end

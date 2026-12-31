@@ -5,6 +5,7 @@ require 'rbconfig'
 root = File.expand_path('../..', __dir__)
 %w[
   scripts/ci/test_pr_gate.rb
+  scripts/maintenance/test_inventory.rb
   scripts/maintenance/test_release_assessment.rb
   scripts/maintenance/test_assessment_followups.rb
   scripts/maintenance/test_compiler_libraries.rb
