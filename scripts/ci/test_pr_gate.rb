@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'open3'
+require 'tempfile'
 require 'yaml'
 
 module PRGateTest
@@ -9,6 +10,7 @@ module PRGateTest
   STEP = WORKFLOW.fetch('jobs').fetch('pr_gate').fetch('steps').find { |step| step['name'] == 'Require selected jobs to pass' }
   JOBS = %w[classify assessment quality android_test ios_test android_build ios_build].freeze
   FLAGS = %w[android_tests ios_tests android_build ios_build].freeze
+  WATCH_FILES = %w[scripts/maintenance/lib/assessment_adopted_metro.rb scripts/maintenance/lib/watch_history.rb].freeze
   OPTIONAL = { 'assessment_only' => 'false', 'assessment_contracts' => 'false' }.freeze
   @failures = 0
 
@@ -17,6 +19,18 @@ module PRGateTest
     %w[classify quality ios_test].each { |job| needs.fetch(job)['result'] = 'success' }
     needs.fetch('classify')['outputs'] = FLAGS.to_h { |flag| [flag, flag == 'ios_tests' ? 'true' : 'false'] }.merge(OPTIONAL).merge('docs_only' => 'false')
     needs
+  end
+
+  def self.route(paths)
+    Tempfile.create do |file|
+      file.binmode
+      file.write(paths.join("\0") + "\0")
+      file.flush
+      output, status = Open3.capture2e({ 'GITHUB_OUTPUT' => nil }, './scripts/ci/classify_changes.sh',
+        '--assessment-routing', '--paths0-file', file.path, chdir: ROOT)
+      assert(status.success?, "classifier failed: #{output}")
+      output.lines(chomp: true).to_h { |line| line.split('=', 2) }
+    end
   end
 
   def self.run(needs)
@@ -70,8 +84,10 @@ module PRGateTest
 
   check('assessment-only selection requires the Ubuntu contracts and skipped quality and native jobs') do
     needs = fixture
-    outputs = needs.fetch('classify').fetch('outputs')
-    outputs.merge!(FLAGS.to_h { |flag| [flag, 'false'] }, 'assessment_only' => 'true', 'assessment_contracts' => 'true')
+    outputs = route(WATCH_FILES)
+    needs.fetch('classify')['outputs'] = outputs
+    assessment = WORKFLOW.fetch('jobs').fetch('assessment')
+    assert(assessment.fetch('runs-on').start_with?('ubuntu-'), 'assessment contracts must run on Ubuntu')
     needs.each { |name, entry| entry['result'] = %w[classify assessment].include?(name) ? 'success' : 'skipped' }
     output, status = run(needs)
     assert(status.success?, "rejected assessment-only selection: #{output}")
@@ -86,6 +102,21 @@ module PRGateTest
     needs.fetch('assessment')['result'] = 'skipped'
     output, status = run(needs)
     assert(!status.success? && output.include?('assessment expected success'), "accepted skipped assessment: #{output}")
+  end
+
+  check('mixed watch and app changes require Ubuntu, quality and both native test and build checks') do
+    needs = fixture
+    needs.fetch('classify')['outputs'] = route(WATCH_FILES + ['ios-app/src/Features/Home/HomeFeature.swift'])
+    needs.each_value { |entry| entry['result'] = 'success' }
+    output, status = run(needs)
+    assert(status.success?, "rejected successful mixed selection: #{output}")
+
+    %w[assessment quality android_test ios_test android_build ios_build].each do |job|
+      needs.fetch(job)['result'] = 'skipped'
+      output, status = run(needs)
+      assert(!status.success? && output.include?("#{job} expected success"), "accepted skipped mixed check #{job}: #{output}")
+      needs.fetch(job)['result'] = 'success'
+    end
   end
 
   check('every required job rejects skipped, unsuccessful, missing and unknown results') do

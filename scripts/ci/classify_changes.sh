@@ -70,15 +70,19 @@ while IFS= read -r "${read_options[@]}" changed_path || [[ -n "${changed_path}" 
 
   case "${changed_path}" in
     scripts/maintenance/assessment_library_member.py|\
+    scripts/maintenance/lib/assessment_adopted_metro.rb|\
     scripts/maintenance/lib/assessment_compiler_libraries.rb|\
     scripts/maintenance/lib/assessment_completion.rb|\
+    scripts/maintenance/lib/assessment_metro_archives.rb|\
     scripts/maintenance/lib/assessment_publication_queue.rb|\
     scripts/maintenance/lib/maintenance_queue.rb|\
     scripts/maintenance/lib/release_assessment.rb|\
+    scripts/maintenance/lib/watch_history.rb|\
     scripts/maintenance/test_compiler_libraries.rb|\
     scripts/maintenance/test_publication_queue.rb|\
     scripts/maintenance/test_renovate_parity.rb|\
-    scripts/maintenance/test_release_assessment.rb)
+    scripts/maintenance/test_release_assessment.rb|\
+    scripts/maintenance/test_watch.rb)
       if [[ "${assessment_routing}" == true ]]; then
         assessment_paths=true
         assessment_contracts=true
