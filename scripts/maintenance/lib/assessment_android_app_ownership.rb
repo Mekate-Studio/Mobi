@@ -448,7 +448,8 @@ module Maintenance
           'publisher_identity' => reference.fetch('identity'), 'publisher_receipt_sha256' => reference.fetch('receipt_sha256'))
       end
 
-      return incomplete unless reference.values_at('authority', 'request_url') == ['published_artifact_bytes', lead['url']]
+      return incomplete unless reference['authority'] == 'published_artifact_bytes' &&
+        AssessmentCompilerPlugins.publication_receipt_urls(lead.fetch('url')).include?(reference['request_url'])
 
       if extension == 'aar'
         return bind_aar_publication(row, libraries, lead, reference, digest, allow_member_only: allow_member_only) || incomplete

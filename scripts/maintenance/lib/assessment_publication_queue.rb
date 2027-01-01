@@ -161,7 +161,9 @@ module Maintenance
       publication = url.delete_suffix('.sha256')
       receipt = response.fetch('receipt')
       prior = priors[receipt['retained_from_packet_sha256']]
-      original = prior&.dig('receipts', url)
+      receipt_url = receipt.fetch('url')
+      original = prior&.dig('receipts', receipt_url) if AssessmentCompilerPlugins.publication_receipt_urls(url).include?(receipt_url)
+      read_body(original, directory: prior.fetch('directory')) if original && receipt_url != url
       unless @state['finished'].include?(publication) && original &&
         receipt == annotated_retained_response(original, prior) && response['retrieved_at'] == original['retrieved_at'] &&
         retained_response_matches?(url, publication, read_body(receipt), original, @groups.to_h.fetch(publication))
@@ -211,11 +213,13 @@ module Maintenance
         urls.any? do |url|
           lane, limit = url.end_with?('.sha256') ? [:checksum, AssessmentPublicationChecksumCache::MAX_SIDECARS] :
             [:artifact, AssessmentPublicationChecksumCache::MAX_ARTIFACTS]
-          candidates = sources.filter_map do |source|
-            original = source.fetch('receipts')[url]
-            [source, original] if original
+          candidates = AssessmentCompilerPlugins.publication_receipt_urls(url).flat_map do |receipt_url|
+            sources.filter_map do |source|
+              original = source.fetch('receipts')[receipt_url]
+              [source, original] if original
+            end.sort_by { |_source, original| original.fetch('retrieved_at').to_s }.reverse
           end
-          candidates.sort_by { |_source, original| original['retrieved_at'].to_s }.reverse_each.any? do |source, original|
+          candidates.any? do |source, original|
             now = @clock.call
             break false if attempts.fetch(lane) >= limit || remaining_seconds(now) <= 10
             next false unless fresh_response?(original, now)
@@ -877,6 +881,7 @@ module Maintenance
       AssessmentCompilerLibraries.reference(http, url, rows,
         fetch: ->(target, limit) { fetch(http, target, limit, cached_only: cached_only) }, artifact_fallback: true,
         maplibre_archive: maplibre_archive_identity(url), jar_fallback: @jar_fallbacks[url],
+        receipt_source: ->(target) { @state.dig('responses', target, 'receipt', 'url') || target },
         retained_body: @whole_publications.include?(url) || @state.dig('responses', url, 'state') == 'retained')
     rescue Failure => error
       raise if cached_only && %w[publication_cached_response_missing publication_body_changed publication_receipt_mismatch].include?(error.message)

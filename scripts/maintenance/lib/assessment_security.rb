@@ -343,11 +343,11 @@ module Maintenance
 
         case reference['authority']
         when 'published_artifact_bytes'
-          next unless receipt['url'] == url && reference['identity'] == receipt.slice('sha256', 'bytes')
+          next unless publication_receipt_matches?(receipt, url) && reference['identity'] == receipt.slice('sha256', 'bytes')
 
           AssessmentOwnership.identity!(reference['identity'])
         when 'published_sha256_sidecar'
-          next unless receipt['url'] == url + '.sha256'
+          next unless publication_receipt_matches?(receipt, url + '.sha256')
           next if checksum_window && !checksum_window.cover?(Time.iso8601(receipt.fetch('retrieved_at')))
 
           body = retained_archive_checksum(output, receipt)
@@ -359,6 +359,11 @@ module Maintenance
       rescue Failure, ArgumentError, KeyError, TypeError, SystemCallError
         nil
       end.to_h
+    end
+
+    def publication_receipt_matches?(receipt, url)
+      receipt['url'] == url || (receipt['retained_from_packet_sha256'] &&
+        AssessmentCompilerPlugins.publication_receipt_urls(url).include?(receipt['url']))
     end
 
     def app_jar_checksums(selection, libraries, receipts:, output:, now:, max_age_seconds:)
@@ -855,7 +860,7 @@ module Maintenance
         [phase, claims]
       end
       archives_ready = publication_queue.nil? || publication_queue.pending_count == 0
-      if prioritize_selected && !archives_ready
+      if prioritize_selected
         archive_claims = archive_claims.transform_values { |claims| claims.select { |claim| claim['build_selected'] == true } }
       end
       acquire_archives = archives_ready || prioritize_selected

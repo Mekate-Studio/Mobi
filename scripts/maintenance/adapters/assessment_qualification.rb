@@ -211,7 +211,8 @@ module Maintenance
                      { 'state' => 'incomplete', 'gaps' => ['controlled_swift_catalog_has_no_release_security_evidence'] }
                    else
                      security(root, source, store, result, edits: edits, http: http, retained_publications: retained_publications,
-                       prioritize_shared_publishers: official_swift || prioritize_shared_publishers, swift_evidence: swift_evidence)
+                       prioritize_shared_publishers: official_swift || prioritize_shared_publishers,
+                       prioritize_selected: official_swift, swift_evidence: swift_evidence)
                    end
       rescue AssessmentSwiftProvider::ProviderInterrupted => error
         error.qualification = summary
@@ -292,7 +293,8 @@ module Maintenance
         .merge('gaps' => gaps.sort)
     end
 
-    def self.security(root, source, store, result, edits:, http:, retained_publications: nil, prioritize_shared_publishers: false, swift_evidence: nil)
+    def self.security(root, source, store, result, edits:, http:, retained_publications: nil, prioritize_shared_publishers: false,
+                      prioritize_selected: false, swift_evidence: nil)
       return { 'state' => 'incomplete', 'gaps' => ['passing_resolution_pair_unavailable'] } unless result['state'] == 'checks_passed'
       id = result.fetch('run_id')
       phase_evidence = {}
@@ -416,7 +418,7 @@ module Maintenance
       receipts = AssessmentSecurity.collect_pair(http, phase_inputs, publication_queue: queue, archive_cache: archive_cache,
         publication_max_age_seconds: publication_max_age_seconds, embedded_antlr: embedded_antlr, embedded_captures: embedded_captures,
         relocation_context: relocation_context, embedded_publications: embedded_sources, archive_ranges: archive_ranges,
-        prioritize_selected: !retained_publications.nil?, prioritize_shared_publishers: prioritize_shared_publishers) do |advisories|
+        prioritize_selected: prioritize_selected || !retained_publications.nil?, prioritize_shared_publishers: prioritize_shared_publishers) do |advisories|
         AssessmentSwiftProvider.pause_if_retryable!(http, AssessmentSwiftProvider.retryable_advisory_gaps(http, advisories))
         sdk_platform = AssessmentAndroidSDKPlatform.collect_pair(http, sdk_captures).merge('qualification_run_id' => id)
         if embedded_antlr.values.any? { |proof| proof['state'] != AssessmentEmbeddedAntlr::MATCH } && AssessmentEmbeddedAntlr.collected?(antlr_captures)
