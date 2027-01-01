@@ -20,6 +20,7 @@ require_relative 'lib/assessment_toolchain_history'
 require_relative 'lib/assessment_metro_history'
 require_relative 'lib/assessment_metro_exact_pair'
 require_relative 'lib/assessment_metro_gate'
+require_relative 'lib/assessment_adopted_metro'
 require_relative 'lib/assessment_swift_history'
 require_relative 'lib/assessment_actions'
 require_relative 'lib/assessment_swift_resolver'
@@ -952,8 +953,6 @@ module Maintenance
       # A recorded run is useful evidence even when blocked. It cannot close the
       # operational prerequisite while implemented coverage still has gaps.
       report['assessment_prerequisite_complete'] = !@rotation && @component.nil? && @candidate_set.nil? && report['state'] == 'complete' && !started.empty?
-      report['operation_state'] = 'assessment_packet_recorded'
-      report.delete('resume_phase')
       next_descriptor = report.dig('catalogs', 'kotlin', 'tag_inventory', 'blocked_build_group',
         'build_channel_coverage', 'descriptor_selection', 'next_after') || descriptor_after
       next_cursor = { 'last_component' => report['last_component'] }
@@ -963,15 +962,28 @@ module Maintenance
         'catalogs' => report['catalogs'].transform_values { |catalog| catalog.slice('state', 'baseline', 'gaps').merge('versions' => catalog['releases'].map { |release| release.slice('version', 'channel') }) },
         'decisions' => report['assessments'].map { |row| [row['component'], row.dig('release', 'version'), row['decision']] }
       }
+      field = AssessmentAdoptedMetro::FIELD
+      if history_suffix.empty? && !ENV['MOBI_WATCH_SCOPE'].to_s.empty?
+        status, receipts = AssessmentAdoptedMetro.refresh(http, inventory.fetch('baseline').fetch('metro'),
+          prior&.dig('observation', field, 'receipts'), now: [@now, Time.now.utc].max,
+          max_age: policy.fetch('release_evidence_max_age_hours') * 3600)
+        report[field] = status
+        observation[field] = { 'status' => status, 'receipts' => receipts }
+      end
       snapshot = Watch.snapshot(scope, observation, now: @now)
-      # Rotation is scheduling state, not a new release/capability finding.
-      semantic = ->(value) { value && value.merge('observation' => value['observation'].reject { |key, _| key == 'selection_cursor' }) }
-      report['notification'] = Watch.compare(semantic.call(snapshot), semantic.call(prior), continuity: continuity)
+      report['notification'] = Watch.compare(watch_semantics(snapshot), watch_semantics(prior), continuity: continuity)
+      report['operation_state'] = 'assessment_packet_recorded'
+      report.delete('resume_phase')
       queue = MaintenanceQueue.build(source, inventory: inventory, report: report)
       queue_path = File.join(@output, 'queue.json')
       RunStore.atomic(queue_path, queue)
       report['review_queue'] = { 'file' => 'queue.json', 'sha256' => Maintenance.file_sha(queue_path) }
-      RunStore.atomic(File.join(@output, 'snapshot.json'), snapshot)
+      snapshot_path = File.join(@output, 'snapshot.json')
+      RunStore.atomic(snapshot_path, snapshot)
+      if report[field]
+        report['adopted_metro_snapshot'] = { 'sha256' => Maintenance.file_sha(snapshot_path),
+          'observed_at' => [@now, Time.now.utc].max.iso8601 }
+      end
       RunStore.atomic(history_path, snapshot)
       checkpoint(report, http, queue: queue)
       AssessmentPublicationChecksumCache.new(@root, policy_sha256: report.fetch('policy_sha256')).remember(@output, report)
@@ -1644,6 +1656,16 @@ module Maintenance
         **(@maven_cache_seed ? { maven_cache_seed: @maven_cache_seed } : {}),
         **(@live_candidate_rehearsal && !@http && !@metro_pair && !@kotlin_pair ? { prioritize_shared_publishers: true } : {}),
         **((publications = @metro_pair&.reference || @kotlin_publications) ? { retained_publications: publications } : {}))
+    end
+
+    def watch_semantics(snapshot)
+      return unless snapshot
+
+      field = AssessmentAdoptedMetro::FIELD
+      observation = snapshot.fetch('observation').reject { |key, _| key == 'selection_cursor' || key == field }
+      status = snapshot.dig('observation', field, 'status')
+      observation[field] = status.except('checked_at', 'last_checked_at', 'receipt_state') if status
+      snapshot.merge('observation' => observation)
     end
 
     def checkpoint(report, http, queue: nil)

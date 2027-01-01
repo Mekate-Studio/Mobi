@@ -123,6 +123,9 @@ module Maintenance
         'review_routes' => review_routes(inputs),
         'opportunities' => opportunities(source, baseline, tuple: !started.nil?),
         'adoption_authorized' => false }
+      if report && report['adopted_metro_provenance']
+        result['adopted_metro_provenance'] = report.fetch('adopted_metro_provenance')
+      end
       source.verify!
       result
     end
@@ -136,6 +139,13 @@ module Maintenance
         text << "- **#{target}** — #{row.fetch('review_state').tr('_', ' ')} (#{row.fetch('reason').tr('_', ' ')})."
       end
       text << '' unless visible.empty?
+      if (metro = queue['adopted_metro_provenance'])
+        state = metro.fetch('state').tr('_', ' ')
+        state += " (#{metro.fetch('reason').tr('_', ' ')})" if metro['reason']
+        checked = metro['checked_at'] || metro['last_checked_at']
+        text << "- **Adopted Metro #{metro.fetch('version')} compiler** — #{state}.#{' Last checked ' + checked + '.' if checked}"
+        text << ''
+      end
       routes = queue.fetch('review_routes', {}).values
       unless routes.empty?
         text.concat(['### Maintainer review routes', ''])

@@ -134,13 +134,18 @@ module Maintenance
 
         reference!(File.join(directory, 'inventory.json'), inventory.fetch('sha256'))
       end
+      if report['adopted_metro_provenance'] || report['adopted_metro_snapshot']
+        require_relative 'assessment_adopted_metro'
+        AssessmentAdoptedMetro.verify!(directory, report, policy)
+      end
       if (queue = report['review_queue'])
         raise Failure, 'Unsafe assessment review queue reference' unless queue['file'] == 'queue.json'
 
         queue_path = File.join(directory, 'queue.json')
         reference!(queue_path, queue.fetch('sha256'))
         review = JSON.parse(File.read(queue_path))
-        unless review.values_at('run_id', 'source_sha256', 'adoption_authorized') == [report['run_id'], report['source_sha256'], false]
+        unless review.values_at('run_id', 'source_sha256', 'adoption_authorized') == [report['run_id'], report['source_sha256'], false] &&
+               review['adopted_metro_provenance'] == report['adopted_metro_provenance']
           raise Failure, 'Assessment review queue binding changed'
         end
       end
