@@ -68,6 +68,25 @@ bound. The Toolchain development build remained Maven-only. Offline resume
 reused the captured ledger and preserved the reported gap. The mode
 stops before candidate qualification.
 
+The January 1 catalog refresh on main at `7602066` bound publisher releases,
+notes and resolved tags for Toolchain 0.14.1, Kotlin 2.5.0, Metro 1.5.0,
+TCA 1.27.1, Clocks 1.1.1 and Concurrency Extras 1.4.3.
+Applicable Maven listings included each pin. The sole recorded catalog gap
+was the historical Toolchain 0.14.0-dev-4632 control, which remains Maven-only
+and ineligible.
+The catalog-only packet verified after 33 provider requests and 12,392,944
+bytes. Its digest is
+`64179c3ec788724de9240385027d270315979e83d05f07da4d108574b888a4b3`.
+
+The next publication provenance gap is a publisher record tying the adopted
+Metro 1.5.0 compiler JAR to its release commit. The retained archive replay
+matched the published bytes, and the publisher attestation lookups returned
+404. Exact publisher compatibility guidance for Metro 1.5.0 with final Kotlin
+2.5.0 also remains open.
+[Metro archives](evidence/2026-12-27-metro-archives-adopted-pair.md) ·
+[Publisher attestation](evidence/2026-12-27-metro-publisher-attestations.md) ·
+[Exact Kotlin pair](evidence/2026-12-28-metro-exact-kotlin-pair.md).
+
 The [authorized live Metro rehearsal](evidence/2026-12-28-live-metro-161-rotation.md)
 qualified Metro 1.6.1 against 1.5.0 through the default six-catalog
 rotation. The packet connects the official source interval and publisher
@@ -200,6 +219,15 @@ Acceptance: required provenance gaps close in both phases, with exact byte/graph
 bindings and mismatch, unsupported-layout and missing-input controls. Unknown
 requirements remain explicit. A fingerprinted directory is not a published file;
 cache contents cannot be assumed selected or irrelevant.
+
+The historical TCA 1.26.2 → 1.27.1 replay completed MNT-02 for its two
+captured phases. Each phase verified 277 of 277 selected archives, all six
+embedded containers, 87 AAR members across 86 owners and all 16 Swift pins.
+Both Android and iOS tests and Debug builds passed. Normal resume reused
+the saved native pair. The required Mobile CI gate passed on main at
+`7602066` after the verifier changes merged.
+[Receipt reuse PR #266](https://github.com/Mekate-Studio/Mobi/pull/266) ·
+[Post-merge gate](https://github.com/Mekate-Studio/Mobi/actions/runs/53178997636/job/164690018072).
 
 The [Metro bootstrap replay](evidence/2026-12-28-metro-toolchain-bootstrap-replay.md)
 matched all 149 open Toolchain bootstrap archive identities per phase from the
@@ -352,6 +380,16 @@ versus candidate and infrastructure attribution, provider freshness and cleanup.
 Acceptance: the whole security stage, both advisory phases and finding comparison
 are complete, with provider failure/recovery, tamper and freshness controls. This
 milestone remains blocked by MNT-02 while selected-input evidence is incomplete.
+
+The same TCA replay completed MNT-03 for the captured pair. Each phase
+ran 1,042 advisory queries. The full delta retained 99 findings and recorded
+zero introduced or resolved. Offline verification reproduced all 111 OSV
+responses with zero additional requests. The run reused 198 publication
+receipts, including 28 AAR receipts across Maven Central endpoints, and sealed
+within 211 of 384 requests and 214.7 of 256 MiB. Its packet digest is
+`1a82275efaecd175e603932beac75955107600d3c0ffd582af192decdfeb5e90`.
+[Receipt reuse PR #266](https://github.com/Mekate-Studio/Mobi/pull/266).
+
 Fresh, paired archive fallback matches from a normal assessment can be reused
 automatically after the packet, transport receipt and retained body pass replay.
 The publication queue also reuses fresh whole responses from sealed packets

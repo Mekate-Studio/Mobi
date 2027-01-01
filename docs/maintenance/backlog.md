@@ -46,13 +46,18 @@ coverage or a meaningful completion percentage.
    graph and byte provenance, including implicit classpath inputs and embedded,
    native, SDK and local inputs where existing ownership proofs do not cover
    the captured graph. The selected-archive, classpath and embedded-content
-   proofs in the Metro replay cover that exact build pair.
+   proofs in the Metro replay cover that exact build pair. The TCA 1.26.2
+   → 1.27.1 replay completes MNT-02 for its captured phases, with
+   277 selected archives, six embedded containers and 87 AAR members across
+   86 owners per phase. [Receipt reuse PR #266](https://github.com/Mekate-Studio/Mobi/pull/266).
 3. [MNT-03](maintenance-completion.md#mnt-03) remains open for broader paired
    advisory coverage. The Metro replay reproduced the finding delta from
-   verified owners for both phases. Each packet still needs fresh provider
-   evidence and a complete delta for its selected inputs within its run
-   budget. Keep inherited findings visible and block new or increased exposure
-   pending the maintainer's decision.
+   verified owners for both phases. The TCA replay completes MNT-03 for its
+   selected inputs in the same sealed packet as its ownership evidence.
+   It retains 99 findings, with zero introduced or resolved. Each future packet
+   needs fresh provider evidence and a complete delta for its selected inputs
+   within its run budget. Keep inherited findings visible and block new or
+   increased exposure pending the maintainer's decision.
 4. [MNT-04](maintenance-completion.md#mnt-04) now records the scoped live
    exact-packet approval and apply for TCA 1.26.2 → 1.27.1. The reporting fix
    preserves verification of historical packets using their recorded index
