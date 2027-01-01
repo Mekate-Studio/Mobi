@@ -10,6 +10,14 @@ module Maintenance
     MAX_BYTES = 64 * 1024
     MAX_EVENTS = 8
     SDK_EVENTS_PER_COMMAND = 64
+    MAPLIBRE_JAR_LIMIT = 1024 * 1024
+    MAPLIBRE_EVENTS_PER_COMMAND = 128
+    MAPLIBRE_CAPTURE = 'android_maplibre_jar_reads'
+    CAPTURE_SCOPES = {
+      resource: ['', MAX_EVENTS, MAX_EVENTS],
+      sdk: ['sdk-', SDK_EVENTS_PER_COMMAND, 32],
+      maplibre: ['maplibre-', MAPLIBRE_EVENTS_PER_COMMAND, 64]
+    }.freeze
     TRACE_SOURCE = %r{\Abuild/logs/amper_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_([1-9]\d{0,8})-[1-9]\d{0,8}_(test|build|run)/telemetry/kotlin_cli_traces\.jsonl\z}
     COMMANDS = %w[android-test android-build-debug].freeze
     TRACE_COMMANDS = { 'android-test' => 'test', 'android-build-debug' => 'build' }.freeze
@@ -53,28 +61,30 @@ module Maintenance
       nil
     end
 
-    def capture(agent, windows, sdk: false)
+    def capture(agent, windows, scope: :resource)
       return unless agent && windows && windows.keys.sort == COMMANDS.sort
 
+      prefix, command_limit, process_limit = CAPTURE_SCOPES.fetch(scope)
+      scoped = scope != :resource
       COMMANDS.to_h do |name|
-        dir = File.join(File.dirname(agent), sdk ? 'sdk-' + name : name)
+        dir = File.join(File.dirname(agent), prefix + name)
         files = Dir.children(dir).sort
-        return unless files.size <= (sdk ? SDK_EVENTS_PER_COMMAND : MAX_EVENTS)
+        return unless files.size <= command_limit
 
         events = files.map do |file|
           match = /\Acompiler-([1-9]\d{0,8})-(0|[1-9]\d?)\.tsv\z/.match(file)
-          return unless match && match[2].to_i < (sdk ? 32 : MAX_EVENTS)
+          return unless match && match[2].to_i < process_limit
 
           path = File.join(dir, file)
           BuildInputs.safe_file!(path, dir)
           body = File.binread(path, 224)
           row = /\A(index|entry|cached)\t([1-9]\d{0,19})\t([a-f0-9]{64})\t([1-9]\d{0,7})(?:\t([a-z0-9][a-z0-9_-]{0,99}))?(?:\t(0|[1-9]\d?))?\n\z/.match(body)
-          return unless row && File.size(path) == body.bytesize && sdk == !row[5].nil? &&
-            (row[1] == 'cached' ? sdk && row[6] : row[6].nil?)
+          return unless row && File.size(path) == body.bytesize && scoped == !row[5].nil? &&
+            (row[1] == 'cached' ? scoped && row[6] : row[6].nil?)
 
           event = { 'pid' => match[1].to_i, 'sequence' => match[2].to_i, 'type' => row[1],
             'time_ns' => row[2].to_i, 'sha256' => row[3], 'bytes' => row[4].to_i }
-          event['compiler_module'] = row[5] if sdk
+          event['compiler_module'] = row[5] if scoped
           event['origin_sequence'] = row[6].to_i if row[6]
           event
         end
@@ -107,6 +117,69 @@ module Maintenance
 
       span.slice('trace_id', 'span_id').merge('command' => command, 'pid' => source[1].to_i,
         'compiler_module' => modules.first, 'start_ns' => start_ns, 'end_ns' => end_ns)
+    end
+
+    def scoped_compiler_reads(capture, traces, identity, calls, windows, byte_limit:, event_limit:)
+      return unless capture['traces_sha256'] == Maintenance.digest(traces) &&
+        identity['kind'] == 'file' && identity['bytes'].is_a?(Integer) &&
+        identity['bytes'].between?(1, byte_limit) && identity['sha256'].to_s.match?(/\A[a-f0-9]{64}\z/)
+
+      versions = calls.map { |call| call.fetch('version') }.uniq
+      return unless versions.one? && VERSIONS.include?(versions.first)
+
+      return unless windows.is_a?(Hash) && windows.keys.sort == COMMANDS.sort && windows.values.all? do |window|
+        window.values_at('start_ns', 'end_ns').all?(Integer) && window['start_ns'].positive? && window['start_ns'] < window['end_ns'] &&
+          window['events'].is_a?(Array) && window['events'].size <= event_limit
+      end
+
+      test, build = windows.values_at(*COMMANDS)
+      return unless test.fetch('end_ns') <= build.fetch('start_ns')
+
+      timed = BuildInputs.invocations(traces, compiler_version: versions.first, include_arguments: true, include_timing: true).group_by { |span| span.fetch('span_id') }
+      spans = calls.map { |call| compiler_span(call, timed.fetch(call.fetch('span_id'), []), windows) }
+      return if spans.any?(&:nil?) || spans.map { |span| span.fetch('span_id') }.uniq.size != calls.size
+
+      scopes = spans.group_by { |span| span.values_at('command', 'pid', 'compiler_module') }
+      return unless scopes.values.all?(&:one?)
+
+      events = windows.flat_map do |command, window|
+        rows = window.fetch('events')
+        return unless rows.group_by { |row| row.fetch('pid') }.values.all? do |process|
+          ordered = process.sort_by { |row| row.fetch('sequence') }
+          ordered.map { |row| row['sequence'] } == (0...ordered.size).to_a &&
+            ordered.map { |row| row.fetch('time_ns') }.each_cons(2).all? { |before, after| before <= after }
+        end
+        by_mapping = rows.to_h { |row| [row.values_at('pid', 'sequence'), row] }
+        rows.map do |row|
+          span = scopes.fetch([command, *row.values_at('pid', 'compiler_module')], []).first
+          return unless span && %w[index entry cached].include?(row['type']) && row['time_ns'].is_a?(Integer) &&
+            row['time_ns'].between?(span.fetch('start_ns'), span.fetch('end_ns')) &&
+            row.values_at('sha256', 'bytes') == identity.values_at('sha256', 'bytes')
+
+          if row['type'] == 'cached'
+            origin = by_mapping[[row.fetch('pid'), row.fetch('origin_sequence')]]
+            return unless origin && origin['type'] == 'index' && origin['compiler_module'] != row['compiler_module'] &&
+              origin.fetch('sequence') < row.fetch('sequence') && origin['time_ns'] <= row['time_ns']
+          end
+          row.merge('span_id' => span.fetch('span_id'))
+        end
+      end
+      by_span = events.group_by { |row| row.fetch('span_id') }
+      matched = spans.filter_map do |span|
+        rows = by_span.fetch(span.fetch('span_id'), []).sort_by { |row| row.fetch('sequence') }
+        next unless %w[index cached].include?(rows.first&.fetch('type'))
+
+        span.slice('command', 'pid', 'compiler_module', 'trace_id', 'span_id').merge(
+          'index_reads' => rows.count { |row| row['type'] == 'index' }, 'entry_reads' => rows.count { |row| row['type'] == 'entry' },
+          'cached_indexes' => rows.count { |row| row['type'] == 'cached' })
+      end
+      { 'state' => matched.size == spans.size ? 'compiler_archive_bytes_matched' : 'incomplete',
+        'mechanism' => 'kotlin_fast_jar_unlinked_read_only_mapping', 'identity' => identity,
+        'selected_spans' => spans.size, 'matched_spans' => matched,
+        'unmatched_span_ids' => spans.map { |span| span.fetch('span_id') } - matched.map { |span| span.fetch('span_id') },
+        'evidence_sha256' => Maintenance.digest(windows) }
+    rescue Failure, ArgumentError, KeyError, TypeError, NoMethodError
+      nil
     end
 
     def compiler_read(capture, traces, identity, producer)

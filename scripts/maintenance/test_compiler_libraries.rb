@@ -675,6 +675,30 @@ module CompilerLibrariesTest
     end
   end
 
+  test('MapLibre compiler ownership requires publisher bytes and the reads from both selected tasks') do
+    component = MOD::MAPLIBRE
+    path = MOD::MAPLIBRE_MEMBER_PATH
+    member = identity(BODY).merge('kind' => 'file')
+    tasks = APP_OWNERS::TASKS.values
+    reads = { 'state' => 'compiler_archive_bytes_matched', 'identity' => member, 'matched_spans' => [
+      { 'span_id' => '1', 'entry_reads' => 1 }, { 'span_id' => '2', 'entry_reads' => 0 }
+    ] }
+    aar = { 'bindings' => tasks.each_with_index.map do |task, index|
+      { 'state' => 'matched', 'path' => path, 'task' => task, 'component' => component, 'member' => 'classes.jar',
+        'identity' => member, 'local_archive_state' => 'publisher_match', 'consumers' => [{ 'span_id' => (index + 1).to_s }],
+        'reference_sha256' => 'a' * 64, 'publisher_receipt_sha256' => 'b' * 64 }
+    end }
+    assert(APP_OWNERS.bind_maplibre_compiler(reads, aar)['state'] == 'matched')
+
+    [nil, reads.merge('identity' => identity(BODY + 'changed').merge('kind' => 'file')),
+      reads.merge('matched_spans' => reads.fetch('matched_spans').take(1))].each do |bad_reads|
+      assert(APP_OWNERS.bind_maplibre_compiler(bad_reads, aar).values_at('state', 'gaps') ==
+        ['incomplete', [APP_OWNERS::MAPLIBRE_COMPILER_GAP]])
+    end
+    aar.fetch('bindings').last['reference_sha256'] = 'c' * 64
+    assert(APP_OWNERS.bind_maplibre_compiler(reads, aar)['state'] == 'incomplete')
+  end
+
   test('Android app AAR classpath uses the matching runtime graph only for a component absent from compile resolution') do
     aars = [%w[example.widgets panel], %w[example.widgets sheet]]
     graph, data, traces, publications = android_app_library_fixture(additional_aars: aars, member_only_aars: [aars.first])
