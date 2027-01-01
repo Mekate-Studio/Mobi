@@ -9,6 +9,8 @@ module Maintenance
   module AssessmentAndroidAppOwnership
     AAR_PROOF = 'android_app_aar_ownership'
     AAR_CLASSPATH_PROOF = 'android_app_aar_classpath_ownership'
+    AAR_COMPILER_PROOF = 'android_app_aar_compiler_members'
+    AAR_COMPILER_GAP = 'android_app_aar_compiler_member_bytes_unproven'
     MAPLIBRE_COMPILER_PROOF = 'maplibre_android_classpath_ownership'
     MAPLIBRE_COMPILER_GAP = 'maplibre_android_compiler_member_bytes_unproven'
     JAR_CLASSPATH_PROOF = 'android_app_jar_classpath_ownership'
@@ -282,6 +284,77 @@ module Maintenance
         byte_limit: reader::MAPLIBRE_JAR_LIMIT, event_limit: reader::MAPLIBRE_EVENTS_PER_COMMAND)
     rescue Failure, KeyError, TypeError, NoMethodError
       nil
+    end
+
+    def selected_aar_compiler_members(capture, traces)
+      reader = AssessmentAndroidResourceJar
+      cache = AssessmentCompilerLibraries::CACHE
+      observed = capture[reader::AAR_CAPTURE]
+      by_path = Hash.new { |hash, path| hash[path] = [] }
+      capture.fetch('invocations').each do |call|
+        next unless call.values_at('producer', 'module', 'platform') == ['kotlin-compilation', 'android-app', 'android']
+
+        classpath_paths([call]).each do |path|
+          if path.start_with?(cache) && aar_member_path?(path) && path != AssessmentCompilerLibraries::MAPLIBRE_MEMBER_PATH
+            by_path[path] << call
+          end
+        end
+      end
+      by_path.sort.map do |path, calls|
+        member = { 'path' => path }
+        lead = AssessmentCompilerLibraries.lead(path)
+        member.merge!(lead.slice('component', 'member'))
+        if observed && calls.all? { |call| call.fetch('input_gaps').empty? }
+          windows = observed.transform_values do |window|
+            window.slice('start_ns', 'end_ns').merge('events' => window.fetch('members').fetch(path, []))
+          end
+          member['reads'] = reader.scoped_compiler_reads(capture, traces, fingerprint(capture, path), calls, windows,
+            byte_limit: reader::AAR_MEMBER_LIMIT, event_limit: reader::AAR_MEMBER_EVENTS_PER_COMMAND)
+        end
+        member
+      rescue Failure, KeyError, TypeError, NoMethodError
+        member
+      end
+    end
+
+    def bind_aar_compiler_members(selections, aar_proofs)
+      rows_by_path = aar_proofs.flat_map { |proof| Array(proof && proof['bindings']) }.group_by { |row| row.fetch('path') }
+      members = selections.map do |selection|
+        member = selection.slice('path', 'component', 'member')
+        reads = selection['reads']
+        rows = rows_by_path.fetch(member.fetch('path'), [])
+        match = matching_aar_compiler_member(reads, rows, member.fetch('component', nil), member.fetch('member', nil))
+        next member.merge('state' => 'incomplete') unless match
+
+        entries = reads.fetch('matched_spans').sum { |span| span.fetch('entry_reads') }
+        member.merge(match).merge('state' => 'matched', 'compiler_reads' => reads,
+          'read_scope' => entries.positive? ? 'class_entries_read' : 'archive_index_read')
+      end
+      by_component = members.group_by { |row| row['component'] }
+      verified = by_component.filter_map do |component, paths|
+        component if component && paths.all? { |row| row['state'] == 'matched' } &&
+          paths.map { |row| row.fetch('publisher_receipt_sha256') }.uniq.one?
+      end
+      complete = verified.size == by_component.size
+      { 'state' => complete ? 'matched' : 'incomplete', 'gaps' => complete ? [] : [AAR_COMPILER_GAP],
+        'selected_members' => members.size, 'matched_members' => members.count { |row| row['state'] == 'matched' },
+        'members' => members, 'verified_components' => verified }
+    end
+
+    def matching_aar_compiler_member(reads, rows, component, name)
+      return unless reads && reads['state'] == 'compiler_archive_bytes_matched' && component && name && !rows.empty?
+      return unless rows.all? do |row|
+        row.values_at('state', 'component', 'member', 'identity') == ['matched', component, name, reads.fetch('identity')]
+      end
+
+      spans = reads.fetch('matched_spans').map { |span| span.fetch('span_id') }.sort
+      return unless spans == rows.flat_map { |row| row.fetch('consumers').map { |consumer| consumer.fetch('span_id') } }.sort
+
+      references = rows.map { |row| row.fetch('reference_sha256') }.uniq
+      receipts = rows.map { |row| row.fetch('publisher_receipt_sha256') }.uniq
+      return unless references.one? && receipts.one?
+
+      { 'identity' => reads.fetch('identity'), 'reference_sha256' => references.first, 'publisher_receipt_sha256' => receipts.first }
     end
 
     def bind_maplibre_compiler(reads, aar_proof)

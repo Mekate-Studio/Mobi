@@ -7,7 +7,7 @@ module Maintenance
   module AssessmentCompletion
     COMPONENTS = %w[metro tca clocks concurrency_extras toolchain kotlin].freeze
     SUPPORT = %w[impact constraints qualification cleanup evidence].freeze
-    PROVENANCE_GAPS = %w[android_app_aar_selected_owners_unproven android_app_checksum_jar_selected_owners_unproven
+    PROVENANCE_GAPS = %w[android_app_aar_selected_owners_unproven android_app_aar_compiler_member_bytes_unproven android_app_checksum_jar_selected_owners_unproven
       android_app_runtime_jar_selected_owners_unproven android_app_stdlib_selected_owners_unproven android_app_jvm_system_image_bytes_unproven
       android_output_directory_compile_time_bytes_unproven android_resource_jar_compile_time_bytes_unproven android_sdk_platform_compile_time_bytes_unproven
       android_sdk_platform_publisher_binding_unproven archive_count_limit archive_inspection_byte_limit compiler_directory_or_empty_input_owner_unproven

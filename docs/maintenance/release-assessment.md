@@ -1736,6 +1736,14 @@ match the verified publisher receipt. Missing or changed read evidence keeps
 MNT-02 open. Successful binding adds verified compiler ownership to the
 existing deduplicated MNT-03 MapLibre advisory query.
 
+For other supported AAR members, the observer discovers the extracted member
+paths from the Android app compiler classpath. The verifier keeps
+`classes.jar` and `libs/repackaged.jar` separate and distinguishes a parsed
+archive index from observed class-entry reads. Missing or changed bytes for
+one member cannot borrow a sibling's proof. Once all selected members for
+an owner match the same publisher receipt, the existing advisory query
+records verified compiler ownership once for that coordinate.
+
 The same Android app compiler and graph binding covers the direct
 `kotlin-stdlib`, `kotlin-stdlib-jdk7` and `kotlin-stdlib-jdk8` JARs in Debug main
 and test. The selected coordinates must match the executed Kotlin version.

@@ -14,18 +14,28 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.Set;
 import java.util.StringTokenizer;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.regex.Pattern;
 
 public final class MobiResourceJarRead {
     private static final int BUFFER_BYTES = 64 * 1024;
     private static final Target RESOURCE = new Target("MOBI_RESOURCE_JAR", BUFFER_BYTES, 8);
     private static final Target SDK = new Target("MOBI_ANDROID_SDK_JAR", 64 * 1024 * 1024, 32);
     private static final Target MAPLIBRE = new Target("MOBI_MAPLIBRE_COMPILER_JAR", 1024 * 1024, 64);
+    private static final String AAR_ROOT = System.getenv("MOBI_ANDROID_AAR_CACHE");
+    private static final String AAR_OUTPUT = System.getenv("MOBI_ANDROID_AAR_OUTPUT");
+    private static final Pattern AAR_MEMBER = Pattern.compile(
+            "(?:[A-Za-z0-9][A-Za-z0-9._+-]{0,127}/){3,24}(?:classes\\.jar|libs/repackaged\\.jar)");
+    private static final Map<String, Target> AAR_TARGETS = new HashMap<>();
+    private static final ThreadLocal<Map<String, Target>> SELECTED_AAR_MEMBERS = new ThreadLocal<>();
+    private static final AtomicLong AAR_BYTES = new AtomicLong();
     private static final Set<ClassLoader> ENTRY_READERS = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final Map<FileChannel, Read> CHANNELS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<Object, CachedIndex> SCOPED_INDEXES = Collections.synchronizedMap(new WeakHashMap<>());
@@ -41,14 +51,22 @@ public final class MobiResourceJarRead {
         final String output;
         final int maxBytes;
         final int maxEvents;
+        final String relative;
+        final int ordinal;
         final AtomicInteger mappings = new AtomicInteger();
         int events;
 
         Target(String environment, int maxBytes, int maxEvents) {
-            path = System.getenv(environment + "_PATH");
-            output = System.getenv(environment + "_OUTPUT");
+            this(System.getenv(environment + "_PATH"), System.getenv(environment + "_OUTPUT"), maxBytes, maxEvents, null, -1);
+        }
+
+        Target(String path, String output, int maxBytes, int maxEvents, String relative, int ordinal) {
+            this.path = path;
+            this.output = output;
             this.maxBytes = maxBytes;
             this.maxEvents = maxEvents;
+            this.relative = relative;
+            this.ordinal = ordinal;
         }
 
         boolean matches(String file) {
@@ -59,7 +77,22 @@ public final class MobiResourceJarRead {
     private static Target target(String path) {
         if (RESOURCE.matches(path)) return RESOURCE;
         if (MAPLIBRE.matches(path)) return MAPLIBRE;
-        return SDK.matches(path) ? SDK : null;
+        if (SDK.matches(path)) return SDK;
+        Map<String, Target> selected = SELECTED_AAR_MEMBERS.get();
+        return selected == null ? null : selected.get(path);
+    }
+
+    private static synchronized Target aarTarget(String path) {
+        String prefix = AAR_ROOT + File.separator;
+        if (!path.startsWith(prefix)) return null;
+        String relative = path.substring(prefix.length());
+        if (relative.length() > 512 || !AAR_MEMBER.matcher(relative).matches()) return null;
+
+        Target existing = AAR_TARGETS.get(path);
+        if (existing != null || AAR_TARGETS.size() >= 128) return existing;
+        Target target = new Target(path, AAR_OUTPUT, 8 * 1024 * 1024, 32, relative, AAR_TARGETS.size());
+        AAR_TARGETS.put(path, target);
+        return target;
     }
 
     public static void enableEntryReader(ClassLoader loader) {
@@ -92,7 +125,8 @@ public final class MobiResourceJarRead {
         Target target = read.target();
         try {
             if (offset == 0 && bytes > 0 && bytes <= target.maxBytes && mode == FileChannel.MapMode.READ_ONLY &&
-                    channel.size() == bytes && target.mappings.getAndIncrement() < target.maxEvents) {
+                    channel.size() == bytes && target.mappings.getAndIncrement() < target.maxEvents &&
+                    (target.relative == null || AAR_BYTES.addAndGet(bytes) <= 256L * 1024 * 1024)) {
                 return snapshot(channel, bytes, read);
             }
         } catch (IOException | NoSuchAlgorithmException unavailable) {
@@ -155,26 +189,35 @@ public final class MobiResourceJarRead {
         String module = COMPILER_MODULE.get();
         if (result == null || module == null || !path.isEmpty()) return;
         CachedIndex index = SCOPED_INDEXES.get(handler);
-        if (index != null && !module.equals(index.originModule())) {
+        if (index != null && !module.equals(index.originModule()) &&
+                (index.target().relative == null || target(index.target().path) == index.target())) {
             record(index.target(), "cached", index.proof(), index.originSequence());
         }
     }
 
     public static void beginCompiler(String module, String classpath) {
-        COMPILER_MODULE.remove();
+        endCompiler();
         if (classpath == null || module == null || !module.matches("[a-z0-9][a-z0-9_-]{0,99}")) return;
+        Map<String, Target> members = new HashMap<>();
+        boolean discover = AAR_ROOT != null && AAR_OUTPUT != null && (module.equals("android-app") || module.equals("android-app_test"));
+        boolean scoped = false;
         var entries = new StringTokenizer(classpath, File.pathSeparator);
         while (entries.hasMoreTokens()) {
             String path = entries.nextToken();
             if (SDK.matches(path) || MAPLIBRE.matches(path)) {
-                COMPILER_MODULE.set(module);
-                return;
+                scoped = true;
+            } else if (discover) {
+                Target member = aarTarget(path);
+                if (member != null) members.put(path, member);
             }
         }
+        if (scoped || !members.isEmpty()) COMPILER_MODULE.set(module);
+        if (!members.isEmpty()) SELECTED_AAR_MEMBERS.set(members);
     }
 
     public static void endCompiler() {
         COMPILER_MODULE.remove();
+        SELECTED_AAR_MEMBERS.remove();
     }
 
     private static int record(Target target, String type, String proof) {
@@ -191,8 +234,10 @@ public final class MobiResourceJarRead {
         // passed to this compiler invocation on its executing thread.
         String module = COMPILER_MODULE.get();
         String scope = target != RESOURCE ? "\t" + (module == null ? "-" : module) + (origin >= 0 ? "\t" + origin : "") : "";
+        String name = target.relative == null ? "compiler-" + pid : "member-" + pid + "-" + target.ordinal;
+        String path = target.relative == null ? "" : target.relative + "\t";
         try {
-            Files.writeString(Path.of(target.output, "compiler-" + pid + "-" + target.events + ".tsv"), type + "\t" + nanos + "\t" + proof + scope + "\n",
+            Files.writeString(Path.of(target.output, name + "-" + target.events + ".tsv"), path + type + "\t" + nanos + "\t" + proof + scope + "\n",
                     StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
             int sequence = target.events++;
             return type.equals("overflow") ? -1 : sequence;

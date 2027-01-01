@@ -13,6 +13,11 @@ module Maintenance
     MAPLIBRE_JAR_LIMIT = 1024 * 1024
     MAPLIBRE_EVENTS_PER_COMMAND = 128
     MAPLIBRE_CAPTURE = 'android_maplibre_jar_reads'
+    AAR_CAPTURE = 'android_aar_member_reads'
+    AAR_MEMBER_LIMIT = 8 * 1024 * 1024
+    AAR_MEMBER_EVENTS_PER_COMMAND = 128
+    AAR_EVENT_LIMIT = 8192
+    AAR_MEMBER_PATH = %r{\A(?:[A-Za-z0-9][A-Za-z0-9._+\-]{0,127}/){3,24}(?:classes\.jar|libs/repackaged\.jar)\z}
     CAPTURE_SCOPES = {
       resource: ['', MAX_EVENTS, MAX_EVENTS],
       sdk: ['sdk-', SDK_EVENTS_PER_COMMAND, 32],
@@ -117,6 +122,43 @@ module Maintenance
 
       span.slice('trace_id', 'span_id').merge('command' => command, 'pid' => source[1].to_i,
         'compiler_module' => modules.first, 'start_ns' => start_ns, 'end_ns' => end_ns)
+    end
+
+    def capture_aar_members(agent, windows)
+      return unless agent && windows && windows.keys.sort == COMMANDS.sort
+
+      COMMANDS.to_h do |name|
+        dir = File.join(File.dirname(agent), 'aar-' + name)
+        files = Dir.children(dir).sort
+        return unless files.size <= AAR_EVENT_LIMIT
+
+        members = {}; targets = {}
+        files.each do |file|
+          match = /\Amember-([1-9]\d{0,8})-(0|[1-9]\d{0,2})-(0|[1-9]\d?)\.tsv\z/.match(file)
+          return unless match && match[2].to_i < 128 && match[3].to_i <= 32
+
+          path = File.join(dir, file)
+          BuildInputs.safe_file!(path, dir)
+          body = File.binread(path, 768)
+          relative, event = body.split("\t", 2)
+          return unless File.size(path) == body.bytesize && relative && relative.bytesize <= 512 && AAR_MEMBER_PATH.match?(relative)
+
+          row = /\A(index|entry|cached|unavailable|overflow)\t([1-9]\d{0,19})\t(?:([a-f0-9]{64})\t([1-9]\d{0,7})|-)\t(android-app(?:_test)?)(?:\t(\d{1,2}))?\n\z/.match(event.to_s)
+          return unless row && (row[1] == 'cached' ? row[6] : row[1] == 'overflow' || row[6].nil?)
+
+          key = match.captures.take(2)
+          return unless (targets[key] ||= relative) == relative
+
+          token = AssessmentCompilerLibraries::CACHE + relative
+          observed = { 'pid' => match[1].to_i, 'sequence' => match[3].to_i, 'type' => row[1],
+            'time_ns' => row[2].to_i, 'sha256' => row[3], 'bytes' => row[4]&.to_i, 'compiler_module' => row[5] }
+          observed['origin_sequence'] = row[6].to_i if row[6]
+          (members[token] ||= []) << observed
+        end
+        [name, windows.fetch(name).slice('start_ns', 'end_ns').merge('members' => members)]
+      end
+    rescue Failure, SystemCallError
+      nil
     end
 
     def scoped_compiler_reads(capture, traces, identity, calls, windows, byte_limit:, event_limit:)
