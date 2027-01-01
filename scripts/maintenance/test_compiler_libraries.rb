@@ -699,6 +699,35 @@ module CompilerLibrariesTest
     assert(APP_OWNERS.bind_maplibre_compiler(reads, aar)['state'] == 'incomplete')
   end
 
+  test('AAR compiler members keep distinct read proofs and require the complete owner for advisory attribution') do
+    component = { 'group' => 'example', 'name' => 'multi-member', 'version' => '1.0' }
+    names = %w[classes.jar libs/repackaged.jar]
+    paths = names.map { |member| path('example/multi-member/1.0/multi-member-1.0/' + member) }
+    selections = paths.each_with_index.map do |input, index|
+      { 'path' => input, 'component' => component, 'member' => names[index],
+        'reads' => { 'state' => 'compiler_archive_bytes_matched', 'identity' => identity(names[index]).merge('kind' => 'file'),
+          'matched_spans' => [{ 'span_id' => '1', 'entry_reads' => index }, { 'span_id' => '2', 'entry_reads' => 0 }] } }
+    end
+    rows = selections.flat_map do |selection|
+      %w[1 2].map do |span|
+        selection.slice('path', 'component', 'member').merge('identity' => selection.dig('reads', 'identity'), 'state' => 'matched',
+          'consumers' => [{ 'span_id' => span }], 'reference_sha256' => 'a' * 64, 'publisher_receipt_sha256' => 'b' * 64)
+      end
+    end
+    verify = ->(inputs) { APP_OWNERS.bind_aar_compiler_members(inputs, [{ 'bindings' => rows }]) }
+    positive = verify.call(selections)
+    assert(positive.values_at('state', 'selected_members', 'matched_members', 'verified_components') == ['matched', 2, 2, [component]])
+    assert(positive.fetch('members').map { |member| member['read_scope'] } == %w[archive_index_read class_entries_read])
+
+    missing = [selections.first.merge('reads' => nil), selections.last]
+    swapped = selections.zip(selections.reverse).map { |selection, other| selection.merge('reads' => other.fetch('reads')) }
+    [missing, swapped].zip([1, 0]).each do |inputs, matches|
+      rejected = verify.call(inputs)
+      assert(rejected.values_at('state', 'matched_members', 'verified_components', 'gaps') ==
+        ['incomplete', matches, [], [APP_OWNERS::AAR_COMPILER_GAP]])
+    end
+  end
+
   test('Android app AAR classpath uses the matching runtime graph only for a component absent from compile resolution') do
     aars = [%w[example.widgets panel], %w[example.widgets sheet]]
     graph, data, traces, publications = android_app_library_fixture(additional_aars: aars, member_only_aars: [aars.first])

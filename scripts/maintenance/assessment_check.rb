@@ -51,6 +51,7 @@ module Maintenance
     end
 
     ARCHIVE_READ_ENV = %w[KOTLIN_CLI_JAVA_OPTIONS MOBI_RESOURCE_JAR_PATH MOBI_RESOURCE_JAR_OUTPUT
+      MOBI_ANDROID_AAR_CACHE MOBI_ANDROID_AAR_OUTPUT
       MOBI_MAPLIBRE_COMPILER_JAR_PATH MOBI_MAPLIBRE_COMPILER_JAR_OUTPUT
       MOBI_ANDROID_SDK_JAR_PATH MOBI_ANDROID_SDK_JAR_OUTPUT MOBI_OUTPUT_DIRECTORY_WORK MOBI_OUTPUT_DIRECTORY_EVIDENCE MOBI_JVM_IMAGE_EVIDENCE].freeze
 
@@ -71,9 +72,10 @@ module Maintenance
         output = File.join(File.dirname(@resource_jar_agent), name)
         sdk_output = File.join(File.dirname(@resource_jar_agent), 'sdk-' + name)
         maplibre_output = File.join(File.dirname(@resource_jar_agent), 'maplibre-' + name)
+        aar_output = File.join(File.dirname(@resource_jar_agent), 'aar-' + name)
         dirs_output = File.join(File.dirname(@resource_jar_agent), 'directories-' + name)
         image_output = File.join(File.dirname(@resource_jar_agent), 'jvm-image-' + name)
-        FileUtils.mkdir_p([output, sdk_output, maplibre_output, dirs_output, image_output], mode: 0o700)
+        FileUtils.mkdir_p([output, sdk_output, maplibre_output, aar_output, dirs_output, image_output], mode: 0o700)
         prior = @env.slice(*ARCHIVE_READ_ENV)
         @env['KOTLIN_CLI_JAVA_OPTIONS'] = [prior['KOTLIN_CLI_JAVA_OPTIONS'], "-javaagent:#{@resource_jar_agent}"].compact.join(' ')
         @env['MOBI_RESOURCE_JAR_PATH'] = File.join(@work, AssessmentClasspaths::ANDROID_RESOURCE_JAR.delete_prefix('{work}/'))
@@ -83,6 +85,9 @@ module Maintenance
         @env['MOBI_MAPLIBRE_COMPILER_JAR_PATH'] = File.join(
           @env.fetch('KOTLIN_CLI_USER_HOME'), AssessmentCompilerLibraries::MAPLIBRE_MEMBER_PATH.delete_prefix('{home}/'))
         @env['MOBI_MAPLIBRE_COMPILER_JAR_OUTPUT'] = maplibre_output
+        @env['MOBI_ANDROID_AAR_CACHE'] = File.join(
+          @env.fetch('KOTLIN_CLI_USER_HOME'), AssessmentCompilerLibraries::CACHE.delete_prefix('{home}/').delete_suffix('/'))
+        @env['MOBI_ANDROID_AAR_OUTPUT'] = aar_output
         @env['MOBI_OUTPUT_DIRECTORY_WORK'] = @work
         @env['MOBI_OUTPUT_DIRECTORY_EVIDENCE'] = dirs_output
         @env['MOBI_JVM_IMAGE_EVIDENCE'] = image_output
@@ -429,6 +434,8 @@ module Maintenance
       if @native
         classpaths[AssessmentAndroidResourceJar::MAPLIBRE_CAPTURE] = AssessmentAndroidResourceJar.capture(
           @resource_jar_agent, @sdk_command_windows, scope: :maplibre)
+        classpaths[AssessmentAndroidResourceJar::AAR_CAPTURE] = AssessmentAndroidResourceJar.capture_aar_members(
+          @resource_jar_agent, @sdk_command_windows)
       end
       output_snapshots = AssessmentAndroidOutputs.capture(@resource_jar_agent, @sdk_command_windows)
       classpaths['android_output_directory_snapshots'] = output_snapshots if output_snapshots

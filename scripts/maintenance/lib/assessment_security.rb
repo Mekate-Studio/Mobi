@@ -192,12 +192,15 @@ module Maintenance
       end
       gaps << 'selected_build_owner_classpaths_unproven' unless ownership['selected_classpath_proven'] == true
       gaps << 'embedded_claims_need_independent_byte_attribution' if archives.any? { |archive| !archive['metadata'].empty? } && provenance['identity_authority'] != 'independent_byte_references'
-      maplibre = if capture.key?(AssessmentAndroidResourceJar::MAPLIBRE_CAPTURE)
-                   { AssessmentAndroidAppOwnership::MAPLIBRE_COMPILER_PROOF =>
-                     { 'reads' => AssessmentAndroidAppOwnership.maplibre_compiler_reads(capture, compiler_traces) } }
-                 else
-                   {}
-                 end
+      compiler_members = {}
+      if capture.key?(AssessmentAndroidResourceJar::MAPLIBRE_CAPTURE)
+        compiler_members[AssessmentAndroidAppOwnership::MAPLIBRE_COMPILER_PROOF] =
+          { 'reads' => AssessmentAndroidAppOwnership.maplibre_compiler_reads(capture, compiler_traces) }
+      end
+      if capture.key?(AssessmentAndroidResourceJar::AAR_CAPTURE)
+        compiler_members[AssessmentAndroidAppOwnership::AAR_COMPILER_PROOF] =
+          AssessmentAndroidAppOwnership.selected_aar_compiler_members(capture, compiler_traces)
+      end
       { 'queries' => queries.uniq.sort_by { |query| JSON.generate(query) }, 'origins' => origins.transform_values { |value| value.uniq.sort },
         'gaps' => gaps.uniq.sort, 'archive_claims' => claims.uniq, 'downloaded_archive_count' => archives.size, 'swift_locked_package_count' => swift.size,
         'plugin_requirements' => plugin_requirements, 'library_requirements' => library_requirements,
@@ -227,7 +230,7 @@ module Maintenance
           AssessmentIosSdkInventory::PROOF => sdk_inventory,
           'byte_bindings' => ownership.slice('state', 'authority', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(ownership)),
           'compiler_classpaths' => classpaths.slice('state', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(classpaths)))
-          .merge(jvm_images, native_compiler, sdk_stubs) }.merge(maplibre)
+          .merge(jvm_images, native_compiler, sdk_stubs) }.merge(compiler_members)
     rescue KeyError, TypeError, NoMethodError, URI::InvalidURIError
       raise Failure, 'Malformed assessment security provenance'
     end
@@ -909,6 +912,12 @@ module Maintenance
             selection.fetch('reads'), libraries[AssessmentAndroidAppOwnership::AAR_CLASSPATH_PROOF])
           libraries['gaps'] |= libraries.fetch(AssessmentAndroidAppOwnership::MAPLIBRE_COMPILER_PROOF).fetch('gaps')
         end
+        if (selection = inputs.fetch(phase)[AssessmentAndroidAppOwnership::AAR_COMPILER_PROOF])
+          proof = AssessmentAndroidAppOwnership.bind_aar_compiler_members(selection,
+            libraries.values_at(AssessmentAndroidAppOwnership::AAR_PROOF, AssessmentAndroidAppOwnership::AAR_CLASSPATH_PROOF))
+          libraries[AssessmentAndroidAppOwnership::AAR_COMPILER_PROOF] = proof
+          libraries['gaps'] |= proof.fetch('gaps')
+        end
         if (selection = inputs.fetch(phase)['swift_exporter_classpath_selection'])
           urls = selection.fetch('bindings', []).filter_map { |row| row.dig('lead', 'url') }
           whole = libraries.fetch('references', []).select { |row| row['authority'] == 'published_artifact_bytes' && urls.include?(row['url']) }
@@ -944,6 +953,10 @@ module Maintenance
           receipt['reasons'].concat(receipt['non_jar_ownership'].fetch('gaps'))
         end
         receipt['reasons'].concat(libraries.fetch('gaps'))
+        aar = libraries[AssessmentAndroidAppOwnership::AAR_COMPILER_PROOF]
+        verified_aar_members = Array(aar && aar['members']).select do |row|
+          row['state'] == 'matched' && aar.fetch('verified_components').include?(row['component'])
+        end.to_h { |row| [row.fetch('path'), row] }
         receipt['verified_compiler_library_queries'] = Array(libraries['bindings']).filter_map do |binding|
           next unless binding['verified']
           query = AssessmentCompilerLibraries.query(binding.fetch('lead').fetch('component'))
@@ -960,6 +973,12 @@ module Maintenance
             receipt['origins'][digest] |= ['verified_maplibre_compiler_member']
             receipt['origins'][digest].sort!
             verified['compiler_reads_sha256'] = maplibre.dig('compiler_reads', 'evidence_sha256')
+          end
+          member = verified_aar_members[binding['path']]
+          if member && member['reference_sha256'] == binding['reference_sha256']
+            receipt['origins'][digest] |= ['verified_aar_compiler_member']
+            receipt['origins'][digest].sort!
+            verified['compiler_reads_sha256'] = member.dig('compiler_reads', 'evidence_sha256')
           end
           verified
         end
