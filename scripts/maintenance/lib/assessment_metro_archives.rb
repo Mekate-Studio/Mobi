@@ -60,7 +60,7 @@ module Maintenance
       raise Failure, 'historical_metro_runtime_variant_unbound' unless refs.uniq == [expected]
     end
 
-    def archive(http, metadata, artifact, version, extension)
+    def archive_spec(metadata, artifact, version, extension)
       name = filename(artifact, version, extension)
       files = metadata.fetch('variants').flat_map { |variant| variant.fetch('files', []) }.select { |file| file.fetch('url') == name }
       size, checksum = files.uniq.one? ? files.first.values_at('size', 'sha256') : []
@@ -68,13 +68,18 @@ module Maintenance
         raise Failure, 'historical_metro_archive_checksum_unbound'
       end
 
-      url = artifact_url(artifact, version, extension)
-      body = http.get(url, max_bytes: size, json: false)
+      { 'coordinate' => [AssessmentMetroHistory::GROUP, artifact, version].join(':'), 'url' => artifact_url(artifact, version, extension),
+        'bytes' => size, 'sha256' => checksum, 'module' => metadata.slice('url', 'sha256') }
+    end
+
+    def archive(http, metadata, artifact, version, extension)
+      spec = archive_spec(metadata, artifact, version, extension)
+      size, checksum = spec.values_at('bytes', 'sha256')
+      body = http.get(spec.fetch('url'), max_bytes: size, json: false)
       unless body.bytesize == size && Digest::SHA256.hexdigest(body) == checksum && body.start_with?("PK\x03\x04".b)
         raise Failure, 'historical_metro_archive_bytes_mismatch'
       end
-      { 'coordinate' => [AssessmentMetroHistory::GROUP, artifact, version].join(':'), 'url' => url,
-        'bytes' => size, 'sha256' => checksum, 'module' => metadata.slice('url', 'sha256') }
+      spec
     end
 
     def retained_mobi(source, path, now:)

@@ -2063,7 +2063,15 @@ an available state artifact. Restore still validates the snapshot digest, age
 and exact assessment scope. History from the older evaluator resets because
 the assessment scope changed. A compact summary goes to the Actions summary.
 Incomplete assessment exits remain visible.
-Configured local app automations were also checked; none targets Mobi.
+
+The scheduled queue includes a separate MNT-01 check for the adopted Metro
+compiler, even on runs with no selected candidate. It binds the release tag
+and commit to the compiler coordinate and digest declared by Maven, then checks
+the release assets and exact-commit build records for publisher evidence. The
+provenance gap stays open when those sources lack a verified commit-to-JAR
+binding. A provider failure appears as an incomplete check. The watch restores
+fresh receipts from its sealed snapshot, refreshes evidence after the policy
+window, and charges requests to the same assessment ledger.
 
 Each checkout permits one leased assessment at a time, with concurrency one,
 a 45-minute assessment deadline, a

@@ -54,6 +54,75 @@ module ReleaseAssessmentTest
     Maintenance::AssessmentCatalog.collect(transport, 'example/owner', '1.0.0', now: NOW, pages: count)
   end
 
+  test('scheduled Metro provenance replays exact receipts and keeps missing, stale or changed evidence open') do
+    adopted = Maintenance::AssessmentAdoptedMetro
+    archives = Maintenance::AssessmentMetroArchives
+    api, repository = adopted::API, adopted::HISTORY::REPOSITORY
+    version, commit, tree = '1.5.0', 'b' * 40, 'c' * 40
+    digest = 'a' * 64
+    paths = {
+      "#{api}/releases/tags/#{version}" => release(version, tag_name: version, assets: [],
+        html_url: "https://github.com/#{repository}/releases/tag/#{version}").merge('id' => 42),
+      "#{api}/git/ref/tags/#{version}" => { 'ref' => "refs/tags/#{version}", 'url' => "#{api}/git/refs/tags/#{version}",
+        'object' => { 'sha' => commit, 'type' => 'commit' } },
+      "#{api}/git/commits/#{commit}" => { 'sha' => commit, 'html_url' => "https://github.com/#{repository}/commit/#{commit}",
+        'tree' => { 'sha' => tree, 'url' => "#{api}/git/trees/#{tree}" } },
+      archives.artifact_url('compiler', version, 'module') => {
+        'formatVersion' => '1.1', 'component' => { 'group' => 'dev.zacsweers.metro', 'module' => 'compiler', 'version' => version,
+          'attributes' => { 'org.gradle.status' => 'release' } }, 'variants' => [
+            { 'name' => 'runtime', 'files' => [{ 'url' => "compiler-#{version}.jar", 'sha256' => digest, 'size' => 123 }] }
+          ] },
+      "#{api}/releases/42/assets?per_page=100&page=1" => [],
+      "#{api}/actions/runs?head_sha=#{commit}&per_page=100&page=1" => { 'total_count' => 1,
+        'workflow_runs' => [{ 'id' => 43, 'head_sha' => commit, 'repository' => { 'full_name' => repository }, 'path' => '.github/workflows/docs.yml' }] },
+      "#{api}/actions/runs/43/artifacts?per_page=100&page=1" => { 'total_count' => 0, 'artifacts' => [] },
+      "#{api}/actions/runs/43/jobs?filter=all&per_page=100&page=1" => { 'total_count' => 1,
+        'jobs' => [{ 'id' => 44, 'run_id' => 43, 'head_sha' => commit }] }
+    }
+    transport = ->(url) { JSON.generate(paths.fetch(url) { raise Maintenance::Failure, 'provider_http_404' }) }
+    Dir.mktmpdir do |dir|
+      new_http = -> { Maintenance::AssessmentHTTP.new(dir, transport: transport, max_requests: 384) }
+      http = new_http.call
+      now = Time.now.utc
+      status, cache = adopted.refresh(http, version, nil, now: now, max_age: 86_400)
+      assert(status.values_at('state', 'compiler_sha256', 'commit', 'receipt_state') ==
+        ['publisher_provenance_unavailable', digest, commit, 'refreshed'])
+      assert(status.dig('build_records', 0, 'jobs') == [44] && http.requests == 8)
+      now = Time.now.utc
+      reused = new_http.call
+      assert(adopted.refresh(reused, version, cache, now: now + 1, max_age: 86_400).first['receipt_state'] == 'reused')
+      assert(reused.requests.zero?)
+
+      stale = new_http.call
+      stale_now = now + 86_401
+      assert(adopted.refresh(stale, version, cache, now: stale_now, max_age: 86_400).first['receipt_state'] == 'refreshed')
+      assert(stale.requests == 8)
+
+      changed = Marshal.load(Marshal.dump(cache))
+      changed['responses'].values.first['body'] << ' '
+      assert(adopted.rederive(version, changed, now: now + 1).nil?)
+      assert(adopted.refresh(new_http.call, version, changed, now: now + 1, max_age: 86_400).first['receipt_state'] == 'refreshed')
+
+      path = "#{api}/actions/runs/43/artifacts?per_page=100&page=1"
+      paths[path] = { 'total_count' => 1, 'artifacts' => [{ 'id' => 45, 'name' => 'compiler-provenance' }] }
+      possible, = adopted.refresh(new_http.call, version, nil, now: now, max_age: 86_400)
+      assert(possible['state'] == 'publisher_evidence_requires_verification' &&
+        possible.dig('build_records', 0, 'provenance_artifact_ids') == [45])
+
+      paths.fetch(archives.artifact_url('compiler', version, 'module')).dig('variants', 0, 'files', 0)['sha256'] = 'e' * 64
+      status, retained = adopted.refresh(new_http.call, version, cache, now: stale_now, max_age: 86_400)
+      assert(status.values_at('state', 'reason') == %w[publisher_check_incomplete publisher_identity_changed] && retained == cache)
+
+      paths.delete("#{api}/releases/42/assets?per_page=100&page=1")
+      status, retained = adopted.refresh(new_http.call, version, cache, now: stale_now, max_age: 86_400)
+      assert(status.values_at('state', 'reason', 'last_checked_at') ==
+        ['publisher_check_incomplete', 'provider_http_404', cache.dig('observation', 'checked_at')] && retained == cache)
+      budget = Maintenance::AssessmentHTTP.new(dir, transport: transport, max_requests: 1)
+      assert(adopted.refresh(budget, version, nil, now: now, max_age: 86_400).first['state'] == 'publisher_check_incomplete')
+      assert(budget.requests == 1)
+    end
+  end
+
   test('Metro compatibility binds the exact Kotlin row and inclusive Metro range') do
     metro = Maintenance::AssessmentMetroHistory
     doc = { 'body_sha256' => 'a' * 64, 'body' => <<~MARKDOWN }
