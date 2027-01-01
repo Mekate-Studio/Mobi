@@ -92,7 +92,7 @@ commit and that the queue and published summary include all five routes.
 [Monthly routes PR #259](https://github.com/Mekate-Studio/Mobi/pull/259),
 [Dependency Compatibility workflow](https://github.com/Mekate-Studio/Mobi/actions/workflows/dependency-compatibility.yml).
 
-## Deferred CI optimization for assessment tooling
+## CI routing for assessment tooling
 
 Extend the existing Ubuntu assessment-contract route for maintenance-only
 changes to evidence collection, replay, and reporting. Evaluate a separate
@@ -121,6 +121,21 @@ Full paired native adoption qualification stays local.
 [Active rules for main](https://api.github.com/repos/Mekate-Studio/Mobi/rules/branches/main),
 [PR #234 workflow run](https://github.com/Mekate-Studio/Mobi/actions/runs/50900231627),
 [PR #227 workflow run](https://github.com/Mekate-Studio/Mobi/actions/runs/50794048090).
+
+The existing pull-request classifier routes the adopted Metro provenance checker,
+Metro archive evidence, watch history and its test through the Ubuntu contracts
+when those paths change on their own or with documentation. Classifier and gate
+fixtures cover that selection and mixed changes. Shared assessment entry points,
+packet verification, application, build and routing-policy changes still select
+full validation when mixed with these files.
+
+PR #268 reached the required gate in **18 minutes 22 seconds** from run creation,
+with **1 minute 28 seconds** in Ubuntu contracts. Its shared assessment entry
+point and packet verification changes selected full validation. PR #234's
+**1 minute 26 seconds** remains the hosted assessment-only reference. These
+are observed timings for different PRs. The expanded route still needs a hosted
+measurement on a subsequent assessment-only change.
+[PR #268 required gate](https://github.com/Mekate-Studio/Mobi/actions/runs/53198421090/job/164746644852).
 
 ## Ordered increments
 

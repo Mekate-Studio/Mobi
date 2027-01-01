@@ -74,10 +74,32 @@ for flag in shared_tests android_tests ios_tests android_build ios_build full_va
   assert_output hosted_maintenance_queue "${flag}" false
 done
 
-run_fixture hosted_mixed --assessment-routing ios-app/src/Features/Home/HomeFeature.swift "${provenance_file}"
-assert_output hosted_mixed assessment_only false
-assert_output hosted_mixed assessment_contracts true
-assert_output hosted_mixed full_validation true
+metro_watch_paths=(
+  scripts/maintenance/lib/assessment_adopted_metro.rb
+  scripts/maintenance/lib/assessment_metro_archives.rb
+  scripts/maintenance/lib/watch_history.rb
+  scripts/maintenance/test_watch.rb
+)
+run_fixture hosted_metro_watch --assessment-routing "${metro_watch_paths[@]}" docs/maintenance/release-assessment.md
+assert_output hosted_metro_watch assessment_only true
+assert_output hosted_metro_watch assessment_contracts true
+for flag in docs_only shared_tests android_tests ios_tests android_build ios_build full_validation; do
+  assert_output hosted_metro_watch "${flag}" false
+done
+
+run_fixture local_metro_watch "${metro_watch_paths[@]}"
+assert_output local_metro_watch assessment_only false
+assert_output local_metro_watch assessment_contracts false
+assert_output local_metro_watch full_validation true
+
+for mixed_path in ios-app/src/Features/Home/HomeFeature.swift project.yaml   scripts/maintenance/assessment_cli.rb scripts/maintenance/lib/assessment_packet.rb; do
+  run_fixture hosted_mixed --assessment-routing "${metro_watch_paths[@]}" "${mixed_path}"
+  assert_output hosted_mixed assessment_only false
+  assert_output hosted_mixed assessment_contracts true
+  for flag in shared_tests android_tests ios_tests android_build ios_build full_validation; do
+    assert_output hosted_mixed "${flag}" true
+  done
+done
 
 run_fixture hosted_unlisted --assessment-routing scripts/maintenance/assessment_check.rb
 assert_output hosted_unlisted assessment_only false
