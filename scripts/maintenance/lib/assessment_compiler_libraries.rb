@@ -23,6 +23,7 @@ module Maintenance
     }.freeze
     CLASSIFIER = '[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}'
     CACHE = '{home}/Library/Caches/JetBrains/Kotlin/.m2.cache/'
+    MAPLIBRE_MEMBER_PATH = CACHE + "org/maplibre/gl/android-sdk/#{MAPLIBRE.fetch('version')}/android-sdk-#{MAPLIBRE.fetch('version')}/classes.jar"
     TOOLCHAIN_CACHE = '{cache}/toolchain/.m2.cache/'
     GRADLE_CACHE = '{cache}/gradle/caches/modules-2/files-2.1/'
     AAR_MEMBERS = %w[classes.jar libs/repackaged.jar].freeze

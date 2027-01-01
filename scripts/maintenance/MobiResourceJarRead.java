@@ -25,15 +25,16 @@ public final class MobiResourceJarRead {
     private static final int BUFFER_BYTES = 64 * 1024;
     private static final Target RESOURCE = new Target("MOBI_RESOURCE_JAR", BUFFER_BYTES, 8);
     private static final Target SDK = new Target("MOBI_ANDROID_SDK_JAR", 64 * 1024 * 1024, 32);
+    private static final Target MAPLIBRE = new Target("MOBI_MAPLIBRE_COMPILER_JAR", 1024 * 1024, 64);
     private static final Set<ClassLoader> ENTRY_READERS = Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     private static final Map<FileChannel, Read> CHANNELS = Collections.synchronizedMap(new WeakHashMap<>());
-    private static final Map<Object, CachedIndex> SDK_INDEXES = Collections.synchronizedMap(new WeakHashMap<>());
-    private static final ThreadLocal<String> SDK_MODULE = new ThreadLocal<>();
+    private static final Map<Object, CachedIndex> SCOPED_INDEXES = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final ThreadLocal<String> COMPILER_MODULE = new ThreadLocal<>();
     private static final ThreadLocal<Index> INDEX = new ThreadLocal<>();
 
     private record Read(Target target, boolean entry) {}
     private record Index(Target target, String proof) {}
-    private record CachedIndex(String proof, String originModule, int originSequence) {}
+    private record CachedIndex(Target target, String proof, String originModule, int originSequence) {}
 
     private static final class Target {
         final String path;
@@ -57,6 +58,7 @@ public final class MobiResourceJarRead {
 
     private static Target target(String path) {
         if (RESOURCE.matches(path)) return RESOURCE;
+        if (MAPLIBRE.matches(path)) return MAPLIBRE;
         return SDK.matches(path) ? SDK : null;
     }
 
@@ -143,35 +145,36 @@ public final class MobiResourceJarRead {
         INDEX.remove();
         if (index == null || index.target() != target) return;
         int sequence = record(target, "index", index.proof());
-        String module = SDK_MODULE.get();
-        if (target == SDK && module != null && sequence >= 0) {
-            SDK_INDEXES.put(handler, new CachedIndex(index.proof(), module, sequence));
+        String module = COMPILER_MODULE.get();
+        if (target != RESOURCE && module != null && sequence >= 0) {
+            SCOPED_INDEXES.put(handler, new CachedIndex(target, index.proof(), module, sequence));
         }
     }
 
     public static void openedCachedRoot(Object result, Object handler, String path) {
-        String module = SDK_MODULE.get();
+        String module = COMPILER_MODULE.get();
         if (result == null || module == null || !path.isEmpty()) return;
-        CachedIndex index = SDK_INDEXES.get(handler);
+        CachedIndex index = SCOPED_INDEXES.get(handler);
         if (index != null && !module.equals(index.originModule())) {
-            record(SDK, "cached", index.proof(), index.originSequence());
+            record(index.target(), "cached", index.proof(), index.originSequence());
         }
     }
 
     public static void beginCompiler(String module, String classpath) {
-        SDK_MODULE.remove();
-        if (SDK.path == null || classpath == null || module == null || !module.matches("[a-z0-9][a-z0-9_-]{0,99}")) return;
+        COMPILER_MODULE.remove();
+        if (classpath == null || module == null || !module.matches("[a-z0-9][a-z0-9_-]{0,99}")) return;
         var entries = new StringTokenizer(classpath, File.pathSeparator);
         while (entries.hasMoreTokens()) {
-            if (entries.nextToken().equals(SDK.path)) {
-                SDK_MODULE.set(module);
+            String path = entries.nextToken();
+            if (SDK.matches(path) || MAPLIBRE.matches(path)) {
+                COMPILER_MODULE.set(module);
                 return;
             }
         }
     }
 
     public static void endCompiler() {
-        SDK_MODULE.remove();
+        COMPILER_MODULE.remove();
     }
 
     private static int record(Target target, String type, String proof) {
@@ -186,8 +189,8 @@ public final class MobiResourceJarRead {
         if (target.events == target.maxEvents) type = "overflow";
         // A Toolchain JVM can compile two modules at once. Record the module
         // passed to this compiler invocation on its executing thread.
-        String module = SDK_MODULE.get();
-        String scope = target == SDK ? "\t" + (module == null ? "-" : module) + (origin >= 0 ? "\t" + origin : "") : "";
+        String module = COMPILER_MODULE.get();
+        String scope = target != RESOURCE ? "\t" + (module == null ? "-" : module) + (origin >= 0 ? "\t" + origin : "") : "";
         try {
             Files.writeString(Path.of(target.output, "compiler-" + pid + "-" + target.events + ".tsv"), type + "\t" + nanos + "\t" + proof + scope + "\n",
                     StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);

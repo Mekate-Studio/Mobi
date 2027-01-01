@@ -9,6 +9,8 @@ module Maintenance
   module AssessmentAndroidAppOwnership
     AAR_PROOF = 'android_app_aar_ownership'
     AAR_CLASSPATH_PROOF = 'android_app_aar_classpath_ownership'
+    MAPLIBRE_COMPILER_PROOF = 'maplibre_android_classpath_ownership'
+    MAPLIBRE_COMPILER_GAP = 'maplibre_android_compiler_member_bytes_unproven'
     JAR_CLASSPATH_PROOF = 'android_app_jar_classpath_ownership'
     CHECKSUM_PROOF = 'android_app_checksum_jar_ownership'
     CHECKSUM_PROOFS = [CHECKSUM_PROOF, JAR_CLASSPATH_PROOF].freeze
@@ -262,6 +264,51 @@ module Maintenance
 
       AssessmentOwnership.identity!(identity)
       identity
+    end
+
+    def maplibre_compiler_reads(capture, traces)
+      path = AssessmentCompilerLibraries::MAPLIBRE_MEMBER_PATH
+      identity = fingerprint(capture, path)
+      calls = capture.fetch('invocations').select do |call|
+        call.fetch('library_inputs').any? { |input| input['path'] == path }
+      end
+      return if calls.empty? || calls.any? do |call|
+        call.values_at('producer', 'module', 'platform', 'input_gaps') != ['kotlin-compilation', 'android-app', 'android', []] ||
+          call.fetch('library_inputs').any? { |input| input['path'] == path && input['role'] != 'classpath' }
+      end
+
+      reader = AssessmentAndroidResourceJar
+      reader.scoped_compiler_reads(capture, traces, identity, calls, capture[reader::MAPLIBRE_CAPTURE],
+        byte_limit: reader::MAPLIBRE_JAR_LIMIT, event_limit: reader::MAPLIBRE_EVENTS_PER_COMMAND)
+    rescue Failure, KeyError, TypeError, NoMethodError
+      nil
+    end
+
+    def bind_maplibre_compiler(reads, aar_proof)
+      component = AssessmentCompilerLibraries::MAPLIBRE
+      incomplete = { 'state' => 'incomplete', 'component' => component, 'gaps' => [MAPLIBRE_COMPILER_GAP] }
+      return incomplete unless reads && reads['state'] == 'compiler_archive_bytes_matched'
+
+      path = AssessmentCompilerLibraries::MAPLIBRE_MEMBER_PATH
+      rows = Array(aar_proof && aar_proof['bindings']).select { |row| row['path'] == path }
+      return incomplete unless rows.map { |row| row.fetch('task') }.sort == TASKS.values.sort &&
+        rows.all? do |row|
+          row.values_at('state', 'component', 'member', 'local_archive_state', 'identity') ==
+            ['matched', component, 'classes.jar', 'publisher_match', reads.fetch('identity')]
+        end
+
+      spans = reads.fetch('matched_spans')
+      return incomplete unless spans.any? { |span| span.fetch('entry_reads').positive? } &&
+        spans.map { |span| span.fetch('span_id') }.sort ==
+        rows.flat_map { |row| row.fetch('consumers').map { |consumer| consumer.fetch('span_id') } }.sort
+
+      references = rows.map { |row| row.fetch('reference_sha256') }.uniq
+      receipts = rows.map { |row| row.fetch('publisher_receipt_sha256') }.uniq
+      return incomplete unless references.one? && receipts.one?
+
+      { 'state' => 'matched', 'component' => component, 'path' => path, 'member' => 'classes.jar',
+        'identity' => reads.fetch('identity'), 'compiler_reads' => reads, 'reference_sha256' => references.first,
+        'publisher_receipt_sha256' => receipts.first, 'gaps' => [] }
     end
 
     def bind(selection, libraries, key, checksums: {}, guava_metadata: nil)

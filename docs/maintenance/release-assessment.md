@@ -1728,6 +1728,14 @@ it. The report counts matches by member and graph scope and identifies
 matches based on the selected member alone. This reuses the publication queue
 without additional provider requests.
 
+For the adopted MapLibre Android SDK 13.3.0, native assessment also observes
+Kotlin reading the exact extracted `classes.jar`. The observer hashes the
+read-only snapshot it passes to the compiler, then joins the read events to
+the app's Debug main and test spans. Both spans and the enclosing AAR must
+match the verified publisher receipt. Missing or changed read evidence keeps
+MNT-02 open. Successful binding adds verified compiler ownership to the
+existing deduplicated MNT-03 MapLibre advisory query.
+
 The same Android app compiler and graph binding covers the direct
 `kotlin-stdlib`, `kotlin-stdlib-jdk7` and `kotlin-stdlib-jdk8` JARs in Debug main
 and test. The selected coordinates must match the executed Kotlin version.

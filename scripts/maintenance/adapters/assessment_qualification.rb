@@ -446,6 +446,11 @@ module Maintenance
             'launch_count', 'fingerprinted_maven_inputs', 'runtime_publisher_matches', 'runtime_publications', 'local_jar', 'gaps', 'reason')
             .merge('sha256' => Maintenance.digest(proof))
         end
+        key = AssessmentAndroidAppOwnership::MAPLIBRE_COMPILER_PROOF
+        if (proof = libraries[key])
+          library_summary[key] = proof.slice('state', 'component', 'member', 'identity', 'gaps')
+            .merge('sha256' => Maintenance.digest(proof), 'selected_spans' => proof.dig('compiler_reads', 'selected_spans'))
+        end
         [phase, receipt.slice('state', 'advisory_state', 'queries_sha256', 'findings', 'reasons').merge('query_count' => receipt['queries'].size, 'receipt_sha256' => Maintenance.file_sha(path),
           'compiler_plugin_ownership' => plugin.slice('state', 'selected_plugins', 'verified_plugins', 'gaps', 'selected_classpath_proven').merge('sha256' => Maintenance.digest(plugin)),
           'compiler_service_artifacts' => plugin['service_artifacts'] || AssessmentServices.limits!.merge('state' => 'incomplete', 'artifacts' => [], 'gaps' => ['selected_service_artifacts_unavailable']),

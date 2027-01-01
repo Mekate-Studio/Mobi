@@ -192,6 +192,12 @@ module Maintenance
       end
       gaps << 'selected_build_owner_classpaths_unproven' unless ownership['selected_classpath_proven'] == true
       gaps << 'embedded_claims_need_independent_byte_attribution' if archives.any? { |archive| !archive['metadata'].empty? } && provenance['identity_authority'] != 'independent_byte_references'
+      maplibre = if capture.key?(AssessmentAndroidResourceJar::MAPLIBRE_CAPTURE)
+                   { AssessmentAndroidAppOwnership::MAPLIBRE_COMPILER_PROOF =>
+                     { 'reads' => AssessmentAndroidAppOwnership.maplibre_compiler_reads(capture, compiler_traces) } }
+                 else
+                   {}
+                 end
       { 'queries' => queries.uniq.sort_by { |query| JSON.generate(query) }, 'origins' => origins.transform_values { |value| value.uniq.sort },
         'gaps' => gaps.uniq.sort, 'archive_claims' => claims.uniq, 'downloaded_archive_count' => archives.size, 'swift_locked_package_count' => swift.size,
         'plugin_requirements' => plugin_requirements, 'library_requirements' => library_requirements,
@@ -221,7 +227,7 @@ module Maintenance
           AssessmentIosSdkInventory::PROOF => sdk_inventory,
           'byte_bindings' => ownership.slice('state', 'authority', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(ownership)),
           'compiler_classpaths' => classpaths.slice('state', 'coverage', 'gaps').merge('sha256' => Maintenance.digest(classpaths)))
-          .merge(jvm_images, native_compiler, sdk_stubs) }
+          .merge(jvm_images, native_compiler, sdk_stubs) }.merge(maplibre)
     rescue KeyError, TypeError, NoMethodError, URI::InvalidURIError
       raise Failure, 'Malformed assessment security provenance'
     end
@@ -898,6 +904,11 @@ module Maintenance
           libraries[key] = proof
           libraries['gaps'] = (libraries.fetch('gaps') | proof.fetch('gaps')).sort
         end
+        if (selection = inputs.fetch(phase)[AssessmentAndroidAppOwnership::MAPLIBRE_COMPILER_PROOF])
+          libraries[AssessmentAndroidAppOwnership::MAPLIBRE_COMPILER_PROOF] = AssessmentAndroidAppOwnership.bind_maplibre_compiler(
+            selection.fetch('reads'), libraries[AssessmentAndroidAppOwnership::AAR_CLASSPATH_PROOF])
+          libraries['gaps'] |= libraries.fetch(AssessmentAndroidAppOwnership::MAPLIBRE_COMPILER_PROOF).fetch('gaps')
+        end
         if (selection = inputs.fetch(phase)['swift_exporter_classpath_selection'])
           urls = selection.fetch('bindings', []).filter_map { |row| row.dig('lead', 'url') }
           whole = libraries.fetch('references', []).select { |row| row['authority'] == 'published_artifact_bytes' && urls.include?(row['url']) }
@@ -941,8 +952,16 @@ module Maintenance
           end
           digest = Maintenance.digest(query)
           receipt['origins'][digest] = (Array(receipt['origins'][digest]) + ['published_compiler_library_binding']).uniq.sort
-          { 'path' => binding['path'], 'identity' => binding['identity'], 'query_sha256' => digest,
+          verified = { 'path' => binding['path'], 'identity' => binding['identity'], 'query_sha256' => digest,
             'advisory_state' => receipt['advisory_state'], 'reference_sha256' => binding['reference_sha256'] }
+          maplibre = libraries[AssessmentAndroidAppOwnership::MAPLIBRE_COMPILER_PROOF]
+          if maplibre && maplibre.values_at('state', 'path', 'reference_sha256') ==
+             ['matched', binding['path'], binding['reference_sha256']]
+            receipt['origins'][digest] |= ['verified_maplibre_compiler_member']
+            receipt['origins'][digest].sort!
+            verified['compiler_reads_sha256'] = maplibre.dig('compiler_reads', 'evidence_sha256')
+          end
+          verified
         end
         receipt['byte_references'] = archive_evidence.fetch(phase)
         receipt['selected_archive_ownership'] = selected_archive_ownership(input, libraries, receipt['byte_references']) if input.key?('selected_archive_inventory')
