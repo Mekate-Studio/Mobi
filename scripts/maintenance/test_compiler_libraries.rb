@@ -663,6 +663,22 @@ module CompilerLibrariesTest
       libraries = queue.collect(http, { 'baseline' => inputs, 'candidate' => inputs }).fetch('baseline')
       assert(APP_OWNERS.bind(selection, libraries, AAR_CLASSPATH_PROOF).values_at('state', 'selected_bindings', 'matched_bindings') ==
         ['matched', 4, 4])
+      cross_endpoint = Marshal.load(Marshal.dump(libraries))
+      central_aar = cross_endpoint.fetch('references').find { |reference| reference.dig('component', 'name') == 'sheet' }
+      lead_url = central_aar.fetch('url')
+      selected_digest = Maintenance.digest(central_aar)
+      alternate = (Maintenance::AssessmentCompilerPlugins.publication_receipt_urls(lead_url) - [lead_url]).fetch(0)
+      [alternate, alternate.sub('/sheet/1.0/', '/sheet/2.0/')].each_with_index do |publisher_url, index|
+        central_aar['request_url'] = publisher_url
+        corrected_digest = Maintenance.digest(central_aar)
+        cross_endpoint.fetch('bindings').each do |binding|
+          binding['reference_sha256'] = corrected_digest if binding['reference_sha256'] == selected_digest
+        end
+        selected_digest = corrected_digest
+        proof = APP_OWNERS.bind(selection, cross_endpoint, AAR_CLASSPATH_PROOF)
+        assert(proof.fetch('matched_bindings') == (index.zero? ? 4 : 2))
+      end
+
       proof = APP_OWNERS.bind(wrong_version, libraries, AAR_CLASSPATH_PROOF)
       assert(proof.values_at('state', 'selected_bindings', 'matched_bindings', 'unmatched_reasons') ==
         ['incomplete', 4, 3, { 'android_app_aar_classpath_version_mismatch' => 1 }])

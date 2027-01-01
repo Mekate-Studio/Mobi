@@ -246,6 +246,51 @@ module PublicationQueueTest
     end
   end
 
+  test('Central mirror reuse keeps the publisher URL and rejects stale or changed source bytes offline') do
+    registry_key = 'KOTLIN_DEFAULT_MAVEN_CENTRAL_URL'
+    previous_registry = ENV[registry_key]
+    ENV[registry_key] = 'https://repo.maven.apache.org/maven2'
+    fixture(1) do |directory, specs, transport|
+      clock = Time.now.utc
+      cache, report, path = checksum_packet(directory, specs, transport)
+      canonical = report.fetch('provider_evidence').first
+      ENV[registry_key] = 'https://maven-central.storage-download.googleapis.com/maven2'
+      mirror = Marshal.load(Marshal.dump(specs))
+      mirror.values.each do |phase|
+        phase.fetch('inputs').each do |input|
+          lead = input.fetch('lead')
+          lead['url'] = lead.fetch('url').sub('repo.maven.apache.org', 'maven-central.storage-download.googleapis.com')
+        end
+      end
+      client = http(directory, ->(_url) { raise 'unexpected provider request' })
+      now = clock
+      runner = queue(directory, checksum_cache: cache, now: -> { now }, max_age_seconds: 30)
+      with_limits('requests' => 0) do
+        result = runner.collect(client, mirror)
+        assert(client.requests.zero? && client.charged_bytes.zero?)
+        assert(client.receipts.first.values_at('url', 'retrieved_at') == canonical.values_at('url', 'retrieved_at'))
+        assert(result.values.all? do |phase|
+          reference = phase.fetch('references').first
+          reference['url'].include?('maven-central.storage-download.googleapis.com') &&
+            reference['request_url'] == canonical.fetch('url') && phase.dig('coverage', 'verified_inputs') == 1
+        end)
+        assert(runner.collect(client, mirror) == result)
+
+        donor = File.join(File.dirname(path), 'evidence', canonical.fetch('sha256') + '.body')
+        original = File.binread(donor)
+        File.binwrite(donor, 'X' + original.byteslice(1..))
+        reject('publication_body_changed') { runner.collect(client, mirror) }
+        File.binwrite(donor, original)
+
+        now = clock + 31
+        reject('publication_response_stale_or_future') { runner.collect(client, mirror) }
+        assert(client.requests.zero?)
+      end
+    end
+  ensure
+    ENV[registry_key] = previous_registry
+  end
+
   test('an unusable newer checksum can fall back to another fresh sealed source') do
     fixture(1) do |directory, specs, transport|
       older = Time.now.utc - 10

@@ -14,6 +14,10 @@ module Maintenance
     MAX_ROOTS = 16
     MAX_ARTIFACT = 8 * 1024 * 1024
     MAX_REFERENCE_BYTES = 32 * 1024 * 1024
+    MAVEN_CENTRAL_ENDPOINTS = %w[
+      https://repo.maven.apache.org/maven2
+      https://maven-central.storage-download.googleapis.com/maven2
+    ].freeze
     module_function
 
     def compose_mapping(authority, version)
@@ -109,9 +113,21 @@ module Maintenance
     def artifact_url(component, registry = nil)
       component!(component)
       root = (registry || ENV.fetch('KOTLIN_DEFAULT_MAVEN_CENTRAL_URL', 'https://repo.maven.apache.org/maven2')).delete_suffix('/')
-      raise Failure, 'unsupported_plugin_reference_registry' unless root.match?(%r{\Ahttps://(?:repo\.maven\.apache\.org|maven-central\.storage-download\.googleapis\.com)/maven2\z})
+      raise Failure, 'unsupported_plugin_reference_registry' unless MAVEN_CENTRAL_ENDPOINTS.include?(root)
       root = 'https://dl.google.com/dl/android/maven2' if component['group'].start_with?('androidx.', 'com.android.')
       root + '/' + component['group'].tr('.', '/') + '/' + component['name'] + '/' + component['version'] + '/' + component['name'] + '-' + component['version'] + '.jar'
+    end
+
+    def publication_receipt_urls(url)
+      endpoint = MAVEN_CENTRAL_ENDPOINTS.find { |root| url.start_with?(root + '/') }
+      return [url] unless endpoint
+
+      path = url.delete_prefix(endpoint)
+      return [url] unless path.match?(%r{\A(?:/[A-Za-z0-9_][A-Za-z0-9_.+-]*)+\.(?:aar|jar|klib)(?:\.sha256)?\z})
+
+      # A Central mirror selects the same publication path. Preserve the
+      # actual response URL and prefer the canonical endpoint when available.
+      MAVEN_CENTRAL_ENDPOINTS.map { |root| root + path }
     end
 
     def collect_pair(http, specifications)

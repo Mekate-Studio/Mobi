@@ -261,7 +261,7 @@ module Maintenance
       match[1].downcase
     end
 
-    def reference(http, url, rows, fetch:, artifact_fallback: false, maplibre_archive: nil, jar_fallback: nil, retained_body: false)
+    def reference(http, url, rows, fetch:, artifact_fallback: false, maplibre_archive: nil, jar_fallback: nil, retained_body: false, receipt_source: nil)
       root = rows.first.fetch('lead').slice('component', 'extension', 'classifier', 'url')
       members = rows.filter_map { |row| row.dig('lead', 'member') }.uniq.sort
       needs_member = !members.empty?
@@ -296,13 +296,19 @@ module Maintenance
       end
       raise Failure, 'compiler_library_reference_body_limit' unless body.is_a?(String) && body.bytesize.positive? && body.bytesize <= body_limit
       sha = Digest::SHA256.hexdigest(body)
-      receipt = http.receipts.find { |row| row['url'] == request_url && row['sha256'] == sha && row['bytes'] == body.bytesize && row['request_sha256'] == Maintenance.digest(nil) }
-      raise Failure, 'compiler_library_reference_receipt_missing' unless receipt
+      publication_url = receipt_source ? receipt_source.call(request_url) : request_url
+      receipt = http.receipts.find do |row|
+        row.values_at('url', 'sha256', 'bytes', 'request_sha256') == [publication_url, sha, body.bytesize, Maintenance.digest(nil)]
+      end
+      unless receipt && (publication_url == request_url ||
+        (receipt['retained_from_packet_sha256'] && AssessmentCompilerPlugins.publication_receipt_urls(request_url).include?(publication_url)))
+        raise Failure, 'compiler_library_reference_receipt_missing'
+      end
       identity = full_body ? { 'sha256' => sha, 'bytes' => body.bytesize } : { 'sha256' => checksum }
       raise Failure, 'compiler_library_published_bytes_differ' if full_body && scoped_identity && identity != scoped_identity
 
       result = root.merge('state' => 'collected', 'authority' => full_body ? 'published_artifact_bytes' : 'published_sha256_sidecar',
-        'request_url' => request_url, 'retrieved_at' => receipt.fetch('retrieved_at'), 'receipt_sha256' => Maintenance.digest(receipt), 'identity' => identity)
+        'request_url' => publication_url, 'retrieved_at' => receipt.fetch('retrieved_at'), 'receipt_sha256' => Maintenance.digest(receipt), 'identity' => identity)
       if needs_member
         # Both selected member names and phases use the same published AAR body.
         # Keep each member result separate so a sibling cannot satisfy the input.

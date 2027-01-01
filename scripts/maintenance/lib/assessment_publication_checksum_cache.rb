@@ -123,6 +123,8 @@ module Maintenance
       return unless File.realpath(@parent) == @parent
 
       packet = named_file || report_path(run)
+      return load_adopted_aar_source(reference) if !named_file && !File.exist?(packet)
+
       owner = named_file ? File.expand_path('../../../..', packet) : @root
       report, path, seal = AssessmentPacket.read(owner, packet)
       receipts = report.fetch('provider_evidence')
@@ -137,6 +139,59 @@ module Maintenance
         'receipts' => reusable.filter_map { |url, rows| [url, rows.first] if rows.one? }.to_h }
     rescue Failure, SystemCallError, JSON::ParserError, KeyError, TypeError, NoMethodError
       nil
+    end
+
+    def load_adopted_aar_source(reference)
+      directory = File.join(@parent, 'adopted-aar-rehearsals', reference.fetch('run_id'))
+      return unless File.realpath(directory) == directory
+
+      report = adopted_aar_json(directory, 'report.json', 'packet_sha256')
+      return unless report.values_at('kind', 'state', 'packet_sha256') ==
+        ['adopted_android_aar_ownership_rehearsal', 'verified_scoped', reference.fetch('packet_sha256')] &&
+        report.dig('binding', 'run_id') == reference.fetch('run_id') &&
+        report['adoption_authorized'] == false
+
+      phases = report.fetch('phases')
+      return unless phases.keys.sort == %w[baseline candidate] && phases.values.all? do |phase|
+        phase['ownership_state'] == 'matched' && phase['verified_members'] == phase['selected_members'] &&
+          phase['verified_owners'] == phase['selected_owners'] && phase.fetch('verified_members').positive?
+      end
+
+      ledger = adopted_aar_json(directory, 'provider-budget.json', 'sha256')
+      checkpoint = adopted_aar_json(directory, 'publication-checkpoint.json', 'packet_sha256')
+      return unless ledger['binding'] == report['binding'] && checkpoint['binding'] == report['binding'] &&
+        report.fetch('provider_ledger_sha256') == Maintenance.file_sha(File.join(directory, 'provider-budget.json')) &&
+        report.fetch('publication_checkpoint_sha256') == checkpoint.fetch('packet_sha256') &&
+        checkpoint.dig('queue', 'pending_publications') == 0 &&
+        ledger.values_at('request_limit', 'byte_limit') == [384, 256 * 1024 * 1024]
+
+      queue_path = File.join(directory, 'publication-queue.json')
+      return unless checkpoint.fetch('queue_sha256') == Maintenance.file_sha(queue_path)
+
+      require_relative 'assessment_publication_queue'
+      queue = AssessmentPublicationQueue.read(queue_path)
+      receipts = ledger.fetch('receipts')
+      return unless receipts.is_a?(Array) && receipts.size <= MAX_RECEIPTS
+
+      aar = receipts.select do |receipt|
+        url = receipt['url']
+        direct_artifact?(receipt) && url.end_with?('.aar') &&
+          queue.dig('responses', url, 'state') == 'success' && queue.dig('responses', url, 'receipt') == receipt
+      end.group_by { |receipt| receipt.fetch('url') }
+      { 'reference' => reference, 'directory' => directory,
+        'receipts' => aar.filter_map { |url, rows| [url, rows.first] if rows.one? }.to_h }
+    rescue Failure, SystemCallError, JSON::ParserError, KeyError, TypeError, NoMethodError
+      nil
+    end
+
+    def adopted_aar_json(directory, name, key)
+      file = File.join(directory, name)
+      raise Failure, 'Unsafe adopted AAR evidence' unless File.file?(file) && !File.symlink?(file) && File.size(file) <= 8 * 1024 * 1024
+
+      value = JSON.parse(File.read(file))
+      raise Failure, 'Adopted AAR evidence digest changed' unless value.fetch(key) == Maintenance.digest(value.except(key))
+
+      value
     end
 
     def report_path(run)
