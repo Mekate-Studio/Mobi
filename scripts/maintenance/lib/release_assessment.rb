@@ -16,6 +16,7 @@ require_relative 'assessment_toolchain_prereleases'
 require_relative 'assessment_android_sdk_platform'
 require_relative 'assessment_compiler_libraries'
 require_relative 'assessment_embedded_packaging'
+require_relative 'assessment_embedded_publisher'
 require_relative 'assessment_attestation_delivery'
 require_relative 'assessment_retained_provider'
 require_relative '../adapters/kotlin_watch'
@@ -403,7 +404,9 @@ module Maintenance
         uri.host == 'github.com' && uri.path.match?(%r{\A/[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.git\z})
       else
         HOSTS.include?(uri.host) || (payload.nil? &&
-          (AssessmentKotlinBuildRecords.valid_request?(uri) || AssessmentKotlinBuildArtifactBinding.valid_ci_request?(uri, max_bytes) ||
+          ((max_bytes <= AssessmentEmbeddedPublisher::KEY_BYTES &&
+            (AssessmentEmbeddedPublisher::OPENPGP_KEY.match?(url) || AssessmentEmbeddedPublisher::UBUNTU_KEY.match?(url))) ||
+           AssessmentKotlinBuildRecords.valid_request?(uri) || AssessmentKotlinBuildArtifactBinding.valid_ci_request?(uri, max_bytes) ||
             (defined?(AssessmentToolchainNotes) && AssessmentToolchainNotes.request?(uri)) ||
             (defined?(AssessmentToolchainLaunchNotes) && AssessmentToolchainLaunchNotes.request?(uri))))
       end
@@ -503,6 +506,36 @@ module Maintenance
       read_jar_range(url, total, offset, length, etag: etag)
     end
 
+    def embedded_packaging_range(url, total, offset, length, etag: nil)
+      unless AssessmentEmbeddedPublisher::NETTY.match?(url) && total.is_a?(Integer) && total.between?(1, MAX_BYTES) &&
+             length.is_a?(Integer) && length.between?(1, AssessmentEmbeddedPublisher::DIRECTORY_BYTES) &&
+             offset.is_a?(Integer) && offset.between?(0, total - length)
+        raise Failure, 'embedded_packaging_range_scope_invalid'
+      end
+
+      digest = Maintenance.digest(AssessmentEmbeddedPublisher.range_request(offset, length, etag))
+      key = [url, digest, nil]
+      if (body = @cache[key])
+        receipt = @receipts.reverse.find do |row|
+          row.values_at('url', 'request_sha256') == [url, digest] &&
+            AssessmentEmbeddedPublisher.range_receipt?(row, url, total, offset, length, etag, Time.now.utc, @release_max_age)
+        end
+        raise Failure, 'embedded_packaging_range_checkpoint_changed' unless receipt &&
+          [Digest::SHA256.hexdigest(body), body.bytesize] == receipt.values_at('sha256', 'bytes')
+
+        return [body, receipt]
+      end
+
+      body, receipt = read_jar_range(url, total, offset, length, etag: etag, allow_initial_etag: true)
+      receipt = receipt.merge('scope' => 'embedded_packaging_range', 'transport' => 'https',
+        'transport_sha256' => Maintenance.file_sha('/usr/bin/curl'), 'request_accept' => '*/*')
+      File.binwrite(File.join(@output, receipt.fetch('sha256') + '.body'), body)
+      @receipts << receipt
+      @cache[key] = body
+      save_checkpoint
+      [body, receipt]
+    end
+
     def selected_jar_range(component, total, offset, length, etag: nil)
       # Reconstruct the primary publication URL under the configured registry.
       # Callers must bind the total to the exact archive selected in both phases.
@@ -515,12 +548,18 @@ module Maintenance
     end
 
     # A range has its own receipt and never enters the whole-response cache.
-    def read_jar_range(url, total, offset, length, etag:)
+    def read_jar_range(url, total, offset, length, etag:, allow_initial_etag: false)
       raise Failure, 'Controlled fixture does not support publisher range requests' if @fixture_sha256 || @in_catalog_fixture
 
       strong_etag = /\A"[\x21\x23-\x7e]{1,128}"\z/
+      matched_etag = etag.is_a?(String) && etag.match?(strong_etag)
+      tag_valid = if offset == 0
+                    etag.nil? || allow_initial_etag && matched_etag
+                  else
+                    matched_etag
+                  end
       unless total && offset.is_a?(Integer) && length.is_a?(Integer) && length.between?(1, MAX_BYTES) &&
-          offset.between?(0, total - length) && (offset.zero? ? etag.nil? : etag.is_a?(String) && etag.match?(strong_etag))
+             offset.between?(0, total - length) && tag_valid
         raise Failure, 'invalid_compiler_jar_range'
       end
 

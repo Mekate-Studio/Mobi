@@ -568,6 +568,9 @@ module Maintenance
           capture = AssessmentEmbeddedClasses.capture({ 'cache' => @cache, 'home' => @env.fetch('HOME') }, selections,
             controls: @control, toolchain: @version)
           write_evidence('embedded-classes', capture)
+          if selections.any? && (tools = AssessmentEmbeddedPublisher.capture_tools(@cache, @control))
+            write_evidence('embedded-publisher-tools', tools)
+          end
         end
         antlr = AssessmentEmbeddedAntlr.selection(data, data.fetch('selected_artifact_bindings'))
         if antlr

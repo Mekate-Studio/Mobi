@@ -4057,6 +4057,205 @@ module ReleaseAssessmentTest
     end
   end
 
+  test('stale embedded publisher bytes refresh by exact SHA-256 and reuse the receipt on paired resume') do
+    embedded = Maintenance::AssessmentEmbeddedClasses
+    http_client = Maintenance::AssessmentHTTP
+    assembler = "import sys,zipfile; archive=zipfile.ZipFile(sys.stdout.buffer,'w'); " \
+      "archive.writestr('example/origin/Example.class',bytes.fromhex('cafebabe01')); archive.close()"
+    body, _, status = Open3.capture3('/usr/bin/python3', '-c', assembler, binmode: true)
+    assert(status.success?)
+    identity = { 'sha256' => Digest::SHA256.hexdigest(body), 'bytes' => body.bytesize }
+    component = { 'group' => 'example', 'name' => 'embedded', 'version' => '1.0' }
+    required = [{ 'scope' => 'cache', 'path' => 'selected.jar', 'identity' => identity, 'claims' => [component] }]
+    phases = %w[baseline candidate]
+    url = Maintenance::AssessmentCompilerPlugins.artifact_url(component)
+    checksum_url = url + '.sha256'
+    checksum_limit = Maintenance::AssessmentCompilerLibraries::MAX_CHECKSUM
+
+    Dir.mktmpdir do |raw|
+      root = File.realpath(raw)
+      File.binwrite(File.join(root, 'selected.jar'), body)
+      captured = embedded.capture({ 'cache' => root }, required)
+      donor = http_client.new(root, transport: ->(_url) { body })
+      donor.get(url, json: false)
+      receipt = donor.receipts.first.merge('retrieved_at' => (Time.now.utc - 7200).iso8601)
+      source = { 'reference' => { 'packet_sha256' => 'a' * 64 }, 'directory' => root, 'receipts' => { url => receipt } }
+      compare = lambda do |client|
+        embedded.compare(client, phases.to_h { |phase| [phase, captured] }, phases.to_h { |phase| [phase, required] },
+          {}, retained_sources: [source], max_age: 3600)
+      end
+
+      checkpoint = File.join(root, 'provider-budget.json')
+      limits = { max_requests: 1, max_total_bytes: checksum_limit, checkpoint: checkpoint,
+        checkpoint_binding: { 'fixture' => 'embedded-checksum-refresh' } }
+      refresh = http_client.new(root, **limits, transport: lambda do |request|
+        assert(request == checksum_url)
+        identity.fetch('sha256')
+      end)
+      result = compare.call(refresh)
+      assert(refresh.requests == 1 && refresh.charged_bytes == 64)
+      assert(result.values.all? do |phase|
+        phase.values_at('state', 'selected', 'verified') == ['complete', 1, 1] &&
+          phase.fetch('publisher_revalidations') == [{
+            'url' => url, 'identity' => identity, 'retained_from_packet_sha256' => 'a' * 64,
+            'publisher_receipt_sha256' => Maintenance.digest(receipt), 'publisher_receipt' => receipt, 'checksum_url' => checksum_url,
+            'checksum_receipt_sha256' => Maintenance.digest(refresh.receipts.first)
+          }]
+      end)
+      resume = http_client.new(root, **limits, resume: true, transport: ->(_url) { raise 'unexpected new provider call' })
+      assert(compare.call(resume) == result && resume.requests == 1 && resume.charged_bytes == 64 &&
+        resume.deadline_at.iso8601(6) == refresh.deadline_at.iso8601(6))
+
+      capture = Time.now.utc - 172_800
+      archived = refresh.receipts.first.merge('retrieved_at' => capture.iso8601)
+      archived_receipt = receipt.merge('retrieved_at' => (capture - 7200).iso8601)
+      replay_dir = File.join(root, 'recorded')
+      evidence_dir = File.join(replay_dir, 'evidence')
+      FileUtils.mkdir_p(evidence_dir)
+      checksum_body = archived.fetch('sha256') + '.body'
+      FileUtils.cp(File.join(root, checksum_body), File.join(evidence_dir, checksum_body))
+      replay = Maintenance::AssessmentSelectedEmbeddedReplay::RecordedHTTP.new(replay_dir,
+        { 'receipts' => [archived], 'failures' => [] }, capture, 3600)
+      source.fetch('receipts')[url] = archived_receipt
+      historical = compare.call(replay)
+      assert(historical.values.all? do |phase|
+        phase['state'] == 'complete' && phase.dig('publisher_revalidations', 0, 'checksum_receipt_sha256') ==
+          Maintenance.digest(archived)
+      end)
+      source.fetch('receipts')[url] = receipt
+
+      mismatch = http_client.new(root, transport: lambda do |request|
+        assert(request == checksum_url)
+        'f' * 64
+      end)
+      rejected = compare.call(mismatch)
+      assert(mismatch.requests == 1 && rejected.values.all? do |phase|
+        phase.values_at('state', 'verified') == ['incomplete', 0] &&
+          phase.dig('archives', 0, 'claims', 0, 'reason') == 'embedded_publisher_bytes_changed'
+      end)
+
+      missing = http_client.new(root, max_requests: 2, max_total_bytes: checksum_limit + body.bytesize,
+        transport: lambda do |request|
+          raise Maintenance::Failure, 'provider_http_404' if request == checksum_url
+          assert(request == url)
+          body
+        end)
+      assert(compare.call(missing).values.all? { |phase| phase['state'] == 'complete' })
+      assert(missing.requests == 2 && missing.charged_bytes == checksum_limit + body.bytesize)
+    end
+  end
+
+  test('Netty wrapper ranges refuse changed bytes and resume under the shared provider checkpoint') do
+    embedded = Maintenance::AssessmentEmbeddedClasses
+    http_client = Maintenance::AssessmentHTTP
+    member = Maintenance::AssessmentEmbeddedPublisher::NETTY_MEMBER
+    assembler = "import io,sys,zipfile; archive=zipfile.ZipFile(sys.stdout.buffer,'w'); " \
+      "archive.writestr(sys.argv[1],b'<project>selected shade recipe</project>'); archive.close()"
+    body, _, status = Open3.capture3('/usr/bin/python3', '-c', assembler, member, binmode: true)
+    assert(status.success?)
+    identity = { 'sha256' => Digest::SHA256.hexdigest(body), 'bytes' => body.bytesize }
+    url = 'https://maven-central.storage-download.googleapis.com/maven2/io/netty/netty-common/4.2.0.RC2/netty-common-4.2.0.RC2.jar'
+    calls, mode, failed = [], :interrupt, false
+    client = Class.new(http_client) do
+      define_method(:curl_request) do |address, headers, _payload|
+        raise 'unexpected range URL' unless address == url
+
+        interval = headers.find { |header| header.start_with?('Range: bytes=') }.split('=').last
+        first, last = interval.split('-').map { |value| Integer(value, 10) }
+        length = last - first + 1
+        calls << [first, length]
+        if first.positive? && mode == :interrupt && !failed
+          failed = true
+          return ['', '503', "HTTP/2 503\r\n\r\n"]
+        end
+        etag = '"fixture-netty"'
+        unless [first, length] == [0, 1]
+          raise 'missing representation precondition' unless headers.include?("If-Match: #{etag}")
+        end
+        bytes = body.byteslice(first, length)
+        bytes.setbyte(0, bytes.getbyte(0) ^ 1) if first.positive? && mode == :changed
+        response = "HTTP/2 206\r\nContent-Range: bytes #{interval}/#{body.bytesize}\r\n" \
+          "Content-Length: #{length}\r\nETag: #{etag}\r\n\r\n"
+        [bytes, '206', response]
+      end
+    end
+    Dir.mktmpdir do |raw|
+      root = File.realpath(raw)
+      File.binwrite(File.join(root, identity.fetch('sha256') + '.body'), body)
+      receipt = { 'url' => url, 'sha256' => identity.fetch('sha256'), 'bytes' => body.bytesize,
+        'transport' => 'https', 'transport_sha256' => Maintenance.file_sha('/usr/bin/curl'), 'request_accept' => '*/*',
+        'request_sha256' => Maintenance.digest(nil), 'retrieved_at' => (Time.now.utc - 7200).iso8601 }
+      source = { 'reference' => { 'packet_sha256' => 'a' * 64 }, 'directory' => root, 'receipts' => { url => receipt } }
+      options = { max_requests: 384, max_total_bytes: 256 * 1024 * 1024,
+        checkpoint: File.join(root, 'provider-budget.json'), checkpoint_binding: { 'fixture' => 'netty-packaging-range' },
+        transport: lambda do |request|
+          assert(request == url + '.sha256')
+          raise Maintenance::Failure, 'provider_http_404'
+        end }
+      package = lambda do |provider, proofs|
+        embedded.publisher_body(provider, url, [source], 3600, packaging: true, revalidations: proofs)
+      end
+
+      provider_output = File.join(root, 'provider-output')
+      FileUtils.mkdir_p(provider_output)
+      first = client.new(provider_output, **options)
+      begin
+        package.call(first, {})
+        raise 'expected the transient range failure to pause the assessment'
+      rescue Maintenance::AssessmentSwiftProvider::ProviderInterrupted => error
+        assert(error.phases == { 'embedded_publishers' => 'provider_http_503' })
+      end
+      assert(first.requests == 3 && first.receipts.size == 1)
+
+      mode = :resume
+      resumed = client.new(provider_output, **options, resume: true)
+      proofs = {}
+      assert(package.call(resumed, proofs).first == body)
+      assert(resumed.requests == 5 && resumed.deadline_at.iso8601(6) == first.deadline_at.iso8601(6))
+      assert(calls.count([0, 1]) == 1 && calls.size == 4 && calls[1] == calls[2])
+      assert(proofs.dig(url, 'authority') == 'published_archive_packaging_member_ranges' &&
+        proofs.dig(url, 'range_receipt_sha256') == resumed.receipts.map { |entry| Maintenance.digest(entry) })
+      assert(resumed.charged_bytes == Maintenance::AssessmentCompilerLibraries::MAX_CHECKSUM + calls.sum { |_, length| length })
+      assert(File.binread(File.join(provider_output, identity.fetch('sha256') + '.body')) == body)
+
+      require_relative 'lib/assessment_embedded_publisher_verification'
+      verifier = Maintenance::AssessmentEmbeddedPublisherVerification
+      packet = File.join(root, 'packet')
+      FileUtils.mkdir_p(packet)
+      FileUtils.cp_r(provider_output, File.join(packet, 'evidence'))
+      native = 'b' * 32
+      files = {}
+      comparison = { 'publisher_revalidations' => proofs.values, 'archives' => [{ 'identity' => identity,
+        'publisher_wrapper' => { 'group' => 'io.netty', 'name' => 'netty-common', 'version' => '4.2.0.RC2' } }] }
+      summaries = %w[baseline candidate].to_h do |phase|
+        name = "native/#{native}/assessment-advisories-#{phase}.json"
+        path = File.join(packet, name)
+        FileUtils.mkdir_p(File.dirname(path))
+        Maintenance::RunStore.atomic(path, { 'embedded_class_attribution' => comparison })
+        files[name] = Maintenance.file_sha(path)
+        [phase, { 'receipt_sha256' => files[name],
+          'embedded_class_attribution' => { 'publisher_revalidations_sha256' => Maintenance.digest(proofs.values) } }]
+      end
+      sealed = { 'stages' => { 'qualification' => { 'run_id' => native }, 'evidence' => { 'files' => files },
+        'security' => { 'advisories' => summaries } } }
+      recorded = JSON.parse(File.read(options.fetch(:checkpoint)))
+      packet_ledger = File.join(packet, 'evidence', 'provider-budget.json')
+      check = lambda do |receipts, ledger_receipts = receipts|
+        ledger = recorded.except('sha256').merge('receipts' => ledger_receipts)
+        Maintenance::RunStore.atomic(packet_ledger, ledger.merge('sha256' => Maintenance.digest(ledger)))
+        budget = { 'provider_requests' => resumed.requests, 'provider_charged_bytes' => resumed.charged_bytes, 'provider_evidence' => receipts }
+        verifier.verify!(root, packet, sealed, budget, now: Time.now.utc, max_age: 3600)
+      end
+      check.call(resumed.receipts)
+      reject('proof differs from its provider ledger') { check.call(resumed.receipts, resumed.receipts.take(2)) }
+      reject('recorded_embedded_packaging_range_missing') { check.call(resumed.receipts.take(2)) }
+
+      mode = :changed
+      changed = client.new(root, **options.except(:checkpoint, :checkpoint_binding))
+      reject('embedded_publisher_packaging_bytes_changed') { package.call(changed, {}) }
+    end
+  end
+
   test('published Kotlin packaging rules bind the exact wrapper and Git blob before literal normalization') do
     packaging = Maintenance::AssessmentEmbeddedPackaging
     archive = 'kotlin-gradle-plugin-2.2.10.jar'

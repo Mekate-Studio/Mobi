@@ -97,11 +97,18 @@ module Maintenance
       controls = File.join(owner, '.maintenance', 'runs-release-assessment', native, 'steps', phase + '-toolchain-mobile')
       ownership = AssessmentOwnership.derive(provenance)
       explicit = provenance.dig('owner_inputs', 'compiler_classpaths', 'inputs').values
+      context = { 'java_home' => home, 'directory' => File.join(controls, EMBEDDED::DIRECTORY) }
+      if files.key?(prefix + 'embedded-publisher-tools.json')
+        unless capture.call('embedded-publisher-tools') == AssessmentEmbeddedPublisher::GRADLE_JARS
+          raise Failure, 'Embedded signature verifier manifest changed'
+        end
+        context['publisher_tools'] = File.join(controls, AssessmentEmbeddedPublisher::TOOL_DIRECTORY)
+      end
       { 'capture' => capture.call('embedded-classes'), 'provenance' => provenance, 'ownership' => ownership,
         'selection' => EMBEDDED.selection(provenance.fetch('archives'), ownership, explicit),
         'antlr_capture' => { 'manifest' => capture.call('embedded-antlr-inputs'), 'directory' => File.join(controls, ANTLR::CAPTURE_DIRECTORY) },
         'antlr_selection' => ANTLR.selection(provenance, ownership),
-        'context' => { 'java_home' => home, 'directory' => File.join(controls, EMBEDDED::DIRECTORY) },
+        'context' => context,
         'advisory' => AssessmentMetroSecurityReplay.phase_receipts(directory, row, native, phase).first }
     end
 
@@ -109,6 +116,9 @@ module Maintenance
       paths = [EMBEDDED::SOURCE, EMBEDDED::RELOCATION_SOURCE, File.expand_path('../MobiAntlrRelocationProof.java', __dir__),
         File.join(__dir__, 'assessment_embedded_classes.rb'), File.join(__dir__, 'assessment_embedded_packaging.rb'),
         File.join(__dir__, 'assessment_embedded_antlr.rb'), '/usr/bin/python3', *%w[java javac jar].map { |name| File.join(home, 'bin', name) }]
+      if tools.key?(File.basename(AssessmentEmbeddedPublisher::VERIFIER))
+        paths.concat([AssessmentEmbeddedPublisher::VERIFIER, File.join(__dir__, 'assessment_embedded_publisher.rb')])
+      end
       paths.each { |path| AssessmentPacket.reference!(path, tools.fetch(File.basename(path))) }
     end
 
@@ -246,6 +256,10 @@ module Maintenance
       end
 
       QUEUE_SECONDS = AssessmentPublicationQueue::ASSESSMENT_SECONDS
+
+      def evidence_time
+        @capture
+      end
 
       def remaining_seconds
         [@clock_limit - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0].max

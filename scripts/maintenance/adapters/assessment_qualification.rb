@@ -111,7 +111,7 @@ module Maintenance
       @code_files << File.join(root, 'scripts/maintenance/lib/assessment_kotlin_tuple.rb')
       @code_files += %w[lib/assessment_embedded_antlr.rb MobiAntlrRelocationProof.java].map { |file| File.join(root, 'scripts/maintenance', file) }
       @code_files += %w[assessment_non_jar_ownership assessment_bootstrap_ownership].map { |file| File.join(root, 'scripts/maintenance/lib', file + '.rb') }
-      @code_files += %w[assessment_embedded_classes.py MobiEmbeddedRelocationProof.java lib/assessment_embedded_classes.rb lib/assessment_embedded_packaging.rb lib/assessment_selected_archive_ranges.rb lib/release_assessment.rb].map { |file| File.join(root, 'scripts/maintenance', file) }
+      @code_files += %w[assessment_embedded_classes.py MobiEmbeddedRelocationProof.java MobiPublisherSignature.java lib/assessment_embedded_publisher.rb lib/assessment_embedded_classes.rb lib/assessment_embedded_packaging.rb lib/assessment_selected_archive_ranges.rb lib/release_assessment.rb].map { |file| File.join(root, 'scripts/maintenance', file) }
       @code_files << File.join(root, 'scripts/maintenance/lib/assessment_exclusion_checks.rb')
       @code_files += %w[run_xcode_tests_with_logs.sh run_xcodebuild_with_logs.sh].map { |path| File.join(root, 'scripts/ci', path) }
       @code_files += %w[assessment_swift_provider assessment_swift_resolver].map { |file| File.join(root, 'scripts/maintenance/lib', file + '.rb') }
@@ -367,6 +367,9 @@ module Maintenance
           resources ||= JSON.parse(File.read(File.join(control, 'native-resources.json')))
           relocation_context[phase] = { 'java_home' => resources.fetch('java_home'),
             'directory' => File.join(control, AssessmentEmbeddedClasses::DIRECTORY) }
+          if evidence['embedded-publisher-tools'] && read.call('embedded-publisher-tools') == AssessmentEmbeddedPublisher::GRADLE_JARS
+            relocation_context[phase]['publisher_tools'] = File.join(control, AssessmentEmbeddedPublisher::TOOL_DIRECTORY)
+          end
         end
         if inputs['embedded_antlr_selection']
           resources ||= JSON.parse(File.read(File.join(control, 'native-resources.json')))
@@ -460,6 +463,11 @@ module Maintenance
           library_summary[key] = proof.slice('state', 'selected_members', 'matched_members', 'gaps')
             .merge('sha256' => Maintenance.digest(proof))
         end
+        embedded = receipt['embedded_class_attribution']
+        embedded_summary = embedded&.slice('state', 'selected', 'verified', 'gaps')
+        if embedded&.key?('publisher_revalidations')
+          embedded_summary['publisher_revalidations_sha256'] = Maintenance.digest(embedded.fetch('publisher_revalidations'))
+        end
         [phase, receipt.slice('state', 'advisory_state', 'queries_sha256', 'findings', 'reasons').merge('query_count' => receipt['queries'].size, 'receipt_sha256' => Maintenance.file_sha(path),
           'compiler_plugin_ownership' => plugin.slice('state', 'selected_plugins', 'verified_plugins', 'gaps', 'selected_classpath_proven').merge('sha256' => Maintenance.digest(plugin)),
           'compiler_service_artifacts' => plugin['service_artifacts'] || AssessmentServices.limits!.merge('state' => 'incomplete', 'artifacts' => [], 'gaps' => ['selected_service_artifacts_unavailable']),
@@ -468,7 +476,7 @@ module Maintenance
           'paired_selected_archive_count' => receipt.dig('byte_references', 'paired_selected_archive_count'),
           'verified_paired_selected_archives' => receipt.dig('byte_references', 'verified_paired_selected_archives'),
           'non_jar_ownership' => receipt['non_jar_ownership'],
-          'embedded_class_attribution' => receipt['embedded_class_attribution']&.slice('state', 'selected', 'verified', 'gaps'),
+          'embedded_class_attribution' => embedded_summary,
           'compiler_classpath_closure' => receipt['compiler_classpath_closure'],
           'selected_archive_ownership' => receipt['selected_archive_ownership'],
           'bootstrap_ownership' => phase_inputs.fetch(phase)['bootstrap_ownership'],

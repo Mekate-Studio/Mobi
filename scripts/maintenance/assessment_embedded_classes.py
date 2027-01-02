@@ -7,6 +7,7 @@ import os
 import re
 import signal
 import stat
+import struct
 import sys
 import zipfile
 from xml.etree import ElementTree
@@ -77,6 +78,22 @@ def archive_text(jar, name):
     if len(body) != entry.file_size:
         raise ValueError('Maven packaging metadata changed')
     return body
+
+
+def packaging_member(stream, name, size):
+    with zipfile.ZipFile(stream) as jar:
+        if len(jar.infolist()) > MAX_ENTRIES:
+            raise ValueError('embedded archive entry limit')
+        body = archive_text(jar, name)
+        entry = jar.getinfo(name)
+        stream.seek(entry.header_offset)
+        header = struct.unpack('<4s5H3I2H', stream.read(30))
+        if header[0] != bytes((80, 75, 3, 4)):
+            raise ValueError('invalid ZIP local file header')
+        length = 30 + sum(header[-2:]) + entry.compress_size
+        return {'directory': {'offset': jar.start_dir, 'length': size - jar.start_dir},
+                'entry': {'offset': entry.header_offset, 'length': length},
+                'sha256': hashlib.sha256(body).hexdigest()}
 
 
 def shade_recipe(stream, group, artifact, version, classifier):
@@ -211,6 +228,9 @@ if __name__ == '__main__':
                     return archive_text(jar, entry).decode('utf-8')
 
             value = selected(path, sha, int(size), inspect_source)
+        elif len(sys.argv) == 6 and sys.argv[1] == '--packaging-member':
+            path, sha, size, entry = sys.argv[2:]
+            value = selected(path, sha, int(size), lambda stream: packaging_member(stream, entry, int(size)))
         elif len(sys.argv) == 9 and sys.argv[1] == '--shade':
             path, sha, size, group, artifact, version, classifier = sys.argv[2:]
             value = selected(path, sha, int(size), lambda stream: shade_recipe(stream, group, artifact, version, classifier))
@@ -221,5 +241,5 @@ if __name__ == '__main__':
         if len(report) > 16 * 1024 * 1024:
             raise ValueError('embedded inventory output limit')
         print(report)
-    except (OSError, ValueError, RuntimeError, ElementTree.ParseError, zipfile.BadZipFile):
+    except (OSError, ValueError, RuntimeError, ElementTree.ParseError, zipfile.BadZipFile, struct.error):
         sys.exit(2)

@@ -83,7 +83,7 @@ module Maintenance
 
     class LiveHTTP
       extend Forwardable
-      def_delegators :@http, :output, :receipts, :remaining_seconds
+      def_delegators :@http, :output, :receipts, :remaining_seconds, :embedded_packaging_range
 
       def initialize(http)
         @http = http
@@ -112,6 +112,17 @@ module Maintenance
       def initialize(directory, ledger, now, max_age)
         super(directory, ledger.fetch('receipts'), now, max_age)
         @failures = ledger.fetch('failures').group_by { |row| row.fetch('url_sha256') }
+      end
+
+      def embedded_packaging_range(url, total, offset, length, etag: nil)
+        matches = receipts.select do |row|
+          row.values_at('url', 'offset') == [url, offset] &&
+            AssessmentEmbeddedPublisher.range_receipt?(row, url, total, offset, length, etag, evidence_time, @max_age)
+        end
+        raise Failure, 'recorded_embedded_packaging_range_missing' unless matches.one?
+
+        receipt = matches.first
+        [@reader.body(receipt, length), receipt]
       end
 
       def get(url, **options)

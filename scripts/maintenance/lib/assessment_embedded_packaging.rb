@@ -19,6 +19,10 @@ module Maintenance
       'path' => JETBRAINS_DELIVERY_PATH, 'physical_requests' => 2 }.freeze
     SLF4J_BRIDGE = { 'group' => 'org.slf4j', 'name' => 'log4j-over-slf4j' }.freeze
     LOG4J_SOURCE = { 'group' => 'log4j', 'name' => 'log4j', 'version' => '1.2.17' }.freeze
+    LOG4J_LEVEL = 'org/apache/log4j/Level.java'
+    LOG4J_LEVEL_PATH = 'src/main/java/' + LOG4J_LEVEL
+    LOG4J_LEVEL_URL = "https://api.github.com/repos/apache/logging-log4j1/contents/#{LOG4J_LEVEL_PATH}?ref=v1_2_17"
+    LOG4J_LEVEL_SHA256 = 'af6070b574c573428d16c73d277342296a3652987b3c3b6f91cf48a8e60c6ba3'
     MAX_BODY = 1024 * 1024
     module_function
 
@@ -94,18 +98,49 @@ module Maintenance
         'publisher_identity' => receipt.slice('sha256', 'bytes') }]
     end
 
+    def log4j_level(http, source_url, retained_sources, max_age)
+      now = AssessmentEmbeddedPublisher.evidence_time(http)
+      sources = retained_sources.filter_map { |entry| entry.fetch('receipts')[source_url] }
+      if (sources + http.receipts.select { |receipt| receipt['url'] == source_url }).any? do |receipt|
+           AssessmentEmbeddedClasses.fresh_publisher_response?(receipt, max_age, now)
+         end
+        return archived_log4j_level(http, source_url, retained_sources, max_age)
+      end
+
+      provider = http.get(LOG4J_LEVEL_URL, json: false, max_bytes: 32 * 1024)
+      receipt = AssessmentEmbeddedPublisher.direct_receipt(http, LOG4J_LEVEL_URL, provider, AssessmentEmbeddedPublisher.evidence_time(http), max_age)
+      item = JSON.parse(provider)
+      unless item.values_at('path', 'encoding', 'type') == [LOG4J_LEVEL_PATH, 'base64', 'file']
+        raise Failure, 'embedded_log4j_source_identity_changed'
+      end
+
+      member = Base64.strict_decode64(item.fetch('content').delete("\n"))
+      unless member.bytesize == item['size'] && Digest::SHA256.hexdigest(member) == LOG4J_LEVEL_SHA256 &&
+             Digest::SHA1.hexdigest("blob #{member.bytesize}\0" + member) == item['sha']
+        raise Failure, 'embedded_log4j_source_bytes_changed'
+      end
+
+      [member, receipt]
+    rescue Failure => error
+      raise unless %w[provider_http_404 provider_http_410].include?(error.message)
+
+      archived_log4j_level(http, source_url, retained_sources, max_age)
+    end
+
+    def archived_log4j_level(http, source_url, retained_sources, max_age)
+      _, receipt, path, _ = AssessmentEmbeddedClasses.publisher_body(http, source_url, retained_sources, max_age, max_bytes: MAX_BODY)
+      args = [path, *receipt.values_at('sha256', 'bytes').map(&:to_s), LOG4J_LEVEL]
+      out, _, status = Open3.capture3({ 'PYTHONDONTWRITEBYTECODE' => '1' }, '/usr/bin/python3',
+        AssessmentEmbeddedClasses::SOURCE, '--source-entry', *args, binmode: true)
+      raise Failure, 'embedded_log4j_source_entry_unavailable' unless status.success? && out.bytesize <= 128 * 1024
+
+      [JSON.parse(out), receipt]
+    end
+
     def log4j(http, context, retained_sources, max_age)
       url = AssessmentCompilerPlugins.artifact_url(LOG4J_SOURCE)
-      source_url = url.delete_suffix('.jar') + '-sources.jar'
       _, original_receipt, original_path, _ = AssessmentEmbeddedClasses.publisher_body(http, url, retained_sources, max_age, max_bytes: MAX_BODY)
-      _, source_receipt, source_path, _ = AssessmentEmbeddedClasses.publisher_body(http, source_url, retained_sources, max_age, max_bytes: MAX_BODY)
-      source_entry = 'org/apache/log4j/Level.java'
-      source_args = [source_path, *source_receipt.values_at('sha256', 'bytes').map(&:to_s), source_entry]
-      out, _, status = Open3.capture3({ 'PYTHONDONTWRITEBYTECODE' => '1' }, '/usr/bin/python3',
-        AssessmentEmbeddedClasses::SOURCE, '--source-entry', *source_args, binmode: true)
-      return unless status.success? && out.bytesize <= 128 * 1024
-
-      source = JSON.parse(out)
+      source, source_receipt = log4j_level(http, url.delete_suffix('.jar') + '-sources.jar', retained_sources, max_age)
       class_header = 'public class Level'
       return unless source.is_a?(String) && source.scan(class_header).one? && http.remaining_seconds > 5
 
@@ -141,7 +176,7 @@ module Maintenance
         end
 
         yield jar, { 'publisher_url' => url, 'publisher_receipt_sha256' => Maintenance.digest(original_receipt),
-          'source_url' => source_url, 'source_receipt_sha256' => Maintenance.digest(source_receipt),
+          'source_url' => source_receipt.fetch('url'), 'source_receipt_sha256' => Maintenance.digest(source_receipt),
           'source_file_sha256' => Digest::SHA256.hexdigest(source) }
       end
     rescue Failure, KeyError, JSON::ParserError, SystemCallError
