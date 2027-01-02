@@ -383,6 +383,13 @@ module WatchTest
     assert(fetcher.calls.drop(1).map(&:first) == [22, 21, 20].map(&endpoint))
     assert(fetcher.calls.all? { |_, token| token == 'fixture' })
 
+    # Cancellation can happen after the workflow has uploaded usable state.
+    fetcher.calls.clear
+    fetcher.responses[endpoint.call(22)] = { 'total_count' => 1, 'artifacts' => [snapshot] }
+    assert(lookup.call == { 'state' => 'found', 'run_id' => '22' })
+    assert(fetcher.calls.drop(1).map(&:first) == [endpoint.call(22)])
+    fetcher.responses[endpoint.call(22)] = empty
+
     fetcher.responses[endpoint.call(20)] = empty
     assert(lookup.call == { 'state' => 'incomplete', 'run_id' => '' })
     fetcher.calls.clear
