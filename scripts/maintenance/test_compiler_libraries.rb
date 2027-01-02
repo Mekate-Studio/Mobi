@@ -715,6 +715,40 @@ module CompilerLibrariesTest
     assert(APP_OWNERS.bind_maplibre_compiler(reads, aar)['state'] == 'incomplete')
   end
 
+  test('GeoJSON compiler ownership requires the same publisher bytes and app class-entry reads') do
+    path = APP_OWNERS::GEOJSON_PATH
+    component = APP_OWNERS::GEOJSON
+    file = identity(BODY).merge('kind' => 'file')
+    lead = MOD.lead(path)
+    reference = lead.slice('url', 'component', 'extension', 'classifier').merge(
+      'state' => 'collected', 'authority' => 'published_artifact_bytes', 'request_url' => lead.fetch('url'),
+      'identity' => identity(BODY), 'receipt_sha256' => 'a' * 64)
+    digest = Maintenance.digest(reference)
+    libraries = { 'capture_sha256' => 'b' * 64, 'references' => [reference], 'bindings' => [
+      { 'path' => path, 'identity' => file, 'lead' => lead, 'verified' => true,
+        'state' => 'published_library_bytes_match', 'reference_sha256' => digest }
+    ] }
+    rows = APP_OWNERS::TASKS.values.each_with_index.map do |task, index|
+      { 'task' => task, 'path' => path, 'component' => component, 'identity' => file,
+        'consumers' => [{ 'span_id' => (index + 1).to_s }] }
+    end
+    spans = [
+      { 'span_id' => '1', 'compiler_module' => 'android-app', 'entry_reads' => 1 },
+      { 'span_id' => '2', 'compiler_module' => 'android-app_test', 'entry_reads' => 0 }
+    ]
+    reads = { 'state' => 'compiler_archive_bytes_matched', 'identity' => file, 'matched_spans' => spans }
+    selection = { 'state' => 'selected', 'capture_sha256' => libraries.fetch('capture_sha256'), 'bindings' => rows }
+    assert(APP_OWNERS.bind_geojson_compiler({ 'reads' => reads, 'selection' => selection }, libraries, checksums: {})
+      .values_at('state', 'reference_sha256') == ['matched', digest])
+
+    [nil, reads.merge('identity' => identity('different').merge('kind' => 'file')),
+      reads.merge('matched_spans' => spans.map { |span| span.merge('entry_reads' => 0) }),
+      reads.merge('matched_spans' => spans.take(1))].each do |bad_reads|
+      result = APP_OWNERS.bind_geojson_compiler({ 'reads' => bad_reads, 'selection' => selection }, libraries, checksums: {})
+      assert(result.values_at('state', 'gaps') == ['incomplete', [APP_OWNERS::GEOJSON_COMPILER_GAP]])
+    end
+  end
+
   test('AAR compiler members keep distinct read proofs and require the complete owner for advisory attribution') do
     component = { 'group' => 'example', 'name' => 'multi-member', 'version' => '1.0' }
     names = %w[classes.jar libs/repackaged.jar]

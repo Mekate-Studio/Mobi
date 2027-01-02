@@ -201,6 +201,17 @@ module Maintenance
         compiler_members[AssessmentAndroidAppOwnership::AAR_COMPILER_PROOF] =
           AssessmentAndroidAppOwnership.selected_aar_compiler_members(capture, compiler_traces)
       end
+      app = AssessmentAndroidAppOwnership
+      app_selections = app.selections(graphs, owners, compiler_traces)
+      geojson_capture = AssessmentAndroidResourceJar::GEOJSON_CAPTURE
+      if capture.key?(geojson_capture) && !app.compiler_jar_calls(capture, app::GEOJSON_PATH).empty?
+        selection = app_selections.fetch(app::CHECKSUM_PROOF, {})
+        bindings = Array(selection['bindings']).select { |row| row['path'] == app::GEOJSON_PATH }
+        compiler_members[app::GEOJSON_COMPILER_PROOF] = {
+          'reads' => app.compiler_jar_reads(capture, compiler_traces, app::GEOJSON_PATH, geojson_capture),
+          'selection' => selection.slice('state', 'capture_sha256').merge('bindings' => bindings)
+        }
+      end
       { 'queries' => queries.uniq.sort_by { |query| JSON.generate(query) }, 'origins' => origins.transform_values { |value| value.uniq.sort },
         'gaps' => gaps.uniq.sort, 'archive_claims' => claims.uniq, 'downloaded_archive_count' => archives.size, 'swift_locked_package_count' => swift.size,
         'plugin_requirements' => plugin_requirements, 'library_requirements' => library_requirements,
@@ -216,7 +227,7 @@ module Maintenance
         'embedded_class_selection' => embedded_selection,
         'jvm_compiler_jar_selection' => capture[AssessmentJvmCompilerJar::CAPTURE] && AssessmentJvmCompilerJar.selection(jvm_images, owners['compiler_version']),
         'embedded_antlr_selection' => AssessmentEmbeddedAntlr.selection(provenance, ownership),
-        'android_app_library_selections' => AssessmentAndroidAppOwnership.selections(graphs, owners, compiler_traces),
+        'android_app_library_selections' => app_selections,
         'swift_exporter_classpath_selection' => AssessmentSwiftExporterClasspath.selection(graphs, owners, compiler_traces, registry: registry),
         'swift_exporter_runtime_selection' => AssessmentSwiftExporterRuntime.selection(graphs, owners, compiler_traces, downloaded_artifacts),
         'observed_owner_inputs' => owners.slice('state', 'compiler_version', 'complete_target_graph').merge('selected_plugin_count' => owners.fetch('selected_plugin_artifacts', {}).size,
@@ -923,6 +934,14 @@ module Maintenance
           libraries[AssessmentAndroidAppOwnership::AAR_COMPILER_PROOF] = proof
           libraries['gaps'] |= proof.fetch('gaps')
         end
+        app = AssessmentAndroidAppOwnership
+        if (geojson_selection = inputs.fetch(phase)[app::GEOJSON_COMPILER_PROOF])
+          checksums = app_jar_checksums(geojson_selection.fetch('selection'), libraries, receipts: http.receipts,
+            output: http.output, now: now || Time.now.utc, max_age_seconds: publication_max_age_seconds)
+          geojson = app.bind_geojson_compiler(geojson_selection, libraries, checksums: checksums)
+          libraries[app::GEOJSON_COMPILER_PROOF] = geojson
+          libraries['gaps'] |= geojson.fetch('gaps')
+        end
         if (selection = inputs.fetch(phase)['swift_exporter_classpath_selection'])
           urls = selection.fetch('bindings', []).filter_map { |row| row.dig('lead', 'url') }
           whole = libraries.fetch('references', []).select { |row| row['authority'] == 'published_artifact_bytes' && urls.include?(row['url']) }
@@ -978,6 +997,12 @@ module Maintenance
             receipt['origins'][digest] |= ['verified_maplibre_compiler_member']
             receipt['origins'][digest].sort!
             verified['compiler_reads_sha256'] = maplibre.dig('compiler_reads', 'evidence_sha256')
+          end
+          geojson = libraries[app::GEOJSON_COMPILER_PROOF]
+          if geojson && geojson.values_at('state', 'path', 'reference_sha256') == ['matched', binding['path'], binding['reference_sha256']]
+            receipt['origins'][digest] |= ['verified_geojson_compiler_jar']
+            receipt['origins'][digest].sort!
+            verified['compiler_reads_sha256'] = geojson.dig('compiler_reads', 'evidence_sha256')
           end
           member = verified_aar_members[binding['path']]
           if member && member['reference_sha256'] == binding['reference_sha256']
