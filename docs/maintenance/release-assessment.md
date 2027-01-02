@@ -1304,6 +1304,27 @@ parameter metadata. They can disregard source and debug tables. A
 relocated resource template is accepted only when the matching resource
 sets and bytes agree.
 
+If a retained Maven JAR has aged out, the embedded comparison can refresh
+its byte identity with the official SHA-256 sidecar. The proof records both
+the retained body receipt and the fresh checksum receipt. A changed checksum
+leaves ownership open. If the sidecar is missing, the same provider ledger can
+fetch the JAR up to its previously verified size and recheck its exact bytes.
+Before that download, the assessor can verify a detached signature from the
+exact Maven publication against the retained JAR. The verifier uses the JDK
+and pinned OpenPGP libraries from the delegated Gradle distribution. It
+requires SHA-256 or stronger and the issuer fingerprint bound by the signature.
+
+For the Netty wrapper, the embedded comparison can retrieve only the ZIP
+directory and packaging POM entry under one ETag. It compares those ranges
+with the verified wrapper bytes before reading the shade recipe. Successful
+ranges and publisher responses are checkpointed in the same provider ledger.
+A transient response can pause the assessment and reuse those receipts on
+resume. A changed signature, range or member keeps the claim open.
+Packet verification replays these checks offline. The packet binds the
+revalidated JAR, its retained receipt and the current publisher response to
+both phase records and their provider ledger. Keep the packet evidence and the native verifier tools
+until the packet has been reviewed.
+
 A bounded follow-up can check a publisher's `nodeps` classifier, a verified
 publisher wrapper with an explicit Maven shade recipe, or an exact
 selected namespace subset. A nested component in a matching published

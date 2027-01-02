@@ -3,6 +3,9 @@
 require_relative 'assessment_compiler_libraries'
 require_relative 'assessment_embedded_antlr'
 require_relative 'assessment_embedded_packaging'
+require_relative 'assessment_retained_provider'
+require_relative 'assessment_embedded_publisher'
+require_relative 'assessment_swift_provider'
 
 module Maintenance
   module AssessmentEmbeddedClasses
@@ -175,15 +178,25 @@ module Maintenance
       false
     end
 
-    def publisher_body(http, url, retained_sources, max_age, max_bytes: AssessmentCompilerLibraries::MAX_BODY, redirect: nil)
+    def publisher_body(http, url, retained_sources, max_age, max_bytes: AssessmentCompilerLibraries::MAX_BODY, redirect: nil,
+                       revalidations: nil, publisher_context: {}, packaging: false)
+      stale = nil
       if max_age.is_a?(Integer) && max_age.positive?
-        now = Time.now.utc
+        now = publisher_evidence_time(http)
         retained_sources.each do |source|
           receipt = source.fetch('receipts')[url]
           next unless receipt && receipt['redirect'] == redirect && receipt.fetch('bytes').between?(1, max_bytes)
 
           stamp = Time.iso8601(receipt.fetch('retrieved_at'))
-          next unless stamp.between?(now - max_age, now)
+          next if stamp > now
+
+          fresh = stamp >= now - max_age
+          packet = source.dig('reference', 'packet_sha256')
+          unless fresh || (revalidations && !stale && !redirect && url.end_with?('.jar') &&
+                           AssessmentRetainedProvider::MAVEN.match?(url) && AssessmentPacket::SHA.match?(packet.to_s) &&
+                           direct_publisher_response?(receipt, url))
+            next
+          end
 
           path = File.join(source.fetch('directory'), receipt.fetch('sha256') + '.body')
           next unless safe_blob?(path, receipt)
@@ -195,13 +208,36 @@ module Maintenance
           end
           next unless body&.bytesize == receipt['bytes'] && Digest::SHA256.hexdigest(body) == receipt['sha256']
 
-          return [body, receipt, path, source.dig('reference', 'packet_sha256')]
+          retained = [body, receipt, path, packet]
+          return retained if fresh
+
+          stale = retained
         rescue Failure, ArgumentError, KeyError, SystemCallError
           next
         end
       end
+
+      if stale && http.receipts.none? { |receipt| direct_publisher_response?(receipt, url) && fresh_publisher_response?(receipt, max_age, now) }
+        original = stale.fetch(1)
+        authority = revalidate_publisher(http, url, original, stale, max_age, publisher_context, packaging)
+        if authority
+          AssessmentEmbeddedPublisher.retain_body(http.output, stale.fetch(0), original) if http.is_a?(AssessmentHTTP)
+          revalidations[url] = { 'url' => url, 'identity' => original.slice('sha256', 'bytes'),
+            'retained_from_packet_sha256' => stale.fetch(3), 'publisher_receipt_sha256' => Maintenance.digest(original),
+            'publisher_receipt' => original }.merge(authority)
+          return stale
+        end
+        # The exact prior byte length bounds the whole-artifact fallback.
+        max_bytes = original.fetch('bytes')
+      else
+        stale = nil
+      end
+
       body = http.get(url, json: false, max_bytes: max_bytes)
       sha = Digest::SHA256.hexdigest(body)
+      if stale && [sha, body.bytesize] != stale.fetch(1).values_at('sha256', 'bytes')
+        raise Failure, 'embedded_publisher_bytes_changed'
+      end
       receipt = http.receipts.reverse.find do |entry|
         entry.values_at('url', 'sha256', 'bytes', 'transport', 'request_sha256') ==
           [url, sha, body.bytesize, 'https', Maintenance.digest(nil)] && entry['redirect'] == redirect
@@ -209,6 +245,69 @@ module Maintenance
       raise Failure, 'embedded_publisher_receipt_missing' unless receipt
 
       [body, receipt, File.join(http.output, sha + '.body'), nil]
+    end
+
+    def direct_publisher_response?(receipt, url)
+      receipt.values_at('url', 'transport', 'request_sha256', 'request_accept', 'redirect') ==
+        [url, 'https', Maintenance.digest(nil), '*/*', nil] &&
+        receipt['transport_sha256'] == Maintenance.file_sha('/usr/bin/curl')
+    end
+
+    def publisher_evidence_time(http)
+      http.respond_to?(:evidence_time) ? http.evidence_time : Time.now.utc
+    end
+
+    def fresh_publisher_response?(receipt, max_age, now)
+      (now - Time.iso8601(receipt.fetch('retrieved_at'))).between?(0, max_age)
+    rescue ArgumentError, KeyError, TypeError
+      false
+    end
+
+    def revalidate_publisher(http, url, original, retained, max_age, context, packaging)
+      checksum_failure = nil
+      begin
+        checksum = revalidate_publisher_checksum(http, url, original, max_age)
+      rescue Failure => error
+        raise unless error.message.match?(AssessmentSwiftProvider::RETRYABLE)
+
+        checksum_failure = error
+      end
+      if checksum
+        return { 'checksum_url' => checksum.fetch('url'), 'checksum_receipt_sha256' => Maintenance.digest(checksum) }
+      end
+
+      proof = if packaging && AssessmentEmbeddedPublisher::NETTY.match?(url)
+                AssessmentEmbeddedPublisher.netty_packaging(http, url, retained.fetch(2), original.slice('sha256', 'bytes'))
+              else
+                AssessmentEmbeddedPublisher.signed_body(http, url, retained.fetch(0), context, max_age)
+              end
+      raise checksum_failure if checksum_failure && !proof
+
+      proof
+    rescue Failure => error
+      reason = error.message.sub(/\Acompiler_jar_range_http_/, 'provider_http_')
+      if http.is_a?(AssessmentHTTP) && reason.match?(AssessmentSwiftProvider::RETRYABLE)
+        AssessmentSwiftProvider.pause_if_retryable!(http, { 'embedded_publishers' => reason })
+      end
+      raise
+    end
+
+    def revalidate_publisher_checksum(http, url, original, max_age)
+      checksum_url = url + '.sha256'
+      body = AssessmentEmbeddedPublisher.response(http, checksum_url, AssessmentCompilerLibraries::MAX_CHECKSUM, max_age)
+      digest = AssessmentCompilerLibraries.checksum(body, url)
+      body_identity = [Digest::SHA256.hexdigest(body), body.bytesize]
+      now = publisher_evidence_time(http)
+      receipt = http.receipts.reverse.find do |row|
+        row.values_at('sha256', 'bytes') == body_identity && direct_publisher_response?(row, checksum_url) &&
+          fresh_publisher_response?(row, max_age, now)
+      end
+      raise Failure, 'embedded_publisher_checksum_receipt_missing' unless receipt
+      raise Failure, 'embedded_publisher_bytes_changed' unless digest == original.fetch('sha256')
+
+      receipt
+    rescue Failure => error
+      raise unless %w[provider_http_404 provider_http_410].include?(error.message)
     end
 
     def publisher_shade(path, receipt, component, classifier)
@@ -285,7 +384,9 @@ module Maintenance
       packaging_policies = {}
       packaging_proofs = {}
       publisher_index_bytes = 0
-      selections.to_h do |phase, required|
+      revalidations = {}
+      results_by_phase = selections.to_h do |phase, required|
+        publisher_context = relocation_context.fetch(phase, {})
         captured = captures[phase]
         bound = captured && captured['selection_sha256'] == Maintenance.digest(required) && captured['selected'] == required.size
         archives = if bound
@@ -312,7 +413,8 @@ module Maintenance
               end
 
               begin
-                body, receipt, path, packet = publisher_body(http, url, retained_sources, max_age)
+                body, receipt, path, packet = publisher_body(http, url, retained_sources, max_age,
+                  revalidations: revalidations, publisher_context: publisher_context)
                 classes = inventory(body: body)
                 size = JSON.generate(classes).bytesize
                 raise Failure, 'embedded_publisher_class_index_limit' if publisher_index_bytes + size > MAX_PUBLISHER_INDEX_BYTES
@@ -361,7 +463,8 @@ module Maintenance
               wrapper_url = AssessmentCompilerPlugins.artifact_url(wrapper)
               if !wrappers.key?(wrapper_url) && wrappers.size < MAX_WRAPPER_PROBES
                 wrappers[wrapper_url] = begin
-                  _, receipt, path, _packet = publisher_body(http, wrapper_url, retained_sources, max_age, max_bytes: row.dig('identity', 'bytes'))
+                  _, receipt, path, _packet = publisher_body(http, wrapper_url, retained_sources, max_age,
+                    max_bytes: row.dig('identity', 'bytes'), revalidations: revalidations, publisher_context: publisher_context, packaging: true)
                   if receipt.slice('sha256', 'bytes') == row.fetch('identity')
                     publisher_shade(path, receipt, wrapper, '')
                   end
@@ -392,7 +495,8 @@ module Maintenance
               variant = url.delete_suffix('.jar') + '-nodeps.jar'
               if !variants.key?(variant) && variants.size < MAX_VARIANT_PROBES
                 variants[variant] = begin
-                  body, receipt, path, packet = publisher_body(http, variant, retained_sources, max_age, max_bytes: MAX_VARIANT_BYTES)
+                  body, receipt, path, packet = publisher_body(http, variant, retained_sources, max_age,
+                    max_bytes: MAX_VARIANT_BYTES, revalidations: revalidations, publisher_context: publisher_context)
                   index = inventory(body: body)
                   size = JSON.generate(index).bytesize
                   raise Failure, 'embedded_publisher_class_index_limit' if publisher_index_bytes + size > MAX_PUBLISHER_INDEX_BYTES
@@ -451,6 +555,9 @@ module Maintenance
         [phase, { 'state' => complete ? 'complete' : 'incomplete', 'selected' => required.size,
           'verified' => results.size - remaining.size, 'archives' => results, 'gaps' => complete ? [] : [GAP] }]
       end
+      return results_by_phase if revalidations.empty?
+
+      results_by_phase.transform_values { |result| result.merge('publisher_revalidations' => revalidations.values) }
     end
   end
 end

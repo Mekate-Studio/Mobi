@@ -470,6 +470,11 @@ module Maintenance
         end
         id = qualification['run_id']
         raise Failure, 'Invalid qualification run ID' unless id.match?(/\A[0-9a-f]{32}\z/)
+        if reasons.empty? && row.dig('stages', 'security', 'advisories')
+          require_relative 'assessment_embedded_publisher_verification'
+          AssessmentEmbeddedPublisherVerification.verify!(root, directory, row, report, now: now,
+            max_age: policy.fetch('release_evidence_max_age_hours') * 3600)
+        end
         if (range = row.dig('stages', 'security', 'prioritized_gradle_compiler'))
           require_relative 'release_assessment'
           require_relative 'assessment_security'
