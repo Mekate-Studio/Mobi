@@ -448,8 +448,10 @@ module Maintenance
             'launch_count', 'fingerprinted_maven_inputs', 'runtime_publisher_matches', 'runtime_publications', 'local_jar', 'gaps', 'reason')
             .merge('sha256' => Maintenance.digest(proof))
         end
-        key = AssessmentAndroidAppOwnership::MAPLIBRE_COMPILER_PROOF
-        if (proof = libraries[key])
+        [AssessmentAndroidAppOwnership::MAPLIBRE_COMPILER_PROOF, AssessmentAndroidAppOwnership::GEOJSON_COMPILER_PROOF].each do |key|
+          proof = libraries[key]
+          next unless proof
+
           library_summary[key] = proof.slice('state', 'component', 'member', 'identity', 'gaps')
             .merge('sha256' => Maintenance.digest(proof), 'selected_spans' => proof.dig('compiler_reads', 'selected_spans'))
         end

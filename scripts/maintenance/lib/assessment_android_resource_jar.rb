@@ -13,6 +13,7 @@ module Maintenance
     MAPLIBRE_JAR_LIMIT = 1024 * 1024
     MAPLIBRE_EVENTS_PER_COMMAND = 128
     MAPLIBRE_CAPTURE = 'android_maplibre_jar_reads'
+    GEOJSON_CAPTURE = 'android_geojson_jar_reads'
     AAR_CAPTURE = 'android_aar_member_reads'
     AAR_MEMBER_LIMIT = 8 * 1024 * 1024
     AAR_MEMBER_EVENTS_PER_COMMAND = 128
@@ -21,7 +22,8 @@ module Maintenance
     CAPTURE_SCOPES = {
       resource: ['', MAX_EVENTS, MAX_EVENTS],
       sdk: ['sdk-', SDK_EVENTS_PER_COMMAND, 32],
-      maplibre: ['maplibre-', MAPLIBRE_EVENTS_PER_COMMAND, 64]
+      maplibre: ['maplibre-', MAPLIBRE_EVENTS_PER_COMMAND, 64],
+      geojson: ['geojson-', MAPLIBRE_EVENTS_PER_COMMAND, 64]
     }.freeze
     TRACE_SOURCE = %r{\Abuild/logs/amper_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_([1-9]\d{0,8})-[1-9]\d{0,8}_(test|build|run)/telemetry/kotlin_cli_traces\.jsonl\z}
     COMMANDS = %w[android-test android-build-debug].freeze

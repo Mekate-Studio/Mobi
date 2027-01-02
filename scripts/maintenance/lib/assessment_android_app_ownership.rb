@@ -13,6 +13,11 @@ module Maintenance
     AAR_COMPILER_GAP = 'android_app_aar_compiler_member_bytes_unproven'
     MAPLIBRE_COMPILER_PROOF = 'maplibre_android_classpath_ownership'
     MAPLIBRE_COMPILER_GAP = 'maplibre_android_compiler_member_bytes_unproven'
+    GEOJSON = { 'group' => 'org.maplibre.gl', 'name' => 'android-sdk-geojson', 'version' => '6.0.1' }.freeze
+    GEOJSON_PATH = AssessmentCompilerLibraries::CACHE +
+      "org/maplibre/gl/android-sdk-geojson/#{GEOJSON.fetch('version')}/android-sdk-geojson-#{GEOJSON.fetch('version')}.jar"
+    GEOJSON_COMPILER_PROOF = 'android_geojson_compiler_ownership'
+    GEOJSON_COMPILER_GAP = 'android_geojson_compiler_bytes_unproven'
     JAR_CLASSPATH_PROOF = 'android_app_jar_classpath_ownership'
     CHECKSUM_PROOF = 'android_app_checksum_jar_ownership'
     CHECKSUM_PROOFS = [CHECKSUM_PROOF, JAR_CLASSPATH_PROOF].freeze
@@ -269,18 +274,25 @@ module Maintenance
     end
 
     def maplibre_compiler_reads(capture, traces)
-      path = AssessmentCompilerLibraries::MAPLIBRE_MEMBER_PATH
-      identity = fingerprint(capture, path)
-      calls = capture.fetch('invocations').select do |call|
+      compiler_jar_reads(capture, traces, AssessmentCompilerLibraries::MAPLIBRE_MEMBER_PATH, AssessmentAndroidResourceJar::MAPLIBRE_CAPTURE)
+    end
+
+    def compiler_jar_calls(capture, path)
+      capture.fetch('invocations').select do |call|
         call.fetch('library_inputs').any? { |input| input['path'] == path }
       end
+    end
+
+    def compiler_jar_reads(capture, traces, path, key)
+      identity = fingerprint(capture, path)
+      calls = compiler_jar_calls(capture, path)
       return if calls.empty? || calls.any? do |call|
         call.values_at('producer', 'module', 'platform', 'input_gaps') != ['kotlin-compilation', 'android-app', 'android', []] ||
           call.fetch('library_inputs').any? { |input| input['path'] == path && input['role'] != 'classpath' }
       end
 
       reader = AssessmentAndroidResourceJar
-      reader.scoped_compiler_reads(capture, traces, identity, calls, capture[reader::MAPLIBRE_CAPTURE],
+      reader.scoped_compiler_reads(capture, traces, identity, calls, capture[key],
         byte_limit: reader::MAPLIBRE_JAR_LIMIT, event_limit: reader::MAPLIBRE_EVENTS_PER_COMMAND)
     rescue Failure, KeyError, TypeError, NoMethodError
       nil
@@ -382,6 +394,34 @@ module Maintenance
       { 'state' => 'matched', 'component' => component, 'path' => path, 'member' => 'classes.jar',
         'identity' => reads.fetch('identity'), 'compiler_reads' => reads, 'reference_sha256' => references.first,
         'publisher_receipt_sha256' => receipts.first, 'gaps' => [] }
+    end
+
+    def bind_geojson_compiler(input, libraries, checksums:)
+      result = { 'state' => 'incomplete', 'component' => GEOJSON, 'path' => GEOJSON_PATH, 'gaps' => [GEOJSON_COMPILER_GAP] }
+      reads, selection = input.values_at('reads', 'selection')
+      return result unless reads && reads['state'] == 'compiler_archive_bytes_matched' &&
+        selection['state'] == 'selected' && libraries['capture_sha256'] && selection['capture_sha256'] == libraries['capture_sha256']
+
+      rows = selection.fetch('bindings')
+      return result unless rows.all? { |row| row.values_at('path', 'component') == [GEOJSON_PATH, GEOJSON] }
+
+      rows = rows.map { |row| bind_publication(row, libraries, 'jar', checksums) }
+      return result unless rows.map { |row| row.fetch('task') }.sort == TASKS.values.sort &&
+        rows.all? do |row|
+          row.values_at('state', 'component', 'identity') == ['matched', GEOJSON, reads.fetch('identity')]
+        end
+
+      spans = reads.fetch('matched_spans')
+      return result unless spans.any? { |span| span['compiler_module'] == 'android-app' && span.fetch('entry_reads').positive? } &&
+        spans.map { |span| span.fetch('span_id') }.sort ==
+        rows.flat_map { |row| row.fetch('consumers').map { |consumer| consumer.fetch('span_id') } }.sort
+
+      references = rows.map { |row| row.fetch('reference_sha256') }.uniq
+      receipts = rows.map { |row| row.fetch('publisher_receipt_sha256') }.uniq
+      return result unless references.one? && receipts.one?
+
+      result.merge('state' => 'matched', 'gaps' => [], 'identity' => reads.fetch('identity'), 'compiler_reads' => reads,
+        'reference_sha256' => references.first, 'publisher_receipt_sha256' => receipts.first)
     end
 
     def bind(selection, libraries, key, checksums: {}, guava_metadata: nil)

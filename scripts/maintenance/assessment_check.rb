@@ -17,6 +17,7 @@ require_relative 'lib/assessment_ios_app_linker'
 require_relative 'lib/assessment_ios_sdk_stub'
 require_relative 'lib/assessment_embedded_classes'
 require_relative 'lib/assessment_non_jar_ownership'
+require_relative 'lib/assessment_android_app_ownership'
 require_relative 'lib/assessment_ios_sdk_inventory'
 require_relative 'lib/assessment_provider_trace'
 require_relative 'lib/assessment_swift_provider'
@@ -53,6 +54,7 @@ module Maintenance
     ARCHIVE_READ_ENV = %w[KOTLIN_CLI_JAVA_OPTIONS MOBI_RESOURCE_JAR_PATH MOBI_RESOURCE_JAR_OUTPUT
       MOBI_ANDROID_AAR_CACHE MOBI_ANDROID_AAR_OUTPUT
       MOBI_MAPLIBRE_COMPILER_JAR_PATH MOBI_MAPLIBRE_COMPILER_JAR_OUTPUT
+      MOBI_GEOJSON_COMPILER_JAR_PATH MOBI_GEOJSON_COMPILER_JAR_OUTPUT
       MOBI_ANDROID_SDK_JAR_PATH MOBI_ANDROID_SDK_JAR_OUTPUT MOBI_OUTPUT_DIRECTORY_WORK MOBI_OUTPUT_DIRECTORY_EVIDENCE MOBI_JVM_IMAGE_EVIDENCE].freeze
 
     def command(name, argv)
@@ -72,10 +74,11 @@ module Maintenance
         output = File.join(File.dirname(@resource_jar_agent), name)
         sdk_output = File.join(File.dirname(@resource_jar_agent), 'sdk-' + name)
         maplibre_output = File.join(File.dirname(@resource_jar_agent), 'maplibre-' + name)
+        geojson_output = File.join(File.dirname(@resource_jar_agent), 'geojson-' + name)
         aar_output = File.join(File.dirname(@resource_jar_agent), 'aar-' + name)
         dirs_output = File.join(File.dirname(@resource_jar_agent), 'directories-' + name)
         image_output = File.join(File.dirname(@resource_jar_agent), 'jvm-image-' + name)
-        FileUtils.mkdir_p([output, sdk_output, maplibre_output, aar_output, dirs_output, image_output], mode: 0o700)
+        FileUtils.mkdir_p([output, sdk_output, maplibre_output, geojson_output, aar_output, dirs_output, image_output], mode: 0o700)
         prior = @env.slice(*ARCHIVE_READ_ENV)
         @env['KOTLIN_CLI_JAVA_OPTIONS'] = [prior['KOTLIN_CLI_JAVA_OPTIONS'], "-javaagent:#{@resource_jar_agent}"].compact.join(' ')
         @env['MOBI_RESOURCE_JAR_PATH'] = File.join(@work, AssessmentClasspaths::ANDROID_RESOURCE_JAR.delete_prefix('{work}/'))
@@ -85,6 +88,9 @@ module Maintenance
         @env['MOBI_MAPLIBRE_COMPILER_JAR_PATH'] = File.join(
           @env.fetch('KOTLIN_CLI_USER_HOME'), AssessmentCompilerLibraries::MAPLIBRE_MEMBER_PATH.delete_prefix('{home}/'))
         @env['MOBI_MAPLIBRE_COMPILER_JAR_OUTPUT'] = maplibre_output
+        @env['MOBI_GEOJSON_COMPILER_JAR_PATH'] = File.join(
+          @env.fetch('KOTLIN_CLI_USER_HOME'), AssessmentAndroidAppOwnership::GEOJSON_PATH.delete_prefix('{home}/'))
+        @env['MOBI_GEOJSON_COMPILER_JAR_OUTPUT'] = geojson_output
         @env['MOBI_ANDROID_AAR_CACHE'] = File.join(
           @env.fetch('KOTLIN_CLI_USER_HOME'), AssessmentCompilerLibraries::CACHE.delete_prefix('{home}/').delete_suffix('/'))
         @env['MOBI_ANDROID_AAR_OUTPUT'] = aar_output
@@ -434,6 +440,8 @@ module Maintenance
       if @native
         classpaths[AssessmentAndroidResourceJar::MAPLIBRE_CAPTURE] = AssessmentAndroidResourceJar.capture(
           @resource_jar_agent, @sdk_command_windows, scope: :maplibre)
+        classpaths[AssessmentAndroidResourceJar::GEOJSON_CAPTURE] = AssessmentAndroidResourceJar.capture(
+          @resource_jar_agent, @sdk_command_windows, scope: :geojson)
         classpaths[AssessmentAndroidResourceJar::AAR_CAPTURE] = AssessmentAndroidResourceJar.capture_aar_members(
           @resource_jar_agent, @sdk_command_windows)
       end

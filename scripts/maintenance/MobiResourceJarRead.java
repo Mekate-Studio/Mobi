@@ -29,6 +29,7 @@ public final class MobiResourceJarRead {
     private static final Target RESOURCE = new Target("MOBI_RESOURCE_JAR", BUFFER_BYTES, 8);
     private static final Target SDK = new Target("MOBI_ANDROID_SDK_JAR", 64 * 1024 * 1024, 32);
     private static final Target MAPLIBRE = new Target("MOBI_MAPLIBRE_COMPILER_JAR", 1024 * 1024, 64);
+    private static final Target GEOJSON = new Target("MOBI_GEOJSON_COMPILER_JAR", 1024 * 1024, 64);
     private static final String AAR_ROOT = System.getenv("MOBI_ANDROID_AAR_CACHE");
     private static final String AAR_OUTPUT = System.getenv("MOBI_ANDROID_AAR_OUTPUT");
     private static final Pattern AAR_MEMBER = Pattern.compile(
@@ -77,6 +78,7 @@ public final class MobiResourceJarRead {
     private static Target target(String path) {
         if (RESOURCE.matches(path)) return RESOURCE;
         if (MAPLIBRE.matches(path)) return MAPLIBRE;
+        if (GEOJSON.matches(path)) return GEOJSON;
         if (SDK.matches(path)) return SDK;
         Map<String, Target> selected = SELECTED_AAR_MEMBERS.get();
         return selected == null ? null : selected.get(path);
@@ -204,7 +206,7 @@ public final class MobiResourceJarRead {
         var entries = new StringTokenizer(classpath, File.pathSeparator);
         while (entries.hasMoreTokens()) {
             String path = entries.nextToken();
-            if (SDK.matches(path) || MAPLIBRE.matches(path)) {
+            if (SDK.matches(path) || MAPLIBRE.matches(path) || GEOJSON.matches(path)) {
                 scoped = true;
             } else if (discover) {
                 Target member = aarTarget(path);
